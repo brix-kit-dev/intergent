@@ -836,11 +836,16 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
   - **多快：** `aie.time_to_first_piece_ms` 是从开始调用到模型送来第一段的毫秒数，没送来就没有这一项。总时长就是 span 自己的起止：从问模型之前开始，到知道回答怎么结束为止，不含之前之后写审计和计量。
   - **不采样：** 调用方说不采样时，请求的 span 不记，模型调用的 span 也不记。
 
-**指标（M3-7-4-1，蓝图 13.1）：** 网关每调用完一次模型，就记进下面的指标，经同一个端口 `aie.ports.TelemetryPort`。先定义指标，不承诺服务等级；告警、看板不在 M3-7 里。
+**指标（M3-7-4，蓝图 13.1）：** 网关每调用完一次模型（M3-7-4-1），接口层每处理完一个请求（M3-7-4-2），都记进下面的指标，经同一个端口 `aie.ports.TelemetryPort`；接口层经核心层的 `Tracing`。先定义指标，不承诺服务等级；告警、看板不在 M3-7 里。
 
 - **送到哪里：** 和追踪同一个收集器：设了 `OTEL_EXPORTER_OTLP_ENDPOINT`，就按 OTLP over HTTP 送到它下面的 `/v1/metrics`，每 60 秒一次，`api` 停止时再送一次；不设就不往外送。
-- **按什么分：** 每个指标都按租户 `aie.tenant_id`、任务 `aie.task`、模型 `gen_ai.request.model`、结束方式 `aie.ending`（审计的叫法：`completed`、`cancelled`、`failed`、`output_blocked`）分开，失败的还有 `error.type`（失败类别，比如 `timed_out`），另外都带 `gen_ai.operation.name`（`chat`）。按租户分是 M3-7 的决定 4；租户多到几千个时，再改成只按任务和模型分，按租户的数从计量表查。
-- **不管采样：** 调用方说不采样时，span 不记，指标照记，每次调用都算。
+- **模型调用的指标按什么分：** 每个都按租户 `aie.tenant_id`、任务 `aie.task`、模型 `gen_ai.request.model`、结束方式 `aie.ending`（审计的叫法：`completed`、`cancelled`、`failed`、`output_blocked`）分开，失败的还有 `error.type`（失败类别，比如 `timed_out`），另外都带 `gen_ai.operation.name`（`chat`）。按租户分是 M3-7 的决定 4；租户多到几千个时，再改成只按任务和模型分，按租户的数从计量表查。
+- **请求的指标按什么分（M3-7-4-2）：** 按方法 `http.request.method`、路由模板 `http.route`（不带具体的号）和状态码 `http.response.status_code` 分。
+  - **失败的请求：** 异常一直抛出过滤器时还没有状态码（由错误页定），就不写状态码，改写 `error.type`，即异常的类名。错误页那一次分派不另算。
+  - **没有路由的请求：** 比如在过滤器里就被拒绝的，没有 `http.route`。
+  - **方法：** HTTP 定义的九个方法照写，别的写法（包括大小写不同的）一律记成 `_OTHER`，这是 OpenTelemetry 的约定，免得客户端随便写个方法就多出一组指标。
+  - **流式回答：** 请求的时长到流结束为止。
+- **不管采样：** 调用方说不采样时，span 不记，指标照记，每次调用、每个请求都算。
 - **抛异常的调用：** 也算一次，结束方式 `failed`，`error.type` 是异常的类名；词元和费用记 0，因为不知道用了多少，计量也不记它。
 - **只有元数据（`S-6`）：** 号、名字、次数、时间、词元数和费用，没有任何人说的话。
 
@@ -851,6 +856,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 | `aie.model.time_to_first_piece` | 分布 | `s` | 首字延迟：从开始调用到模型送来第一段，没送来的不记。分档照约定里首个词元的，从 0.001 秒到 10 秒 |
 | `gen_ai.client.token.usage` | 分布 | `{token}` | 一次调用的词元数，`gen_ai.token.type` 分 `input` 和 `output`。分档照约定，从 1 起每档乘 4，到 67108864 |
 | `aie.model.cost` | 计数（小数） | `{USD}` | 费用，美元。浮点数，看趋势用；精确的数照旧在计量表和 `/v1/usage` 里 |
+| `http.server.request.duration` | 分布 | `s` | 一个请求用了多久，请求的次数就是分布里的计数。分档照 OpenTelemetry HTTP 的约定，从 0.005 秒到 10 秒 |
 
 **调用的等级（M3-7-2-1）：** 一行日志属于一次调用时，第三个方括号写这次调用的数据等级（蓝图 7.3），比如 `personal`；JSON 里是字段 `data_class`。`sensitive` 的行按这个等级只留元数据，见下面“日志脱敏”里的“`sensitive` 的行”。
 

@@ -34,6 +34,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * {@link TelemetryPort} by OpenTelemetry's SDK (M3-7-3-1). Every request has a span, and so a trace ID for its logs. Spans
@@ -50,7 +51,9 @@ import java.util.Objects;
  * {@code aie.model.calls}, {@code gen_ai.client.operation.duration}, {@code aie.model.time_to_first_piece},
  * {@code gen_ai.client.token.usage} and {@code aie.model.cost}. Their names, and their histograms' buckets, are
  * OpenTelemetry's conventions for generative AI where these have them. The cost is a double, for trends: the exact sums
- * stay in metering.
+ * stay in metering. Each request counts in {@code http.server.request.duration} (M3-7-4-2), by method, route and status,
+ * or the failure's class, as OpenTelemetry's conventions for HTTP have it: a method HTTP does not define counts as
+ * {@code _OTHER}, so that what a client sends cannot add series without bound.
  */
 public final class OtelTelemetry implements TelemetryPort, AutoCloseable {
 
@@ -67,6 +70,15 @@ public final class OtelTelemetry implements TelemetryPort, AutoCloseable {
     private static final AttributeKey<String> ENDING = AttributeKey.stringKey("aie.ending");
     private static final AttributeKey<String> ERROR_TYPE = AttributeKey.stringKey("error.type");
     private static final AttributeKey<String> TOKEN_TYPE = AttributeKey.stringKey("gen_ai.token.type");
+    private static final AttributeKey<String> ROUTE = AttributeKey.stringKey("http.route");
+    private static final AttributeKey<Long> STATUS = AttributeKey.longKey("http.response.status_code");
+    /** The methods HTTP defines, which a request's metric keeps as they are. */
+    static final Set<String> METHODS = Set.of("GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH");
+    /** What a request's metric counts any other method as, by OpenTelemetry's conventions. */
+    static final String OTHER_METHOD = "_OTHER";
+    /** The buckets of {@code http.server.request.duration} in OpenTelemetry's conventions, in seconds. */
+    static final List<Double> REQUEST_BUCKETS = List.of(0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5,
+            10.0);
     /** How often the metrics go to the collector. */
     static final Duration METRICS_EVERY = Duration.ofMinutes(1);
     /** The buckets of {@code gen_ai.client.operation.duration} in OpenTelemetry's conventions, in seconds. */
@@ -104,6 +116,7 @@ public final class OtelTelemetry implements TelemetryPort, AutoCloseable {
     private final DoubleHistogram firstPieces;
     private final LongHistogram tokens;
     private final DoubleCounter costs;
+    private final DoubleHistogram requests;
 
     private OtelTelemetry(SdkTracerProviderBuilder spans, SdkMeterProviderBuilder metrics) {
         Resource resource = Resource.getDefault().toBuilder().put("service.name", SERVICE).build();
@@ -122,6 +135,8 @@ public final class OtelTelemetry implements TelemetryPort, AutoCloseable {
                 .setDescription("The tokens of a model call, in and out").setExplicitBucketBoundariesAdvice(TOKEN_BUCKETS).build();
         this.costs = meter.counterBuilder("aie.model.cost").ofDoubles().setUnit("{USD}")
                 .setDescription("What model calls cost, in US dollars, for trends; metering keeps the exact sums").build();
+        this.requests = meter.histogramBuilder("http.server.request.duration").setUnit("s")
+                .setDescription("How long a request took").setExplicitBucketBoundariesAdvice(REQUEST_BUCKETS).build();
     }
 
     /** Spans and metrics recorded and let go: nothing leaves the process. */
@@ -237,6 +252,22 @@ public final class OtelTelemetry implements TelemetryPort, AutoCloseable {
         tokens.record(call.inputTokens(), attributes.toBuilder().put(TOKEN_TYPE, "input").build());
         tokens.record(call.outputTokens(), attributes.toBuilder().put(TOKEN_TYPE, "output").build());
         costs.add(call.cost().doubleValue(), attributes);
+    }
+
+    @Override
+    public void requestEnded(HttpRequest request) {
+        AttributesBuilder by = Attributes.builder()
+                .put(METHOD, request.method() != null && METHODS.contains(request.method()) ? request.method() : OTHER_METHOD);
+        if (request.route() != null) {
+            by.put(ROUTE, request.route());
+        }
+        if (request.status() != null) {
+            by.put(STATUS, request.status().longValue());
+        }
+        if (request.errorType() != null) {
+            by.put(ERROR_TYPE, request.errorType());
+        }
+        requests.record(seconds(request.duration()), by.build());
     }
 
     private static double seconds(Duration time) {

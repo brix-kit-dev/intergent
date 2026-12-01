@@ -292,6 +292,39 @@ class OtelTelemetryTest {
         assertThat(sent).contains("aie.model.calls");
     }
 
+    /**
+     * M3-7-4-2: a request counts in http.server.request.duration, in seconds with the HTTP conventions' buckets, by its
+     * method, route and status, or its failure's class; a route or a status it does not have is left out, and a method
+     * HTTP does not define, or one in other letters, counts as _OTHER.
+     */
+    @Test
+    void aRequestCountsInItsMetric() {
+        InMemoryMetricReader reader = InMemoryMetricReader.create();
+        try (OtelTelemetry telemetry = OtelTelemetry.exportingTo(InMemorySpanExporter.create(), reader)) {
+            telemetry.requestEnded(new TelemetryPort.HttpRequest("POST", "/v1/conversations", 201, null, Duration.ofMillis(30)));
+            telemetry.requestEnded(new TelemetryPort.HttpRequest("GET", null, null, "java.lang.IllegalStateException",
+                    Duration.ofMillis(2)));
+            telemetry.requestEnded(new TelemetryPort.HttpRequest("FOO", "/healthz", 405, null, Duration.ofMillis(1)));
+            telemetry.requestEnded(new TelemetryPort.HttpRequest("get", "/healthz", 405, null, Duration.ofMillis(1)));
+
+            MetricData metric = reader.collectAllMetrics().stream()
+                    .filter(data -> data.getName().equals("http.server.request.duration")).findFirst().orElseThrow();
+
+            assertThat(metric.getUnit()).isEqualTo("s");
+            assertThat(metric.getHistogramData().getPoints()).extracting(PointData::getAttributes, HistogramPointData::getCount)
+                    .containsExactlyInAnyOrder(
+                            tuple(Attributes.builder().put("http.request.method", "POST").put("http.route", "/v1/conversations")
+                                    .put("http.response.status_code", 201L).build(), 1L),
+                            tuple(Attributes.builder().put("http.request.method", "GET")
+                                    .put("error.type", "java.lang.IllegalStateException").build(), 1L),
+                            tuple(Attributes.builder().put("http.request.method", "_OTHER").put("http.route", "/healthz")
+                                    .put("http.response.status_code", 405L).build(), 2L));
+            assertThat(metric.getHistogramData().getPoints())
+                    .allSatisfy(point -> assertThat(point.getBoundaries()).isEqualTo(OtelTelemetry.REQUEST_BUCKETS))
+                    .anySatisfy(point -> assertThat(point.getSum()).isEqualTo(0.03));
+        }
+    }
+
     /** M3-7-3-2: a model call without a parent starts a trace of its own. */
     @Test
     void aModelCallWithoutAParentStartsATraceOfItsOwn() {

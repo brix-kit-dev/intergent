@@ -3,6 +3,7 @@ package aie.app;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.sdk.metrics.data.HistogramPointData;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import java.io.IOException;
 import java.net.Socket;
@@ -110,6 +111,29 @@ class TraceparentLogTest {
             assertThat(span.getName()).isEqualTo("GET");
             assertThat(span.getAttributes().get(AttributeKey.stringKey("http.route"))).isEqualTo("/test/log");
             assertThat(span.getAttributes().get(AttributeKey.longKey("http.response.status_code"))).isEqualTo(200L);
+        });
+    }
+
+    /**
+     * M3-7-4-2 on the real web stack: a request counts in http.server.request.duration by its method, its route's pattern
+     * and its status. It counts just after the answer has gone out, so the test waits for it a little.
+     */
+    @Test
+    void aRequestCountsInTheMetricsByItsRoutesPattern() throws Exception {
+        send(request("/test/log"));
+
+        List<HistogramPointData> points = List.of();
+        for (int tries = 0; tries < 250 && points.isEmpty(); tries++) {
+            points = TestApi.requests(context).stream()
+                    .filter(point -> "/test/log".equals(point.getAttributes().get(AttributeKey.stringKey("http.route")))).toList();
+            if (points.isEmpty()) {
+                Thread.sleep(20);
+            }
+        }
+        assertThat(points).singleElement().satisfies(point -> {
+            assertThat(point.getAttributes().get(AttributeKey.stringKey("http.request.method"))).isEqualTo("GET");
+            assertThat(point.getAttributes().get(AttributeKey.longKey("http.response.status_code"))).isEqualTo(200L);
+            assertThat(point.getCount()).isPositive();
         });
     }
 

@@ -6,7 +6,7 @@ import java.time.Duration;
 /**
  * Tracing and metrics (blueprint 13.1, M3-7-3 and M3-7-4): the engine's spans, joined to the caller's trace by W3C Trace
  * Context, and its metrics, both sent on to a collector when the deployment names one. Each request has a span, and each
- * model call one under the request that asked for it, and is counted in the metrics. Spans and metrics hold metadata
+ * model call one under the request that asked for it; both are counted in the metrics. Spans and metrics hold metadata
  * only, such as names, IDs, counts and times, never a text of what anyone said (S-6). The engine knows only this port
  * (A-2); the first adapter is OpenTelemetry's.
  */
@@ -84,5 +84,25 @@ public interface TelemetryPort {
      */
     record ModelCall(String tenantId, String task, String model, String ending, String errorType, Duration duration,
             Duration firstPiece, long inputTokens, long outputTokens, BigDecimal cost) {
+    }
+
+    /**
+     * Counts a request that has ended in the metrics (M3-7-4-2): how long it took, by its method, its route and its
+     * status, or the class of the failure that left it. Every request counts, whether its trace is sampled or not.
+     */
+    void requestEnded(HttpRequest request);
+
+    /**
+     * A request that has ended, as the metrics count it (M3-7-4-2). It holds metadata only.
+     *
+     * @param method its method as the client sent it; the adapter keeps the methods HTTP defines and counts any other as
+     *     one, so that what a client sends cannot add to the metrics without bound
+     * @param route the pattern of the route that took it, such as /v1/conversations/{conversation_id}/messages, without
+     *     any ID; null when no route took it
+     * @param status the status of its response, or null when a failure left the request before one was set
+     * @param errorType the class of the failure that left the request, or null when none did
+     * @param duration how long it took; a stream's request lasts until the stream ends
+     */
+    record HttpRequest(String method, String route, Integer status, String errorType, Duration duration) {
     }
 }

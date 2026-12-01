@@ -1,16 +1,23 @@
 package aie.http;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import aie.adapters.telemetryotel.OtelTelemetry;
 import aie.core.telemetry.internal.PortTracing;
 import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.sdk.metrics.data.HistogramPointData;
+import io.opentelemetry.sdk.metrics.data.MetricData;
+import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.FilterChain;
+import jakarta.servlet.http.HttpServletResponse;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -20,8 +27,8 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.web.servlet.HandlerMapping;
 
 /**
- * What a real server cannot show: the state left on the thread once a request has ended, and the span of each request
- * (M3-7-3-1), as its exporter gets it.
+ * What a real server cannot show: the state left on the thread once a request has ended, the span of each request
+ * (M3-7-3-1), as its exporter gets it, and each request's count in the metrics (M3-7-4-2).
  */
 class TraceparentFilterTest {
 
@@ -29,7 +36,8 @@ class TraceparentFilterTest {
     private static final String CALLERS_SPAN = "00f067aa0ba902b7";
 
     private final InMemorySpanExporter spans = InMemorySpanExporter.create();
-    private final OtelTelemetry telemetry = OtelTelemetry.exportingTo(spans);
+    private final InMemoryMetricReader metrics = InMemoryMetricReader.create();
+    private final OtelTelemetry telemetry = OtelTelemetry.exportingTo(spans, metrics);
     private final TraceparentFilter filter = new TraceparentFilter(new PortTracing(telemetry));
     private final MockHttpServletResponse response = new MockHttpServletResponse();
 
@@ -46,6 +54,12 @@ class TraceparentFilterTest {
 
     private static MockHttpServletRequest traced() {
         return traced("01");
+    }
+
+    /** The data points of http.server.request.duration so far, none before the first request has ended. */
+    private List<HistogramPointData> requests() {
+        return metrics.collectAllMetrics().stream().filter(metric -> metric.getName().equals("http.server.request.duration"))
+                .map(MetricData::getHistogramData).flatMap(data -> data.getPoints().stream()).toList();
     }
 
     @Test
@@ -169,5 +183,81 @@ class TraceparentFilterTest {
 
         assertThat(logged).hasValue(TRACE);
         assertThat(spans.getFinishedSpanItems()).isEmpty();
+    }
+
+    /**
+     * M3-7-4-2: a request counts in http.server.request.duration once, by its method, its route's pattern and its
+     * status, with how long it took.
+     */
+    @Test
+    void aRequestCountsInTheMetricsByItsMethodRouteAndStatus() throws Exception {
+        filter.doFilter(traced(), response, (request, answer) -> {
+            request.setAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE, "/v1/conversations/{conversation_id}/messages");
+            ((HttpServletResponse) answer).setStatus(201);
+            pause(30);
+        });
+
+        assertThat(requests()).singleElement().satisfies(point -> {
+            assertThat(point.getAttributes()).isEqualTo(Attributes.builder().put("http.request.method", "POST")
+                    .put("http.route", "/v1/conversations/{conversation_id}/messages").put("http.response.status_code", 201L)
+                    .build());
+            assertThat(point.getCount()).isEqualTo(1);
+            assertThat(point.getSum()).isGreaterThanOrEqualTo(0.03);
+        });
+    }
+
+    /**
+     * M3-7-4-2: a request that a failure leaves counts by the failure's class and no status, which the error page sets
+     * later; the error page's dispatch counts nothing more.
+     */
+    @Test
+    void aFailedRequestCountsByTheFailuresClassAndItsErrorPageNotAgain() {
+        MockHttpServletRequest request = traced();
+        FilterChain failing = (unused, answer) -> {
+            throw new IllegalStateException("what someone said");
+        };
+        assertThatThrownBy(() -> filter.doFilter(request, response, failing)).isInstanceOf(IllegalStateException.class);
+        MockHttpServletRequest errorPage = new MockHttpServletRequest("GET", "/error");
+        errorPage.setDispatcherType(DispatcherType.ERROR);
+        errorPage.setAttribute(TraceparentFilter.TRACE_ID, request.getAttribute(TraceparentFilter.TRACE_ID));
+
+        assertThatCode(() -> filter.doFilter(errorPage, new MockHttpServletResponse(), (unused, answer) -> { }))
+                .doesNotThrowAnyException();
+
+        assertThat(requests()).singleElement().satisfies(point -> {
+            assertThat(point.getAttributes()).isEqualTo(Attributes.builder().put("http.request.method", "POST")
+                    .put("error.type", "java.lang.IllegalStateException").build());
+            assertThat(point.getCount()).isEqualTo(1);
+        });
+    }
+
+    /** M3-7-4-2: a request whose caller says not to sample has no span, and counts all the same. */
+    @Test
+    void aRequestNotToSampleCountsAllTheSame() throws Exception {
+        filter.doFilter(traced("00"), response, (request, unused) -> { });
+
+        assertThat(spans.getFinishedSpanItems()).isEmpty();
+        assertThat(requests()).extracting(HistogramPointData::getCount).containsExactly(1L);
+    }
+
+    /** M3-7-4-2: a method HTTP does not define counts as _OTHER, so a client cannot add series without bound. */
+    @Test
+    void aMethodHttpDoesNotDefineCountsAsOther() throws Exception {
+        filter.doFilter(new MockHttpServletRequest("FOO", "/healthz"), response, (request, unused) -> { });
+        filter.doFilter(new MockHttpServletRequest("BAR", "/healthz"), new MockHttpServletResponse(), (request, unused) -> { });
+
+        assertThat(requests()).singleElement().satisfies(point -> {
+            assertThat(point.getAttributes().get(AttributeKey.stringKey("http.request.method"))).isEqualTo("_OTHER");
+            assertThat(point.getCount()).isEqualTo(2);
+        });
+    }
+
+    /** Waits on the request's thread, as a slow request takes its time. */
+    private static void pause(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 }

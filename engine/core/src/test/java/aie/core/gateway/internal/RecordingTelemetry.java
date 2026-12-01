@@ -29,6 +29,11 @@ final class RecordingTelemetry implements TelemetryPort {
     }
 
     @Override
+    public void requestEnded(HttpRequest request) {
+        throw new UnsupportedOperationException("The gateway counts no request");
+    }
+
+    @Override
     public String traceparent() {
         return current.get();
     }

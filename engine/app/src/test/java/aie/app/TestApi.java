@@ -30,6 +30,9 @@ import aie.modules.conversation.api.EventSignals;
 import aie.modules.conversation.api.Messages;
 import aie.ports.DatabasePort;
 import aie.ports.TelemetryPort;
+import io.opentelemetry.sdk.metrics.data.HistogramPointData;
+import io.opentelemetry.sdk.metrics.data.MetricData;
+import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import java.math.BigDecimal;
@@ -251,15 +254,24 @@ final class TestApi {
         return context.getBean(InMemorySpanExporter.class).getFinishedSpanItems();
     }
 
+    /** The data points of http.server.request.duration in this context so far (M3-7-4-2). */
+    static List<HistogramPointData> requests(ConfigurableApplicationContext context) {
+        return context.getBean(InMemoryMetricReader.class).collectAllMetrics().stream()
+                .filter(metric -> metric.getName().equals("http.server.request.duration"))
+                .map(MetricData::getHistogramData).flatMap(data -> data.getPoints().stream()).toList();
+    }
+
     /** With the gate too, such as one that a test closes (M3-4-4). */
     static ConfigurableApplicationContext start(ApiKeyLookup keys, ApiKeyManagement management, EndUsers endUsers,
             Conversations conversations, StandInAnswers answers, IdempotencyKeys idempotency, StreamLimit streams,
             AnswerWait wait, Applications applications, TaskGate gate, String... args) {
         return ApiRole.serve(context -> {
-            // Each context its own exporter and tracing, since a context that closes shuts both down (M3-7-3-1).
+            // Each context its own exporter, reader and tracing, since a context that closes shuts them down (M3-7-3-1).
             InMemorySpanExporter spans = InMemorySpanExporter.create();
-            OtelTelemetry telemetry = OtelTelemetry.exportingTo(spans);
+            InMemoryMetricReader metrics = InMemoryMetricReader.create();
+            OtelTelemetry telemetry = OtelTelemetry.exportingTo(spans, metrics);
             context.registerBean(InMemorySpanExporter.class, () -> spans);
+            context.registerBean(InMemoryMetricReader.class, () -> metrics);
             context.registerBean(TelemetryPort.class, () -> telemetry);
             context.registerBean(Tracing.class, () -> new PortTracing(telemetry));
             context.registerBean(TaskGate.class, () -> gate);

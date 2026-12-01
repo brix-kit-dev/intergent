@@ -7,6 +7,7 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.Collections;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.MDC;
@@ -22,6 +23,9 @@ import org.springframework.web.servlet.HandlerMapping;
  * every request's lines carry one. The span holds metadata only (S-6): the method, the route as its pattern, never with
  * the IDs in it, and the status, or the class of the failure that left the request. It ends when the request does, a
  * stream's included.
+ *
+ * <p>Each request also counts in the metrics (M3-7-4-2), sampled or not: how long it took, by the same method, route and
+ * status, or the failure's class. The error page's dispatch counts nothing more: it serves a request that has counted.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 1)
@@ -53,18 +57,27 @@ class TraceparentFilter extends OncePerRequestFilter {
             return;
         }
         String traceparent = Traceparent.header(Collections.list(request.getHeaders(HEADER))).orElse(null);
+        long started = System.nanoTime();
+        Integer status = null;
+        String failed = null;
         try (Tracing.Span span = tracing.request(request.getMethod(), traceparent)) {
             request.setAttribute(TRACE_ID, span.traceId());
             try {
                 logged(span.traceId(), request, response, chain);
-                span.set("http.response.status_code", response.getStatus());
+                int sent = response.getStatus();
+                span.set("http.response.status_code", sent);
+                status = sent;
             } catch (IOException | ServletException | RuntimeException | Error failure) {
-                span.set("error.type", failure.getClass().getName());
+                failed = failure.getClass().getName();
+                span.set("error.type", failed);
                 throw failure;
             } finally {
-                if (request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE) instanceof String route) {
+                String route = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE) instanceof String pattern
+                        ? pattern : null;
+                if (route != null) {
                     span.set("http.route", route);
                 }
+                tracing.requestEnded(request.getMethod(), route, status, failed, Duration.ofNanos(System.nanoTime() - started));
             }
         }
     }
