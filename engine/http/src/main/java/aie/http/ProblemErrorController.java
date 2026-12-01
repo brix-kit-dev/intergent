@@ -1,5 +1,6 @@
 package aie.http;
 
+import aie.core.LogContext;
 import jakarta.servlet.RequestDispatcher;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -16,7 +17,8 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * Answers the failures that never reach Spring MVC: a filter that throws or calls sendError. The container forwards
- * those here after RequestIdFilter has finished, so the ID comes back from the response for the log line.
+ * those here after RequestIdFilter has finished, so the ID comes back from the response for the log line, and the
+ * call's class, when the request had asked, from the attribute the filter left (M3-7-2-1).
  */
 @RestController
 class ProblemErrorController implements ErrorController {
@@ -31,10 +33,14 @@ class ProblemErrorController implements ErrorController {
         }
         if (request.getAttribute(RequestDispatcher.ERROR_EXCEPTION) instanceof Throwable failure) {
             MDC.put(RequestIdFilter.LOG_KEY, response.getHeader(RequestIdFilter.HEADER));
+            if (request.getAttribute(RequestIdFilter.DATA_CLASS) instanceof String dataClass) {
+                MDC.put(LogContext.DATA_CLASS, dataClass);
+            }
             try {
                 LOG.error("The request failed", failure);
             } finally {
                 MDC.remove(RequestIdFilter.LOG_KEY);
+                MDC.remove(LogContext.DATA_CLASS);
             }
         }
         String code = request.getAttribute(Problems.CODE) instanceof String given ? given : null;

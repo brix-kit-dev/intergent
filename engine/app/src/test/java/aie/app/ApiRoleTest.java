@@ -66,6 +66,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.boot.logging.LogLevel;
+import org.springframework.boot.logging.LoggingSystem;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
@@ -400,7 +402,8 @@ class ApiRoleTest {
 
     /**
      * Point 38 on the real api: the model fails while the answer is written on its own thread, and the gateway's warning
-     * there carries the Request-Id the caller got and the trace ID it sent, so a search for either finds the line.
+     * there carries the Request-Id the caller got and the trace ID it sent, so a search for either finds the line, and
+     * the call's class, here the application's internal (M3-7-2-1).
      */
     @Test
     void theAnswersWarningCarriesTheIdsOfTheRequestThatAsked(CapturedOutput output) throws Exception {
@@ -420,7 +423,39 @@ class ApiRoleTest {
         String requestId = asked.headers().firstValue("Request-Id").orElseThrow();
         assertThat(output.getAll().lines().filter(line -> line.contains("The model fake failed the task customer_chat")))
                 .singleElement().asString()
-                .contains(" WARN ", " answer-", "] [" + requestId + "] [" + trace + "] ");
+                .contains(" WARN ", " answer-", "] [" + requestId + "] [" + trace + "] [internal] ");
+    }
+
+    /**
+     * M3-7-2-1 on the real api: a message its caller declares sensitive puts that class into the request's log context
+     * once it asks, so the request's own lines carry it from then on, such as Spring's line when the request completes,
+     * and the lines of its answer carry it too.
+     */
+    @Test
+    void theLinesOfACallCarryItsClass(CapturedOutput output) throws Exception {
+        Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
+        String tenant = provisioning.createTenant("jp1", null);
+        String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "internal")).key();
+        String conversation = JSON.readValue(startConversation(key, "class-conversation", "{\"external_user_id\":\"host-user-1\"}")
+                .body(), Conversation.class).getId();
+        LoggingSystem logging = LoggingSystem.get(getClass().getClassLoader());
+        logging.setLogLevel("org.springframework.web.servlet.DispatcherServlet", LogLevel.DEBUG);
+        HttpResponse<String> asked;
+        try {
+            asked = HttpClient.newHttpClient().send(at("/v1/conversations/" + conversation + "/messages")
+                    .header("Authorization", "Bearer " + key).header("Content-Type", "application/json")
+                    .POST(BodyPublishers.ofString("{\"text\":\"[fake pieces=3 fail-after=1 delay=1ms] Hi\",\"data_class\":\"sensitive\"}"))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+        } finally {
+            logging.setLogLevel("org.springframework.web.servlet.DispatcherServlet", null);
+        }
+
+        String requestId = asked.headers().firstValue("Request-Id").orElseThrow();
+        assertThat(asked.statusCode()).as(asked.body()).isEqualTo(200);
+        assertThat(output.getAll().lines().filter(line -> line.contains("Completed 200 OK") && line.contains(requestId)))
+                .singleElement().asString().contains("] [" + requestId + "] [] [sensitive] ");
+        assertThat(output.getAll().lines().filter(line -> line.contains("The model fake failed the task customer_chat")
+                && line.contains(requestId))).singleElement().asString().contains(" answer-", "] [" + requestId + "] [] [sensitive] ");
     }
 
     /**

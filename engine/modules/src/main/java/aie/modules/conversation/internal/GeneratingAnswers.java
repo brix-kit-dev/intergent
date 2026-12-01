@@ -1,5 +1,6 @@
 package aie.modules.conversation.internal;
 
+import aie.core.LogContext;
 import aie.core.gateway.api.Gateway;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.trust.api.DataClass;
@@ -37,8 +38,9 @@ import org.slf4j.MDC;
  * anything, so a full instance stores nothing. The answer's thread reads its history, asks the gateway outside any
  * transaction (A-14), and writes each piece as a delta, then the ending, each write a short transaction of its own.
  * While it writes, the instance renews the answer's lease every 5 seconds, so that a reader ends the answer only once its
- * writer has gone (blueprint 6.4). The answer's thread logs with the request ID and trace ID of the request that asked;
- * the renewals and the stopping look after every answer at once, so their lines name the answer instead.
+ * writer has gone (blueprint 6.4). The answer's thread logs with the request ID and trace ID of the request that asked,
+ * and with the call's class; the renewals and the stopping look after every answer at once, so their lines name the
+ * answer instead.
  *
  * <p>How an answer ends:
  * <ul>
@@ -132,9 +134,14 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
      * not stored after all gives the receipt back (M3-6-3). The class the check found raises the floor,
      * such as personal for a telephone number (M3-4-2). The storage measures the call's class against the gateway's
      * ceiling for the task while it holds the conversation's turn, so a call no model takes stores nothing.
+     *
+     * <p>The asking thread's log context holds the class as far as it is known (M3-7-2-1): the floor at once, the class
+     * the check found once checked, and the call's class once the storage has measured it, so a line of the request
+     * tells how it is to be handled even when the request fails on the way. The answer's thread gets that context.
      */
     @Override
     public Start ask(Owner caller, String conversationId, String text, DataClass floor) {
+        MDC.put(LogContext.DATA_CLASS, floor.wireName());
         if (closing.get() || !slots.tryAcquire()) {
             return new Start.Busy();
         }
@@ -165,6 +172,7 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
             }
             DataClass ceiling = gateway.ceiling(TASK);
             DataClass least = question.dataClass().compareTo(floor) > 0 ? question.dataClass() : floor;
+            MDC.put(LogContext.DATA_CLASS, least.wireName());
             switch (messages.ask(caller, conversationId, text, least, ceiling)) {
                 case Asked stored -> asked = stored;
                 case Ask.NotFound missing -> {
@@ -173,11 +181,13 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
                     return new Start.NotFound();
                 }
                 case Ask.AboveCeiling above -> {
+                    MDC.put(LogContext.DATA_CLASS, above.dataClass().wireName());
                     question.release();
                     slots.release();
                     return new Start.NoEligibleModel(above.dataClass(), ceiling);
                 }
             }
+            MDC.put(LogContext.DATA_CLASS, asked.dataClass().wireName());
         } catch (RuntimeException e) {
             if (question != null) {
                 question.release();
@@ -193,9 +203,10 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
     }
 
     /**
-     * On the answer's own thread, with the log context the asking thread had, or none (point 38): the request ID and the
-     * trace ID of the request that asked are in every line the writer and the gateway log for the answer, as they are in
-     * the request's own lines. A copy, so the asking thread keeps its own; it goes once the answer has ended.
+     * On the answer's own thread, with the log context the asking thread had (point 38): the request ID and the trace ID
+     * of the request that asked, and the call's class (M3-7-2-1), are in every line the writer and the gateway log for the
+     * answer, as they are in the request's own lines. A copy, so the asking thread keeps its own; it goes once the answer
+     * has ended.
      */
     private void generateWith(Map<String, String> logContext, Answer answer) {
         if (logContext != null) {

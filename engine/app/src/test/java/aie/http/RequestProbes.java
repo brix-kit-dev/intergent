@@ -1,5 +1,6 @@
 package aie.http;
 
+import aie.core.LogContext;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import jakarta.servlet.Filter;
 import jakarta.servlet.FilterChain;
@@ -16,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
@@ -60,6 +62,11 @@ public final class RequestProbes {
                 case "/test/send-error-500" -> ((HttpServletResponse) response).sendError(
                         HttpServletResponse.SC_INTERNAL_SERVER_ERROR, "an internal message");
                 case "/test/filter-fails" -> throw new IllegalStateException("a failure inside a filter");
+                case "/test/filter-fails-classified" -> {
+                    // As a request that has asked: the call's class is in the log context when the failure comes (M3-7-2-1).
+                    MDC.put(LogContext.DATA_CLASS, "sensitive");
+                    throw new IllegalStateException("a failure inside a filter, once the call's class is known");
+                }
                 case "/test/filter-fails-checked" -> throw new ServletException("a checked failure inside a filter");
                 case "/test/filter-fails-late" -> {
                     response.getWriter().write("partial");

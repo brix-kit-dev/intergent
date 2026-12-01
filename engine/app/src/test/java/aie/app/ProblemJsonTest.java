@@ -218,6 +218,19 @@ class ProblemJsonTest {
     }
 
     /**
+     * M3-7-2-1: a failure that comes once the request has asked reaches the error page with the call's class, so the one
+     * line about it says how it is to be handled, beside the Request-Id and the trace.
+     */
+    @Test
+    void theErrorPagesLineCarriesTheCallsClass(CapturedOutput output) throws Exception {
+        String id = requestId(send(request("/test/filter-fails-classified").header("traceparent", TRACEPARENT)));
+
+        assertThat(output.getOut()).doesNotContain("Servlet.service()");
+        assertThat(output.getOut().lines().filter(line -> line.contains(" ERROR "))).singleElement().asString()
+                .contains("[" + id + "] [" + TRACE + "] [sensitive] ", "The request failed");
+    }
+
+    /**
      * Code point 34. An answer that has started cannot become a problem, and nothing may be written after it. The failure
      * is logged once, with both IDs, and the connection is cut, so the answer ends without its last chunk and the client
      * learns that it broke off. That holds for a filter and for a controller, such as a stream.

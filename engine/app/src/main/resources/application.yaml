@@ -2,10 +2,11 @@
 server:
   address: 127.0.0.1
   port: 18080
-# A log line carries the ID of its request and the caller's trace, so both lead to the logs.
+# A log line carries the ID of its request and the caller's trace, so both lead to the logs, and the data class of its
+# call (M3-7-2-1), which tells how the line is handled.
 logging:
   pattern:
-    correlation: "[%X{request_id:-}] [%X{trace_id:-}] "
+    correlation: "[%X{request_id:-}] [%X{trace_id:-}] [%X{data_class:-}] "
 spring:
   main:
     banner-mode: "off"

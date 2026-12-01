@@ -27,6 +27,9 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * Tomcat, it would also be logged once more without the ID, so every failure would count twice.
  *
  * <p>A failure after the answer has started is logged here instead, once, and its connection is cut (code point 34).
+ *
+ * <p>A call's class joins the log context on the way, once the request asks (M3-7-2-1); it ends here with the request,
+ * as the ID does. A failure takes it along to the error page, which logs after this filter has finished.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
@@ -35,6 +38,8 @@ class RequestIdFilter extends OncePerRequestFilter {
     static final String HEADER = "Request-Id";
     static final String LOG_KEY = LogContext.REQUEST_ID;
     static final String PREFIX = "req";
+    /** The request attribute that takes the call's class, as far as it was known, to the error page. */
+    static final String DATA_CLASS = RequestIdFilter.class.getName() + ".dataClass";
 
     private static final Logger LOG = LoggerFactory.getLogger(RequestIdFilter.class);
 
@@ -53,9 +58,14 @@ class RequestIdFilter extends OncePerRequestFilter {
             }
             // What Tomcat does with a failure, minus its log line: the error page logs it and answers 500.
             request.setAttribute(RequestDispatcher.ERROR_EXCEPTION, failure);
+            String dataClass = MDC.get(LogContext.DATA_CLASS);
+            if (dataClass != null) {
+                request.setAttribute(DATA_CLASS, dataClass);
+            }
             response.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
         } finally {
             MDC.remove(LOG_KEY);
+            MDC.remove(LogContext.DATA_CLASS);
         }
     }
 

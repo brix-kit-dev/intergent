@@ -3,6 +3,7 @@ package aie.http;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import aie.core.LogContext;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.RequestDispatcher;
 import java.io.IOException;
@@ -44,6 +45,40 @@ class RequestIdFilterTest {
         filter.doFilter(request, response, failing);
 
         assertThat(MDC.get(RequestIdFilter.LOG_KEY)).isNull();
+    }
+
+    /** M3-7-2-1: the class a call put into the log context ends with its request, failed or not. */
+    @Test
+    void theCallsClassEndsWithTheRequest() throws Exception {
+        FilterChain asking = (unused, answer) -> MDC.put(LogContext.DATA_CLASS, "personal");
+        FilterChain askingThenFailing = (unused, answer) -> {
+            MDC.put(LogContext.DATA_CLASS, "personal");
+            throw new IllegalStateException("failed");
+        };
+
+        filter.doFilter(request, response, asking);
+        assertThat(MDC.get(LogContext.DATA_CLASS)).isNull();
+        filter.doFilter(new MockHttpServletRequest(), new MockHttpServletResponse(), askingThenFailing);
+        assertThat(MDC.get(LogContext.DATA_CLASS)).isNull();
+    }
+
+    /**
+     * M3-7-2-1: the error page logs after this filter has finished, so a failure takes the call's class there with the
+     * request, as far as it was known. A request that never asked takes none.
+     */
+    @Test
+    void aFailureTakesTheCallsClassToTheErrorPage() throws Exception {
+        FilterChain askingThenFailing = (unused, answer) -> {
+            MDC.put(LogContext.DATA_CLASS, "sensitive");
+            throw new IllegalStateException("failed");
+        };
+        MockHttpServletRequest unasked = new MockHttpServletRequest();
+
+        filter.doFilter(request, response, askingThenFailing);
+        filter.doFilter(unasked, new MockHttpServletResponse(), failing);
+
+        assertThat(request.getAttribute(RequestIdFilter.DATA_CLASS)).isEqualTo("sensitive");
+        assertThat(unasked.getAttribute(RequestIdFilter.DATA_CLASS)).isNull();
     }
 
     /** Code point 31: the error page gets the failure from here, so Tomcat never logs it without the ID. */

@@ -28,6 +28,10 @@ public interface Answers {
      * (M3-5-1); then the input check comes, before anything is stored, and the same text is not checked again for the
      * answer.
      *
+     * <p>From the start, the caller's log context holds the call's class as far as it is known, under
+     * {@code LogContext.DATA_CLASS}, and the answer's lines carry it too (M3-7-2-1). It stays with the caller's thread, so
+     * whoever runs the request clears it when the request ends, as the request filter does.
+     *
      * @param floor the least data class of the call, the higher of the application's default and the class the caller
      *     declared; the input check raises it to the class it finds, such as personal for a telephone number (M3-4-2),
      *     and {@link Messages#ask} to the conversation's watermark (M3-3)

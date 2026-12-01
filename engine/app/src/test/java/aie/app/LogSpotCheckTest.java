@@ -116,7 +116,8 @@ class LogSpotCheckTest {
      * A message whose insert a check of the database refuses is 500, and its log line names the check, but holds none
      * of the values the database refused, neither the text nor the row. PostgreSQL leaves a row's values out of its own
      * errors where row-level security applies, as it does to every table of the engine, and the driver leaves out every
-     * detail of an error besides, which PgRuntimeTest shows on a table without it.
+     * detail of an error besides, which PgRuntimeTest shows on a table without it. The line carries the call's class as
+     * far as it was known (M3-7-2-1).
      */
     @Test
     void aWriteTheDatabaseRefusesIsLoggedWithoutItsValues(CapturedOutput output) throws Exception {
@@ -133,6 +134,9 @@ class LogSpotCheckTest {
             assertThat(refused.statusCode()).as(refused.body()).isEqualTo(500);
             assertThat(output.getOut().substring(from)).contains("The request failed", "spot_check_refuses")
                     .doesNotContain(PlantedData.ROW, PlantedData.PHONE, "Failing row");
+            // The question was never stored, so its line carries the class the check found: personal (M3-7-2-1).
+            assertThat(output.getOut().substring(from).lines().filter(line -> line.contains("The request failed")))
+                    .singleElement().asString().contains("] [] [personal] ");
         } finally {
             TestDatabase.asAdmin(DATABASE, "ALTER TABLE engine.conversation_messages DROP CONSTRAINT spot_check_refuses");
         }
