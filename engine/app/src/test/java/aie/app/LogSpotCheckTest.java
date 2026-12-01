@@ -15,6 +15,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.Map;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -42,8 +43,10 @@ import tools.jackson.databind.json.JsonMapper;
 class LogSpotCheckTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
-    /** Spring MVC writes each request body it reads here: a summary at DEBUG, the whole of it at TRACE. */
+    /** Spring MVC writes each body it reads or writes here, a summary at DEBUG and all of it at TRACE; M3-7-2-3 drops them. */
     private static final String BODY_LOGGER = "org.springframework.web.servlet.mvc.method.annotation";
+    /** Spring JDBC writes each value it binds to a statement here, at TRACE, such as a message's text. */
+    private static final String VALUES_LOGGER = "org.springframework.jdbc.core.StatementCreatorUtils";
 
     @Container
     private static final PostgreSQLContainer DATABASE = TestDatabase.container();
@@ -88,16 +91,17 @@ class LogSpotCheckTest {
     }
 
     /**
-     * With Spring MVC writing every request body it reads, as an operator might turn on for a while, a conversation for a
-     * host's user whose ID is a telephone number, and a message with a card number, a telephone number and an email
-     * address, reach the log masked, and none of them as it was. No session is asked for here: its answer, which Spring
-     * MVC writes as well, holds a token.
+     * With Spring JDBC writing every value it binds, as an operator might turn on for a while, a conversation for a host's
+     * user whose ID is a telephone number, and a message with a card number, a telephone number and an email address,
+     * reach the log masked, and none of them as it was. Spring MVC's lines with the bodies, at TRACE as well, are not
+     * written at all (M3-7-2-3). No session is asked for here: its answer, which Spring would write, holds a token.
      */
     @Test
     void personalDataInRequestsReachesTheLogOnlyMasked(CapturedOutput output) throws Exception {
         LoggingSystem logging = LoggingSystem.get(getClass().getClassLoader());
         int from = output.getOut().length();
         logging.setLogLevel(BODY_LOGGER, LogLevel.TRACE);
+        logging.setLogLevel(VALUES_LOGGER, LogLevel.TRACE);
         try {
             String id = conversation(PlantedData.PHONE);
             HttpResponse<String> answered = post("/v1/conversations/" + id + "/messages", "{\"text\":\"Card " + PlantedData.CARD
@@ -106,11 +110,49 @@ class LogSpotCheckTest {
             assertThat(answered.statusCode()).as(answered.body()).isEqualTo(200);
         } finally {
             logging.setLogLevel(BODY_LOGGER, null);
+            logging.setLogLevel(VALUES_LOGGER, null);
         }
 
         String logged = output.getOut().substring(from);
-        assertThat(logged).contains("externalUserId: [phone]", "Card [card], call [phone] or write to [email]")
-                .doesNotContain(PlantedData.PHONE, PlantedData.EMAIL, PlantedData.CARD);
+        assertThat(logged).contains("parameter value [[phone]]", "parameter value [Card [card], call [phone] or write to [email]")
+                .doesNotContain(PlantedData.PHONE, PlantedData.EMAIL, PlantedData.CARD, "Read \"application/json", "Writing [");
+    }
+
+    /**
+     * M3-7-2-3: with every logger of Spring and Tomcat at TRACE, the most an operator could turn on, a call its caller
+     * declares sensitive leaves nothing of what was said in any line, neither as it was nor masked, and no key: Spring's
+     * lines with bodies and arguments and Tomcat's line with the request as it came are not written, which come before
+     * the call's class is known, and every line of other libraries after that is withheld (M3-7-2-2). It found Tomcat's
+     * line, with the key in Authorization and the body; should a later Spring or Tomcat write such a line in a new way,
+     * it finds that too.
+     */
+    @Test
+    void aSensitiveCallsWordsReachNoLineWithSpringAndTomcatAtTrace(CapturedOutput output) throws Exception {
+        String id = conversation("spot-check-trace");
+        LoggingSystem logging = LoggingSystem.get(getClass().getClassLoader());
+        int from = output.getOut().length();
+        logging.setLogLevel("org.springframework", LogLevel.TRACE);
+        logging.setLogLevel("org.apache", LogLevel.TRACE);
+        HttpResponse<String> answered;
+        try {
+            answered = post("/v1/conversations/" + id + "/messages", "{\"text\":\"" + PlantedData.ROW + ": card " + PlantedData.CARD
+                    + ", call " + PlantedData.PHONE + " or write to " + PlantedData.EMAIL + " [fake pieces=1 delay=1ms]\","
+                    + "\"data_class\":\"sensitive\"}");
+        } finally {
+            logging.setLogLevel("org.springframework", null);
+            logging.setLogLevel("org.apache", null);
+        }
+
+        assertThat(answered.statusCode()).as(answered.body()).isEqualTo(200);
+        String logged = output.getOut().substring(from);
+        assertThat(logged).contains(" TRACE ", "[sensitive] o.s.", MetadataOnly.WITHHELD);
+        // The message as the rules mask it, whole: a single placeholder is no proof, since Tomcat's TRACE lines hold
+        // numbers that pass for a card. A failure names what it found, never the value, so a key cannot reach the build's log.
+        Map<String, String> words = Map.of("the marker", PlantedData.ROW, "the phone", PlantedData.PHONE, "the email",
+                PlantedData.EMAIL, "the card", PlantedData.CARD, "the masked message", "card [card], call [phone] or write to [email]",
+                "the key", key);
+        assertThat(words.entrySet().stream().filter(word -> logged.contains(word.getValue())).map(Map.Entry::getKey).sorted())
+                .as("what reached the log").isEmpty();
     }
 
     /**

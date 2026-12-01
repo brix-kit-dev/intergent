@@ -29,7 +29,7 @@ import org.springframework.util.ClassUtils;
  * them through a {@link RedactingEncoder} around its own encoder. That holds for the text pattern and for the
  * structured formats Spring Boot writes JSON in, and for every logger. Its {@link Factory} comes first in the app's
  * {@code META-INF/spring.factories}, so every Spring context of the process uses it: every role, and every test of the
- * app that starts one.
+ * app that starts one. The libraries' lines with what was sent or answered are not written at all ({@link ContentLines}).
  */
 public class RedactingLoggingSystem extends LogbackLoggingSystem {
 
@@ -41,12 +41,28 @@ public class RedactingLoggingSystem extends LogbackLoggingSystem {
     public void initialize(LoggingInitializationContext context, @Nullable String configLocation, @Nullable LogFile logFile) {
         super.initialize(context, configLocation, logFile);
         redactEveryAppender();
+        dropContentLines();
     }
 
     @Override
     protected void reinitialize(LoggingInitializationContext context) {
         super.reinitialize(context);
         redactEveryAppender();
+        dropContentLines();
+    }
+
+    /**
+     * Adds the filter that keeps the libraries' lines with what was sent or answered from being written (M3-7-2-3), once.
+     * Setting the loggers up again takes the filters away, so it comes back each time.
+     */
+    static void dropContentLines() {
+        LoggerContext loggers = (LoggerContext) LoggerFactory.getILoggerFactory();
+        if (loggers.getTurboFilterList().stream().noneMatch(ContentLines.class::isInstance)) {
+            ContentLines filter = new ContentLines();
+            filter.setContext(loggers);
+            filter.start();
+            loggers.addTurboFilter(filter);
+        }
     }
 
     /** Puts a redacting encoder around the encoder of every appender that writes lines, once. */

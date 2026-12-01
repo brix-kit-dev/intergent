@@ -840,13 +840,18 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
   - **别的库写的行**（Spring、Tomcat、数据库驱动等，日志名不以 `aie.` 开头）：只留时间、级别、线程、日志名和日志上下文，内容写成 `[withheld]`，因为管不住它们写什么。
   - **异常：** 只写类名和代码位置，原因链和被抑制的异常也一样，不写说明。说明可能引用内容，比如数据库报错里的约束名和 SQL；代码位置不含内容，排查时用得上。文本、JSON，以及配了堆栈打印器的 JSON（`logging.structured.json.stacktrace.*`）都这样。
   - **别的等级不变：** `public`、`internal` 照写，`personal` 照上面的规则遮盖。
-  - **还没管到的：** Spring 在 DEBUG、TRACE 下写的请求正文、回答正文和参数，那时引擎还不知道等级，由 M3-7-2-3 处理。
+- **写出请求和回答内容的库日志一律不写（M3-7-2-3）：** 这些行在引擎知道等级之前就写了（等级就写在请求正文里），或者写的是读消息、读历史的回答，里面有各种等级的消息。所以不管等级，一律不写：
+  - **Spring：** DEBUG、TRACE 下它读到的请求正文（`Read "..." to [...]`，DEBUG 写前 100 个字，TRACE 全写）、它写出的回答正文（`Writing [...]`，它的 HTTP 客户端也这样写），以及控制器拿到的参数（`Arguments: ...`）。
+  - **Tomcat：** 它收到的原始请求（`Received [...]`），每个请求头都在里面，包括 `Authorization` 里的密钥，还有整个请求正文。Tomcat 用它自己的 trace 级别写这一行，所以要把它的日志开到 TRACE 才会写，写出来显示成 DEBUG。这一行是 M3-7-2-3 的抽检发现的。
+  - **怎么做到：** `aie.app.ContentLines` 是 Logback 的过滤器，挡下 `org.springframework.web.` 下面以那三种开头的行，和 `org.apache.coyote.` 下面以 `Received [` 开头的行。`RedactingLoggingSystem` 每次设置好日志以后加上它，只加一个。
+  - **它们别的调试行照写：** 比如 Spring 的“请求完成”、选了哪种格式，Tomcat 的连接状态。要看一条消息的内容，用请求号到数据库查。
 - **日志格式（M3-7 第 2 项）：** 默认还是现在的文本。部署时设 `LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs`，就是 Spring Boot 自带的 JSON 格式（Elastic Common Schema），一行一个 JSON，正式环境用它，满足蓝图 13.1 的“结构化”。脱敏照样生效。
 - **抽检（`S-6` 的“测试加抽检”）：** `LogSpotCheckTest` 在真实的 `api` 和数据库上，把专门埋下的个人信息（`PlantedData`：一个电话、一个邮箱、一个卡号）和一个非个人信息的标记送进会写日志的路：
-  - 打开 Spring MVC 记录请求正文的日志（TRACE），用那个电话当外部用户号建会话，再发一条带着电话、邮箱和卡号的消息，日志里只有 `[phone]`、`[email]`、`[card]`；
+  - 打开 Spring JDBC 记录参数值的日志（TRACE，`StatementCreatorUtils`），用那个电话当外部用户号建会话，再发一条带着电话、邮箱和卡号的消息，日志里只有 `[phone]`、`[email]`、`[card]`。同时打开 Spring MVC 记录正文的日志，这样的行一行都没有（M3-7-2-3）；
   - 让数据库用一个临时的检查约束拒绝一条消息，请求 500，日志里写了是哪个约束，但没有那条消息的文字，也没有 `Failing row`；
   - 让模拟模型读不懂消息里的方括号而失败，回答带 `model_failed`。网关的警告写出模型的失败原因，原因引用了方括号里的电话，但只是 `[phone]`：发给模型之前已经遮盖（M3-4-2），写日志之前又遮一次，单靠哪一层都挡得住。消息的其余部分，包括旁边的邮箱、卡号和那个标记，都不在日志里；
-  - 同样的消息声明为 `sensitive`，模型同样失败，再让数据库拒绝一条声明为 `sensitive` 的问题（M3-7-2-2）：网关那一行只写 `REJECTED`，报错那一行只有异常的类名，日志里既没有原样的电话、邮箱、卡号和那个标记，也没有遮盖后的 `[phone]` 这些。
+  - 同样的消息声明为 `sensitive`，模型同样失败，再让数据库拒绝一条声明为 `sensitive` 的问题（M3-7-2-2）：网关那一行只写 `REJECTED`，报错那一行只有异常的类名，日志里既没有原样的电话、邮箱、卡号和那个标记，也没有遮盖后的 `[phone]` 这些；
+  - 把 Spring 和 Tomcat 的日志全开到 TRACE（`org.springframework`、`org.apache`），再发一条声明为 `sensitive` 的同样的消息（M3-7-2-3）：日志里有 TRACE 的行，也有 `[withheld]` 的行，但既没有原样的、也没有遮盖后的电话、邮箱、卡号和那个标记，也没有密钥。以后升级时，如果 Spring 或 Tomcat 用新的方式写出内容，这条抽检会发现。
 - **整个构建的日志也查：** `verify.sh`（CI 也跑它）在构建日志里找这些埋下的值，找到一个就让构建失败，即使构建本来就失败了；只报行数，不打印内容。它找的样式写在 `verify.sh` 的 `planted=`，`BuildLogPlantedTest` 核对它和 `PlantedData` 一致。
 
 **跨域预检：** 浏览器从宿主的网页调用引擎时，要先发 `OPTIONS` 预检请求，问能不能跨域。回答预检的有两类：`/v1/anonymous-sessions`，浏览器还没有令牌时只调它；以及收会话令牌的浏览器接口（M2-12-4）。只给服务端的接口不回答预检，因为服务端不发预检：这样的请求和普通请求一样要密钥，得到 401。
