@@ -103,6 +103,12 @@ final class TestApi {
      */
     static final int TENANT_CALLS = Answers.MAX_RUNNING;
 
+    /**
+     * Tracing for tests that build their own gateway and look at no span (M3-7-3-2): each call's span is made and let go,
+     * as in an api without a collector.
+     */
+    static final TelemetryPort TELEMETRY = OtelTelemetry.local();
+
     /** The usage reports of the web layer without a database (M3-6-4), which a test may tell what to answer. */
     static final StandInUsage USAGE = new StandInUsage();
 

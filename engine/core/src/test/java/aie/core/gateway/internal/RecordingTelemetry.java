@@ -1,0 +1,85 @@
+package aie.core.gateway.internal;
+
+import aie.ports.TelemetryPort;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+/**
+ * Tracing for the gateway's tests (M3-7-3-2): it keeps each model call's span as the gateway started and described it. A
+ * test sets the span current on a thread, as a traceparent header, the way a request's filter makes its span current.
+ */
+final class RecordingTelemetry implements TelemetryPort {
+
+    /** The span current on each thread, as a traceparent header; none unless a test sets one. */
+    final ThreadLocal<String> current = new ThreadLocal<>();
+    /** The model calls' spans, in the order they started. */
+    final List<Recorded> spans = new CopyOnWriteArrayList<>();
+
+    @Override
+    public Span request(String method, String traceparent) {
+        throw new UnsupportedOperationException("The gateway starts no request's span");
+    }
+
+    @Override
+    public String traceparent() {
+        return current.get();
+    }
+
+    @Override
+    public Span modelCall(String model, String parent) {
+        Recorded span = new Recorded(model, parent, Thread.currentThread().getName());
+        spans.add(span);
+        return span;
+    }
+
+    /**
+     * A model call's span: the model and the parent it started with, the thread it started on, and its metadata. Metadata
+     * set after it ended, or an end twice, is a mistake, so it throws.
+     */
+    static final class Recorded implements Span {
+
+        final String model;
+        final String parent;
+        final String thread;
+        final Map<String, Object> attributes = new ConcurrentHashMap<>();
+        volatile boolean ended;
+
+        private Recorded(String model, String parent, String thread) {
+            this.model = model;
+            this.parent = parent;
+            this.thread = thread;
+        }
+
+        @Override
+        public String traceId() {
+            return "4bf92f3577b34da6a3ce929d0e0e4736";
+        }
+
+        @Override
+        public void set(String key, String value) {
+            put(key, value);
+        }
+
+        @Override
+        public void set(String key, long value) {
+            put(key, value);
+        }
+
+        private void put(String key, Object value) {
+            if (ended) {
+                throw new IllegalStateException("The span of " + model + " got " + key + " after it ended");
+            }
+            attributes.put(key, value);
+        }
+
+        @Override
+        public void close() {
+            if (ended) {
+                throw new IllegalStateException("The span of " + model + " ended twice");
+            }
+            ended = true;
+        }
+    }
+}

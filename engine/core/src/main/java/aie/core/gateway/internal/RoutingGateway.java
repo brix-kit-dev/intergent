@@ -9,13 +9,18 @@ import aie.core.trust.api.Audit;
 import aie.core.trust.api.Checks;
 import aie.core.trust.api.DataClass;
 import aie.ports.ModelPort;
+import aie.ports.TelemetryPort;
+import java.math.BigDecimal;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import org.slf4j.Logger;
@@ -38,11 +43,26 @@ import org.slf4j.MDC;
  * checked, and the one at its end what the caller got of the answer, for the audit to keep the HMAC of when the call is
  * sensitive (M3-5-3); neither goes to the log. Each call's end is metered too: the tokens the model reports and what they
  * cost by the model's price in the registry (M3-6-1). A tenant that has spent its monthly budget gets no receipt, so no
- * model call (M3-6-2). Fallback and retries are not here yet.
+ * model call (M3-6-2). Each model call has a span (M3-7-3-2), the child of the span that was current where its text was
+ * checked, which is the request's that asked, even though the call runs on the answer's own thread; it holds the call's
+ * metadata only (S-6). Fallback and retries are not here yet.
  */
 public final class RoutingGateway implements Gateway {
 
     private static final Logger LOG = LoggerFactory.getLogger(RoutingGateway.class);
+
+    /** The metadata of a model call's span (M3-7-3-2): OpenTelemetry's names where it has them, the engine's otherwise. */
+    static final String TASK = "aie.task";
+    static final String PROMPT = "aie.prompt";
+    static final String DATA_CLASS = "aie.data_class";
+    static final String ENDING = "aie.ending";
+    static final String ERROR_TYPE = "error.type";
+    static final String INPUT_TOKENS = "gen_ai.usage.input_tokens";
+    static final String OUTPUT_TOKENS = "gen_ai.usage.output_tokens";
+    static final String COST = "aie.cost_usd";
+    static final String FIRST_PIECE = "aie.time_to_first_piece_ms";
+    /** No piece has come yet: any time since the call started is 0 or more. */
+    private static final long NO_PIECE = -1;
 
     private final Map<String, Model> models;
     private final Map<String, Route> routes;
@@ -52,6 +72,7 @@ public final class RoutingGateway implements Gateway {
     private final Audit audit;
     private final Metering metering;
     private final Budgets budgets;
+    private final TelemetryPort telemetry;
     /** How many model calls one tenant may have under way on this instance at once (M3-6-3). */
     private final int tenantCalls;
     /** The places each tenant holds among the calls under way here, for every tenant that holds any (M3-6-3). */
@@ -65,17 +86,19 @@ public final class RoutingGateway implements Gateway {
      * @param audit the trust layer's audit, which gets an entry before every model call (blueprint 9.4)
      * @param metering where each model call's use is recorded at its end (M3-6-1)
      * @param budgets where each tenant's monthly budget is asked before its text is checked (M3-6-2)
+     * @param telemetry where each model call's span goes (M3-7-3-2)
      * @param tenantCalls how many model calls one tenant may have under way on this instance at once, 1 or more (M3-6-3)
      * @param insideTx whether the calling thread is inside a database transaction, asked on every call; the role passes
      *     {@link aie.ports.DatabasePort#insideTx} of its pool
      * @throws IllegalArgumentException for a route to a model that is not in the registry, or a tenant limit below 1
      */
     public RoutingGateway(Map<String, Model> models, Map<String, Route> routes, Checks checks, Audit audit, Metering metering,
-            Budgets budgets, int tenantCalls, BooleanSupplier insideTx) {
+            Budgets budgets, TelemetryPort telemetry, int tenantCalls, BooleanSupplier insideTx) {
         Objects.requireNonNull(checks, "A gateway calls no model without the trust layer's checks (A-15)");
         Objects.requireNonNull(audit, "A gateway calls no model without the trust layer's audit (blueprint 9.4)");
         Objects.requireNonNull(metering, "A gateway calls no model without metering (M3-6-1)");
         Objects.requireNonNull(budgets, "A gateway calls no model without budgets (M3-6-2, T-4)");
+        Objects.requireNonNull(telemetry, "A gateway calls no model without a span for the call (M3-7-3-2)");
         Objects.requireNonNull(insideTx, "A gateway needs to know whether a call comes from inside a transaction");
         if (tenantCalls < 1) {
             throw new IllegalArgumentException("A tenant may have 1 model call or more under way at once, not " + tenantCalls
@@ -97,6 +120,7 @@ public final class RoutingGateway implements Gateway {
         this.audit = audit;
         this.metering = metering;
         this.budgets = budgets;
+        this.telemetry = telemetry;
         this.tenantCalls = tenantCalls;
         this.insideTx = insideTx;
     }
@@ -107,7 +131,8 @@ public final class RoutingGateway implements Gateway {
      * the tenant, the month and the sums. A blocked text is noted in the log by its rule and task, never by its words, and
      * so is it in the audit. A text that passes takes one of the tenant's places among the calls under way here, which its
      * receipt holds (M3-6-3); without a free place it gets none, and the log notes the tenant and its limit. A blocked text
-     * takes no place.
+     * takes no place. The receipt keeps the span current here, the request's, so that the call's span is its child wherever
+     * the call runs (M3-7-3-2).
      */
     @Override
     public InputCheck checkInput(Caller caller, String task, String text) {
@@ -136,7 +161,7 @@ public final class RoutingGateway implements Gateway {
                             + " no receipt now", caller.tenantId(), tenantCalls);
                     yield new TooManyCalls();
                 }
-                yield new Receipt(this, caller, task, text, passed.dataClass());
+                yield new Receipt(this, caller, task, text, passed.dataClass(), telemetry.traceparent());
             }
             case Checks.Blocked blocked -> {
                 LOG.info("The input check blocked a text for the task {} by the rule {}", task, blocked.rule());
@@ -181,7 +206,13 @@ public final class RoutingGateway implements Gateway {
         }
     }
 
-    /** The call itself, once it holds a place of its tenant: the place goes back when it returns, however it returns. */
+    /**
+     * The call itself, once it holds a place of its tenant: the place goes back when it returns, however it returns. Its
+     * span (M3-7-3-2) starts right before the model is asked and ends once the answer's end is known, so its length is
+     * the call's. It holds what the call was and how it went: the task, the model, the prompt's version, the class, the
+     * ending, a failure's kind, the tokens, the cost, and how long the first piece took, when one came. A call that
+     * throws leaves the class of what it threw. Never a text, nor a failure's reason, which may quote one.
+     */
     private Result answer(Request request, Output output, Route route, Receipt question) {
         Caller caller = question.caller;
         String model = firstTaking(route, request.dataClass());
@@ -192,18 +223,34 @@ public final class RoutingGateway implements Gateway {
         ModelPort.Request call = new ModelPort.Request(model, prompt.text(), request.turns().stream().map(this::masked).toList(),
                 route.timeout(), () -> stopped.get() != null || request.cancellation().requested());
         audit.add(entry(caller, request, Audit.Event.MODEL_CALLED, model, prompt, null), new Audit.Content(question.text, null));
-        ModelPort.Result outcome = models.get(model).port().generate(call, piece -> {
-            if (stopped.get() == null) {
-                release(check.piece(piece), output, stopped, released);
+        Result result;
+        BigDecimal cost;
+        try (TelemetryPort.Span span = telemetry.modelCall(model, question.parent)) {
+            span.set(TASK, request.task());
+            span.set(PROMPT, prompt.id());
+            span.set(DATA_CLASS, request.dataClass().wireName());
+            long started = System.nanoTime();
+            AtomicLong firstPiece = new AtomicLong(NO_PIECE);
+            try {
+                ModelPort.Result outcome = models.get(model).port().generate(call, piece -> {
+                    firstPiece.compareAndSet(NO_PIECE, System.nanoTime() - started);
+                    if (stopped.get() == null) {
+                        release(check.piece(piece), output, stopped, released);
+                    }
+                });
+                if (stopped.get() == null && outcome instanceof ModelPort.Completed) {
+                    release(check.end(), output, stopped, released);
+                }
+                result = ending(request, model, prompt, outcome, stopped.get());
+                cost = models.get(model).price().cost(result.usage().inputTokens(), result.usage().outputTokens());
+                described(span, result, outcome, cost, firstPiece.get());
+            } catch (RuntimeException | Error e) {
+                span.set(ERROR_TYPE, e.getClass().getName());
+                throw e;
             }
-        });
-        if (stopped.get() == null && outcome instanceof ModelPort.Completed) {
-            release(check.end(), output, stopped, released);
         }
-        Result result = ending(request, model, prompt, outcome, stopped.get());
         meter(new Metering.Use(requestId(), caller.tenantId(), caller.applicationId(), request.messageId(), request.task(), model,
-                result.usage().inputTokens(), result.usage().outputTokens(),
-                models.get(model).price().cost(result.usage().inputTokens(), result.usage().outputTokens())));
+                result.usage().inputTokens(), result.usage().outputTokens(), cost));
         tell(entry(caller, request, ended(result), model, prompt, result instanceof OutputBlocked blocked ? blocked.rule() : null),
                 new Audit.Content(null, released.toString()));
         return result;
@@ -231,6 +278,24 @@ public final class RoutingGateway implements Gateway {
                 yield new Failed(failed.pieces(), usage(failed.usage()));
             }
         };
+    }
+
+    /**
+     * What a call's span holds once the answer's end is known (M3-7-3-2): the ending by the audit's name for it, the kind
+     * of a failure, the tokens, the cost exactly, and the time to the first piece the model sent, when one came.
+     */
+    private static void described(TelemetryPort.Span span, Result result, ModelPort.Result outcome, BigDecimal cost,
+            long firstPiece) {
+        span.set(ENDING, ended(result).wireName());
+        if (result instanceof Failed && outcome instanceof ModelPort.Failed failed) {
+            span.set(ERROR_TYPE, failed.kind().name().toLowerCase(Locale.ROOT));
+        }
+        span.set(INPUT_TOKENS, result.usage().inputTokens());
+        span.set(OUTPUT_TOKENS, result.usage().outputTokens());
+        span.set(COST, cost.toPlainString());
+        if (firstPiece != NO_PIECE) {
+            span.set(FIRST_PIECE, TimeUnit.NANOSECONDS.toMillis(firstPiece));
+        }
     }
 
     /** The audit's event for how a call ended. */
@@ -400,13 +465,16 @@ public final class RoutingGateway implements Gateway {
         private final String task;
         private final String text;
         private final DataClass dataClass;
+        /** The span current where the text was checked, as a traceparent header, or null: its calls' spans are its children. */
+        private final String parent;
 
-        Receipt(RoutingGateway issuer, Caller caller, String task, String text, DataClass dataClass) {
+        Receipt(RoutingGateway issuer, Caller caller, String task, String text, DataClass dataClass, String parent) {
             this.issuer = issuer;
             this.caller = caller;
             this.task = task;
             this.text = text;
             this.dataClass = dataClass;
+            this.parent = parent;
         }
 
         @Override

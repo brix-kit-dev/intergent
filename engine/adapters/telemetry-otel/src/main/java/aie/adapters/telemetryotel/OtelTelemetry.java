@@ -8,6 +8,7 @@ import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
 import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
 import io.opentelemetry.context.propagation.TextMapGetter;
+import io.opentelemetry.context.propagation.TextMapSetter;
 import io.opentelemetry.exporter.otlp.http.trace.OtlpHttpSpanExporter;
 import io.opentelemetry.sdk.resources.Resource;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
@@ -24,7 +25,12 @@ import java.util.Objects;
 /**
  * {@link TelemetryPort} by OpenTelemetry's SDK (M3-7-3-1). Every request has a span, and so a trace ID for its logs. Spans
  * go on to a collector only when the deployment names one, by OTLP over HTTP, which the JDK's own client sends; without
- * one, nothing leaves the process. A caller's traceparent that says not to sample is followed: its span is not recorded.
+ * one, nothing leaves the process. A caller's traceparent that says not to sample is followed: its span is not recorded,
+ * and neither are the spans under it.
+ *
+ * <p>A model call's span (M3-7-3-2) follows OpenTelemetry's conventions for generative AI as far as they fit: a client
+ * span named by the operation and the model, such as {@code chat fake}, with {@code gen_ai.operation.name} and
+ * {@code gen_ai.request.model}.
  */
 public final class OtelTelemetry implements TelemetryPort, AutoCloseable {
 
@@ -32,6 +38,16 @@ public final class OtelTelemetry implements TelemetryPort, AutoCloseable {
     public static final String SERVICE = "aie-engine";
     private static final String TRACEPARENT = "traceparent";
     private static final AttributeKey<String> METHOD = AttributeKey.stringKey("http.request.method");
+    /** What a model call does, in OpenTelemetry's word for a call with turns of a conversation. */
+    private static final String CHAT = "chat";
+    private static final AttributeKey<String> OPERATION = AttributeKey.stringKey("gen_ai.operation.name");
+    private static final AttributeKey<String> MODEL = AttributeKey.stringKey("gen_ai.request.model");
+    /** Writes a traceparent header into a one-place array. */
+    private static final TextMapSetter<String[]> INTO = (header, key, value) -> {
+        if (header != null && TRACEPARENT.equals(key)) {
+            header[0] = value;
+        }
+    };
     private static final TextMapGetter<String> HEADER = new TextMapGetter<>() {
         @Override
         public Iterable<String> keys(String header) {
@@ -93,12 +109,33 @@ public final class OtelTelemetry implements TelemetryPort, AutoCloseable {
 
     @Override
     public TelemetryPort.Span request(String method, String traceparent) {
-        Context parent = traceparent == null ? Context.root()
-                : W3CTraceContextPropagator.getInstance().extract(Context.root(), traceparent, HEADER);
         // OpenTelemetry's span: within this class, Span is the port's.
-        io.opentelemetry.api.trace.Span span = tracer.spanBuilder(method).setSpanKind(SpanKind.SERVER).setParent(parent)
-                .setAttribute(METHOD, method).startSpan();
+        io.opentelemetry.api.trace.Span span = tracer.spanBuilder(method).setSpanKind(SpanKind.SERVER)
+                .setParent(contextOf(traceparent)).setAttribute(METHOD, method).startSpan();
         return new Current(span, span.makeCurrent());
+    }
+
+    @Override
+    public String traceparent() {
+        if (!io.opentelemetry.api.trace.Span.current().getSpanContext().isValid()) {
+            return null;
+        }
+        String[] header = new String[1];
+        W3CTraceContextPropagator.getInstance().inject(Context.current(), header, INTO);
+        return header[0];
+    }
+
+    @Override
+    public TelemetryPort.Span modelCall(String model, String parent) {
+        io.opentelemetry.api.trace.Span span = tracer.spanBuilder(CHAT + " " + model).setSpanKind(SpanKind.CLIENT)
+                .setParent(contextOf(parent)).setAttribute(OPERATION, CHAT).setAttribute(MODEL, model).startSpan();
+        return new Current(span, span.makeCurrent());
+    }
+
+    /** The context a traceparent header names, or the root, under which a span starts a new trace. */
+    private static Context contextOf(String traceparent) {
+        return traceparent == null ? Context.root()
+                : W3CTraceContextPropagator.getInstance().extract(Context.root(), traceparent, HEADER);
     }
 
     /** Ends the spans: the ones still in a batch go to the collector first. */

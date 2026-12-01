@@ -66,6 +66,8 @@ class RoutingGatewayTest {
     private static final Prompt PROMPT = new Prompt("chat/test/v1", "Answer the test.");
     private static final Duration MINUTE = Duration.ofMinutes(1);
     private static final ModelPort.Result DONE = new ModelPort.Completed(new ModelPort.Usage(5, 2));
+    /** The span current where a test checks a text, as its traceparent header: a request's (M3-7-3-2). */
+    private static final String REQUESTS_SPAN = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
     /** An output check that lets every piece out as it came. */
     private static final Checks.Output AS_IT_IS = new Checks.Output() {
         @Override
@@ -125,6 +127,8 @@ class RoutingGatewayTest {
             throw new UnsupportedOperationException("The gateway never sets a budget");
         }
     };
+    /** Tracing, which keeps each model call's span (M3-7-3-2). */
+    private final RecordingTelemetry telemetry = new RecordingTelemetry();
     /** The audit, which keeps each entry it gets and the content it came with. */
     private final Audit audit = (entry, content) -> {
         audited.add(entry);
@@ -179,7 +183,7 @@ class RoutingGatewayTest {
     void itAnswersWithTheFirstModelOfTheTasksRoute() {
         Gateway gateway = new RoutingGateway(
                 Map.of("first", model("first", DONE, "a", "b"), "second", model("second", DONE, "x")),
-                Map.of("chat", route("first", "second")), PASSING, audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+                Map.of("chat", route("first", "second")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         Result result = answer(gateway, ask(gateway, "chat", "Hello"));
 
@@ -198,7 +202,7 @@ class RoutingGatewayTest {
                         "internal", model("internal", DataClass.INTERNAL, DONE),
                         "sensitive", model("sensitive", DataClass.SENSITIVE, DONE),
                         "public", model("public", DataClass.PUBLIC, DONE)),
-                Map.of("chat", route("internal", "sensitive", "public")), PASSING, audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+                Map.of("chat", route("internal", "sensitive", "public")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
         Checked hello = checked(gateway, "chat", "Hello");
 
         for (DataClass dataClass : DataClass.values()) {
@@ -217,7 +221,7 @@ class RoutingGatewayTest {
                         "personal", model("personal", DataClass.PERSONAL, DONE),
                         "sensitive", model("sensitive", DataClass.SENSITIVE, DONE)),
                 Map.of("chat", route("public"), "translate", route("internal", "public"), "search", route("public", "personal"),
-                        "care", route("public", "sensitive", "internal")), PASSING, audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+                        "care", route("public", "sensitive", "internal")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         assertThat(gateway.ceiling("chat")).isEqualTo(DataClass.PUBLIC);
         assertThat(gateway.ceiling("translate")).isEqualTo(DataClass.INTERNAL);
@@ -236,7 +240,7 @@ class RoutingGatewayTest {
     @Test
     void aCallAboveTheCeilingReachesNoModel() {
         Gateway gateway = new RoutingGateway(Map.of("low", model("low", DataClass.INTERNAL, DONE, "a")),
-                Map.of("chat", route("low")), noting(), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+                Map.of("chat", route("low")), noting(), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
         Turn hello = new Turn(Role.USER, "Hello");
         Checked checked = checked(gateway, "chat", "Hello");
 
@@ -269,7 +273,7 @@ class RoutingGatewayTest {
     void eachTaskGoesToItsOwnRoute() {
         Gateway gateway = new RoutingGateway(
                 Map.of("one", model("one", DONE), "two", model("two", DONE)),
-                Map.of("chat", route("one"), "translate", route("two")), PASSING, audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+                Map.of("chat", route("one"), "translate", route("two")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         answer(gateway, ask(gateway, "translate", "Hello"));
         answer(gateway, ask(gateway, "chat", "Hello"));
@@ -283,7 +287,7 @@ class RoutingGatewayTest {
         Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of(
                 "quick", new Route(List.of("m"), Duration.ofSeconds(3), CheckMode.SENTENCE, prompts(List.of("m"))),
                 "slow", new Route(List.of("m"), Duration.ofSeconds(90), CheckMode.SENTENCE, prompts(List.of("m")))),
-                PASSING, audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+                PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         answer(gateway, ask(gateway, "quick", "Hello"));
         answer(gateway, ask(gateway, "slow", "Hello"));
@@ -293,7 +297,7 @@ class RoutingGatewayTest {
 
     @Test
     void theModelGetsTheConversationAndTheCancel() {
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), PASSING, audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
         AtomicBoolean cancel = new AtomicBoolean();
 
         answer(gateway, new Request("chat", List.of(new Turn(Role.USER, "Hi"), new Turn(Role.ASSISTANT, "Hello"),
@@ -313,7 +317,7 @@ class RoutingGatewayTest {
         Gateway gateway = new RoutingGateway(Map.of(
                 "stops", model("stops", new ModelPort.Cancelled(new ModelPort.Usage(4, 1))),
                 "breaks", model("breaks", new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "the model's own words", 2, new ModelPort.Usage(4, 6)))),
-                Map.of("stop", route("stops"), "break", route("breaks")), PASSING, audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+                Map.of("stop", route("stops"), "break", route("breaks")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         assertThat(answer(gateway, ask(gateway, "stop", "Hello"))).isEqualTo(new Cancelled(new Usage(4, 1)));
         assertThat(answer(gateway, ask(gateway, "break", "Hello"))).isEqualTo(new Failed(2, new Usage(4, 6)));
@@ -328,7 +332,7 @@ class RoutingGatewayTest {
     void aFailureIsLoggedWithTheModelsReason(CapturedOutput output) {
         Gateway gateway = new RoutingGateway(
                 Map.of("m", model("m", new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "the vendor is out of quota", 1, new ModelPort.Usage(5, 3)), "a")),
-                Map.of("chat", route("m")), PASSING, audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+                Map.of("chat", route("m")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         Result result = answer(gateway, ask(gateway, "chat", "Hello"));
 
@@ -345,7 +349,7 @@ class RoutingGatewayTest {
     void aSensitiveCallsFailureIsLoggedByItsKindAlone(CapturedOutput output) {
         Gateway gateway = new RoutingGateway(
                 Map.of("m", model("m", new ModelPort.Failed(ModelPort.Failed.Kind.REJECTED, "cannot read \"what was said\"", 0, new ModelPort.Usage(5, 0)), "a")),
-                Map.of("chat", route("m")), PASSING, audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+                Map.of("chat", route("m")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
         Turn hello = new Turn(Role.USER, "Hello");
 
         answer(gateway, new Request("chat", List.of(hello), NEVER, DataClass.SENSITIVE, checked(gateway, "chat", "Hello"), MESSAGE));
@@ -359,7 +363,7 @@ class RoutingGatewayTest {
     /** A task without a route is a mistake, whether its text is checked or answered, and no check or model sees it. */
     @Test
     void aTaskWithoutARouteIsAMistake() {
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), noting(), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), noting(), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
         Checked hello = checked(gateway, "chat", "Hello");
         events.clear();
 
@@ -376,7 +380,7 @@ class RoutingGatewayTest {
 
     @Test
     void aRequestThatIsNotWellFormedIsAMistake() {
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), noting(), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), noting(), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
         Checked checked = checked(gateway, "chat", "Hello");
         events.clear();
         Turn hello = new Turn(Role.USER, "Hello");
@@ -402,7 +406,7 @@ class RoutingGatewayTest {
      */
     @Test
     void theChecksStandBetweenTheCallerAndTheModel() {
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a", "b")), Map.of("chat", route("m")), noting(), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a", "b")), Map.of("chat", route("m")), noting(), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         answer(gateway, ask(gateway, "chat", "Hello"));
 
@@ -412,7 +416,7 @@ class RoutingGatewayTest {
     /** M3-4-1: a text that passes comes back as the gateway's receipt for that task and that very text. */
     @Test
     void aTextThatPassesComesBackAsItsReceipt() {
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), noting(), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), noting(), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         Gateway.InputCheck check = gateway.checkInput(CALLER, "chat", "Hello there");
 
@@ -447,7 +451,7 @@ class RoutingGatewayTest {
                 return AS_IT_IS;
             }
         };
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), blocking, audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), blocking, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         assertThat(gateway.checkInput(CALLER, "chat", "the secret words")).isEqualTo(new Blocked("test_rule"));
 
@@ -466,7 +470,7 @@ class RoutingGatewayTest {
     @ExtendWith(OutputCaptureExtension.class)
     void aTenantThatHasSpentItsBudgetGetsNoReceiptAndItsTextIsNotChecked(CapturedOutput output) {
         budgetStanding = new Budgets.Standing(YearMonth.of(2026, 12), new BigDecimal("12.50"), true, new BigDecimal("12.500000"));
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), noting(), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), noting(), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         assertThat(gateway.checkInput(CALLER, "chat", "the secret words")).isEqualTo(new Gateway.OverBudget());
 
@@ -483,7 +487,7 @@ class RoutingGatewayTest {
     @Test
     void aTenantBelowItsBudgetHasItsTextCheckedAndGetsItsReceipt() {
         budgetStanding = new Budgets.Standing(YearMonth.of(2026, 11), new BigDecimal("12.50"), true, new BigDecimal("12.499999"));
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), noting(), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), noting(), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         assertThat(gateway.checkInput(new Gateway.Caller("ten_b", "app_b", "eu_b", "conv_b"), "chat", "Hello")).isInstanceOf(Checked.class);
 
@@ -505,7 +509,7 @@ class RoutingGatewayTest {
                 throw new UnsupportedOperationException("The gateway never sets a budget");
             }
         };
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), noting(), audit, metering, unreadable, TENANT_CALLS, OUTSIDE);
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), noting(), audit, metering, unreadable, telemetry, TENANT_CALLS, OUTSIDE);
 
         assertThatThrownBy(() -> gateway.checkInput(CALLER, "chat", "Hello")).isInstanceOf(IllegalStateException.class).hasMessage("not this one");
 
@@ -515,7 +519,7 @@ class RoutingGatewayTest {
 
     /** A gateway with the one model m, which ends as given, on the route of chat, and this many calls a tenant may have. */
     private RoutingGateway limited(int tenantCalls, ModelPort.Result result, Checks checks) {
-        return new RoutingGateway(Map.of("m", model("m", result, "a")), Map.of("chat", route("m")), checks, audit, metering, budgets,
+        return new RoutingGateway(Map.of("m", model("m", result, "a")), Map.of("chat", route("m")), checks, audit, metering, budgets, telemetry,
                 tenantCalls, OUTSIDE);
     }
 
@@ -573,7 +577,7 @@ class RoutingGatewayTest {
             throw new IllegalStateException("The audit's database went away");
         };
         Gateway unaudited = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), PASSING, refusing,
-                metering, budgets, 1, OUTSIDE);
+                metering, budgets, telemetry, 1, OUTSIDE);
         Gateway gateway = limited(1, DONE, PASSING);
 
         for (int call = 0; call < 3; call++) {
@@ -658,7 +662,7 @@ class RoutingGatewayTest {
     void aRequestRefusedBeforeItsCallKeepsItsPlaceForItsCaller() {
         AtomicBoolean inside = new AtomicBoolean();
         Gateway gateway = new RoutingGateway(Map.of("m", model("m", DataClass.INTERNAL, DONE, "a")), Map.of("chat", route("m")), PASSING,
-                audit, metering, budgets, 1, inside::get);
+                audit, metering, budgets, telemetry, 1, inside::get);
         Request request = ask(gateway, "chat", "Hi");
         inside.set(true);
 
@@ -693,7 +697,7 @@ class RoutingGatewayTest {
             }
         };
         Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), PASSING, audit, metering,
-                within, limit, OUTSIDE);
+                within, telemetry, limit, OUTSIDE);
         AtomicInteger out = new AtomicInteger();
         AtomicInteger most = new AtomicInteger();
         CountDownLatch go = new CountDownLatch(1);
@@ -754,7 +758,7 @@ class RoutingGatewayTest {
                 return AS_IT_IS;
             }
         };
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), failing, audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), failing, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         assertThatThrownBy(() -> gateway.checkInput(CALLER, "chat", "Hello")).hasMessage("not this one");
         assertThat(calls).isEmpty();
@@ -762,7 +766,7 @@ class RoutingGatewayTest {
 
     @Test
     void theInputCheckNeedsAText() {
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), noting(), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), noting(), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         assertThatThrownBy(() -> gateway.checkInput(CALLER, "chat", null))
                 .isInstanceOf(IllegalArgumentException.class).hasMessage("The input check needs the text the end user said");
@@ -778,8 +782,8 @@ class RoutingGatewayTest {
     void aQuestionWithoutThisGatewaysReceiptReachesNoModel() {
         Map<String, RoutingGateway.Model> models = Map.of("m", model("m", DONE));
         Map<String, Route> routes = Map.of("chat", route("m"), "translate", route("m"));
-        Gateway gateway = new RoutingGateway(models, routes, noting(), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
-        Gateway other = new RoutingGateway(models, routes, noting(), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+        Gateway gateway = new RoutingGateway(models, routes, noting(), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+        Gateway other = new RoutingGateway(models, routes, noting(), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
         Checked made = new Checked() {
             @Override
             public Gateway.Caller caller() {
@@ -826,7 +830,7 @@ class RoutingGatewayTest {
     /** Blueprint 9.1: the same text is checked once, so its receipt serves every call for it, each without a check. */
     @Test
     void aReceiptServesEveryCallForItsText() {
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), noting(), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), noting(), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
         Request request = ask(gateway, "chat", "Hello");
 
         answer(gateway, request);
@@ -841,7 +845,7 @@ class RoutingGatewayTest {
      */
     @Test
     void theModelIsShownEveryTurnMasked() {
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), masking(DataClass.PUBLIC), audit, metering, budgets, TENANT_CALLS,
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), masking(DataClass.PUBLIC), audit, metering, budgets, telemetry, TENANT_CALLS,
                 OUTSIDE);
         List<Turn> turns = List.of(new Turn(Role.USER, "Call 0901"), new Turn(Role.ASSISTANT, "On 0901?"),
                 new Turn(Role.USER, "Yes, 0901"));
@@ -861,7 +865,7 @@ class RoutingGatewayTest {
      */
     @Test
     void aCallBelowTheClassItsCheckFoundReachesNoModel() {
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), masking(DataClass.PERSONAL), audit, metering, budgets, TENANT_CALLS,
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), masking(DataClass.PERSONAL), audit, metering, budgets, telemetry, TENANT_CALLS,
                 OUTSIDE);
         Checked checked = checked(gateway, "chat", "My number is 0901");
         List<Turn> turns = List.of(new Turn(Role.USER, "My number is 0901"));
@@ -882,7 +886,7 @@ class RoutingGatewayTest {
     /** A receipt carries the class its check found: public for a text without personal data. */
     @Test
     void aReceiptCarriesTheClassItsCheckFound() {
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), PASSING, audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         assertThat(checked(gateway, "chat", "Hello").dataClass()).isEqualTo(DataClass.PUBLIC);
     }
@@ -900,7 +904,7 @@ class RoutingGatewayTest {
         Gateway gateway = new RoutingGateway(Map.of("first", model("first", DONE), "second", model("second", DONE)),
                 Map.of("chat", new Route(List.of("first", "second"), MINUTE, CheckMode.FULL, prompts),
                         "embed", new Route(List.of("second"), MINUTE, CheckMode.INPUT, Map.of("second", prompts.get("second")))),
-                recording, audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+                recording, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         answer(gateway, ask(gateway, "chat", "Hello"));
         answer(gateway, ask(gateway, "embed", "Hello"));
@@ -915,7 +919,7 @@ class RoutingGatewayTest {
     @Test
     void whatTheCheckHoldsGoesOutWhenTheModelCompletes() {
         Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a", "b", "c")), Map.of("chat", route("m")),
-                outputs((task, mode, instructions) -> holding(new StringBuilder())), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+                outputs((task, mode, instructions) -> holding(new StringBuilder())), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         Result result = answer(gateway, ask(gateway, "chat", "Hello"));
 
@@ -932,7 +936,7 @@ class RoutingGatewayTest {
     void aStopTellsTheModelToStopAndEndsTheAnswerBlocked(CapturedOutput log) {
         List<String> checked = new CopyOnWriteArrayList<>();
         Gateway gateway = new RoutingGateway(Map.of("m", new RoutingGateway.Model(listening("a", "secret b", "c"), DataClass.SENSITIVE, PRICE)),
-                Map.of("chat", route("m")), outputs((task, mode, instructions) -> stoppingAt("secret", checked)), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+                Map.of("chat", route("m")), outputs((task, mode, instructions) -> stoppingAt("secret", checked)), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         Result result = answer(gateway, ask(gateway, "chat", "Hello"));
 
@@ -951,7 +955,7 @@ class RoutingGatewayTest {
     void aModelThatGoesOnAfterTheStopIsNotHeard() {
         List<String> checked = new CopyOnWriteArrayList<>();
         Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a", "secret b", "c", "d")), Map.of("chat", route("m")),
-                outputs((task, mode, instructions) -> stoppingAt("secret", checked)), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+                outputs((task, mode, instructions) -> stoppingAt("secret", checked)), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         Result result = answer(gateway, ask(gateway, "chat", "Hello"));
 
@@ -967,7 +971,7 @@ class RoutingGatewayTest {
                         "breaks", model("breaks", new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "the model's own words", 2, new ModelPort.Usage(4, 6)), "a", "b"),
                         "stops", model("stops", new ModelPort.Cancelled(new ModelPort.Usage(4, 1)), "a")),
                 Map.of("break", route("breaks"), "stop", route("stops")),
-                outputs((task, mode, instructions) -> holding(new StringBuilder())), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+                outputs((task, mode, instructions) -> holding(new StringBuilder())), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         assertThat(answer(gateway, ask(gateway, "break", "Hello"))).isEqualTo(new Failed(2, new Usage(4, 6)));
         assertThat(answer(gateway, ask(gateway, "stop", "Hello"))).isEqualTo(new Cancelled(new Usage(4, 1)));
@@ -989,7 +993,7 @@ class RoutingGatewayTest {
             }
         };
         Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")),
-                outputs((task, mode, instructions) -> stopsAtTheEnd), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+                outputs((task, mode, instructions) -> stopsAtTheEnd), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Gateway.OutputBlocked("test_rule", new Usage(5, 2)));
         assertThat(events).containsExactly("model m");
@@ -1002,7 +1006,7 @@ class RoutingGatewayTest {
     @Test
     void aCallFromInsideATransactionIsRefusedBeforeAnything() {
         AtomicBoolean inside = new AtomicBoolean();
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), noting(), audit, metering, budgets, TENANT_CALLS, inside::get);
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), noting(), audit, metering, budgets, telemetry, TENANT_CALLS, inside::get);
         Request request = ask(gateway, "chat", "Hello");
         Request unrouted = new Request("translate", request.turns(), NEVER, DataClass.PUBLIC, request.question(), MESSAGE);
         events.clear();
@@ -1027,7 +1031,7 @@ class RoutingGatewayTest {
     @Test
     void itAsksAboutTheTransactionOnEveryCall() {
         AtomicBoolean inside = new AtomicBoolean();
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), PASSING, audit, metering, budgets, TENANT_CALLS, inside::get);
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, inside::get);
         Request request = ask(gateway, "chat", "Hello");
 
         Result before = answer(gateway, request);
@@ -1044,29 +1048,31 @@ class RoutingGatewayTest {
 
     /**
      * A-14, A-15, blueprint 9.4 and T-4: a gateway needs to know about transactions, and it calls no model without the
-     * trust layer's checks or its audit, without metering (M3-6-1) or without budgets (M3-6-2).
+     * trust layer's checks or its audit, without metering (M3-6-1), without budgets (M3-6-2) or without tracing (M3-7-3-2).
      */
     @Test
     void aGatewayCannotBeBuiltWithoutTheTransactionCheckTheChecksOrTheAudit() {
         Map<String, RoutingGateway.Model> models = Map.of("m", model("m", DONE));
         Map<String, Route> routes = Map.of("chat", route("m"));
 
-        assertThatThrownBy(() -> new RoutingGateway(models, routes, PASSING, audit, metering, budgets, TENANT_CALLS, null)).isInstanceOf(NullPointerException.class);
-        assertThatThrownBy(() -> new RoutingGateway(models, routes, null, audit, metering, budgets, TENANT_CALLS, OUTSIDE)).isInstanceOf(NullPointerException.class)
+        assertThatThrownBy(() -> new RoutingGateway(models, routes, PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new RoutingGateway(models, routes, null, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE)).isInstanceOf(NullPointerException.class)
                 .hasMessage("A gateway calls no model without the trust layer's checks (A-15)");
-        assertThatThrownBy(() -> new RoutingGateway(models, routes, PASSING, null, metering, budgets, TENANT_CALLS, OUTSIDE)).isInstanceOf(NullPointerException.class)
+        assertThatThrownBy(() -> new RoutingGateway(models, routes, PASSING, null, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE)).isInstanceOf(NullPointerException.class)
                 .hasMessage("A gateway calls no model without the trust layer's audit (blueprint 9.4)");
-        assertThatThrownBy(() -> new RoutingGateway(models, routes, PASSING, audit, null, budgets, TENANT_CALLS, OUTSIDE)).isInstanceOf(NullPointerException.class)
+        assertThatThrownBy(() -> new RoutingGateway(models, routes, PASSING, audit, null, budgets, telemetry, TENANT_CALLS, OUTSIDE)).isInstanceOf(NullPointerException.class)
                 .hasMessage("A gateway calls no model without metering (M3-6-1)");
-        assertThatThrownBy(() -> new RoutingGateway(models, routes, PASSING, audit, metering, null, TENANT_CALLS, OUTSIDE)).isInstanceOf(NullPointerException.class)
+        assertThatThrownBy(() -> new RoutingGateway(models, routes, PASSING, audit, metering, null, telemetry, TENANT_CALLS, OUTSIDE)).isInstanceOf(NullPointerException.class)
                 .hasMessage("A gateway calls no model without budgets (M3-6-2, T-4)");
+        assertThatThrownBy(() -> new RoutingGateway(models, routes, PASSING, audit, metering, budgets, null, TENANT_CALLS, OUTSIDE)).isInstanceOf(NullPointerException.class)
+                .hasMessage("A gateway calls no model without a span for the call (M3-7-3-2)");
     }
 
     @Test
     void aRouteToAModelTheGatewayWasNotGivenStopsIt() {
         Map<String, RoutingGateway.Model> models = Map.of("m", model("m", DONE));
 
-        assertThatThrownBy(() -> new RoutingGateway(models, Map.of("chat", route("m", "missing")), PASSING, audit, metering, budgets, TENANT_CALLS, OUTSIDE))
+        assertThatThrownBy(() -> new RoutingGateway(models, Map.of("chat", route("m", "missing")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("The route of chat names the model missing, which the gateway was not given");
     }
@@ -1092,7 +1098,7 @@ class RoutingGatewayTest {
         Map<String, Prompt> prompts = Map.of("first", new Prompt("chat/first/v2", "First family."),
                 "second", new Prompt("chat/second/v1", "Second family."));
         Gateway gateway = new RoutingGateway(Map.of("first", model("first", DONE), "second", model("second", DONE)),
-                Map.of("chat", new Route(List.of("first", "second"), MINUTE, CheckMode.SENTENCE, prompts)), PASSING, audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+                Map.of("chat", new Route(List.of("first", "second"), MINUTE, CheckMode.SENTENCE, prompts)), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         answer(gateway, ask(gateway, "chat", "Hi"));
 
@@ -1153,8 +1159,8 @@ class RoutingGatewayTest {
         Map<String, Route> routes = new HashMap<>(Map.of("chat", route("m")));
         List<String> preference = new ArrayList<>(List.of("m"));
         Route route = new Route(preference, MINUTE, CheckMode.SENTENCE, prompts(preference));
-        Gateway gateway = new RoutingGateway(models, routes, PASSING, audit, metering, budgets, TENANT_CALLS, OUTSIDE);
-        Gateway second = new RoutingGateway(models, Map.of("chat", route), PASSING, audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+        Gateway gateway = new RoutingGateway(models, routes, PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+        Gateway second = new RoutingGateway(models, Map.of("chat", route), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         models.clear();
         routes.clear();
@@ -1176,7 +1182,7 @@ class RoutingGatewayTest {
             entriesTheModelFound.add(audited.size());
             output.text("a");
             return DONE;
-        }, DataClass.SENSITIVE, PRICE)), Map.of("chat", route("m")), PASSING, audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+        }, DataClass.SENSITIVE, PRICE)), Map.of("chat", route("m")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
         Gateway.Caller other = new Gateway.Caller("ten_b", "app_b", "eu_b", "conv_b");
         Request request = new Request("chat", List.of(new Turn(Role.USER, "Hello there")), NEVER, DataClass.PERSONAL,
                 (Checked) gateway.checkInput(other, "chat", "Hello there"), "msg_b");
@@ -1201,7 +1207,7 @@ class RoutingGatewayTest {
                         "breaks", model("breaks", new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "the model's own words", 2, new ModelPort.Usage(4, 6))),
                         "leaks", model("leaks", DONE, "a secret")),
                 Map.of("stop", route("stops"), "break", route("breaks"), "leak", route("leaks")),
-                outputs((task, mode, instructions) -> stoppingAt("secret", new ArrayList<>())), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+                outputs((task, mode, instructions) -> stoppingAt("secret", new ArrayList<>())), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         answer(gateway, ask(gateway, "stop", "Hello"));
         answer(gateway, ask(gateway, "break", "Hello"));
@@ -1223,7 +1229,7 @@ class RoutingGatewayTest {
      */
     @Test
     void aBlockedTextIsAuditedAndOneThatPassesIsNot() {
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), blocking("secret"), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), blocking("secret"), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         assertThat(((Checked) gateway.checkInput(CALLER, "chat", "Hello")).caller()).isEqualTo(CALLER);
         assertThat(audited).isEmpty();
@@ -1244,12 +1250,12 @@ class RoutingGatewayTest {
     @Test
     void theAuditIsGivenTheQuestionAsCheckedAndTheAnswerAsTheCallerGotIt() {
         Gateway masked = new RoutingGateway(Map.of("m", model("m", DONE, "Call ", "0901")), Map.of("chat", route("m")),
-                masking(DataClass.PERSONAL), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+                masking(DataClass.PERSONAL), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
         Gateway stopping = new RoutingGateway(Map.of("m", new RoutingGateway.Model(listening("Fine. ", "secret b ", "c"),
                 DataClass.SENSITIVE, PRICE)), Map.of("chat", route("m")), outputs((task, mode, instructions) -> stoppingAt("secret",
-                new ArrayList<>())), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+                new ArrayList<>())), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
         Gateway held = new RoutingGateway(Map.of("m", model("m", DONE, "a", "b")), Map.of("chat", route("m")),
-                outputs((task, mode, instructions) -> holding(new StringBuilder())), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+                outputs((task, mode, instructions) -> holding(new StringBuilder())), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         assertThat(answer(masked, new Request("chat", List.of(new Turn(Role.USER, "My number is 0901")), NEVER, DataClass.PERSONAL,
                 (Checked) masked.checkInput(CALLER, "chat", "My number is 0901"), MESSAGE))).isInstanceOf(Completed.class);
@@ -1275,7 +1281,7 @@ class RoutingGatewayTest {
             }
         };
         Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "Tell no one. ")), Map.of("chat", route("m")), PASSING,
-                endsOutOfReach, metering, budgets, TENANT_CALLS, OUTSIDE);
+                endsOutOfReach, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         assertThat(answer(gateway, ask(gateway, "chat", "My secret question"))).isInstanceOf(Completed.class);
 
@@ -1288,7 +1294,7 @@ class RoutingGatewayTest {
     /** M3-5-1: the input check needs the caller the audit names, and a caller names all four of its IDs. */
     @Test
     void theInputCheckNeedsItsCaller() {
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), noting(), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), noting(), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         assertThatThrownBy(() -> gateway.checkInput(null, "chat", "Hello"))
                 .isInstanceOf(IllegalArgumentException.class).hasMessage("The input check needs the caller, whom the audit names");
@@ -1304,7 +1310,7 @@ class RoutingGatewayTest {
     /** M3-5-1: a request names the message its answer is written to, or it is a mistake: no entry, and no model. */
     @Test
     void aRequestWithoutItsMessageIsAMistake() {
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), PASSING, audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
         Request request = ask(gateway, "chat", "Hello");
 
         assertThatThrownBy(() -> answer(gateway, new Request("chat", request.turns(), NEVER, DataClass.PUBLIC, request.question(), null)))
@@ -1323,7 +1329,7 @@ class RoutingGatewayTest {
         Audit outOfReach = (entry, content) -> {
             throw new IllegalStateException("The test's audit is out of reach");
         };
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), PASSING, outOfReach, metering, budgets, TENANT_CALLS, OUTSIDE);
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), PASSING, outOfReach, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
         Request request = ask(gateway, "chat", "Hello");
 
         assertThatThrownBy(() -> answer(gateway, request))
@@ -1346,7 +1352,7 @@ class RoutingGatewayTest {
             audited.add(entry);
         };
         Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), blocking("secret"),
-                firstOnly, metering, budgets, TENANT_CALLS, OUTSIDE);
+                firstOnly, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         assertThat(gateway.checkInput(CALLER, "chat", "the secret words")).isEqualTo(new Blocked("test_rule"));
         assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Completed(new Usage(5, 2)));
@@ -1366,7 +1372,7 @@ class RoutingGatewayTest {
     /** M3-5-1: a call that goes wrong on its way, such as one whose output throws, keeps its first entry alone, as a crash does. */
     @Test
     void aCallThatGoesWrongOnItsWayKeepsItsFirstEntryAlone() {
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), PASSING, audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
         Request request = ask(gateway, "chat", "Hello");
 
         assertThatThrownBy(() -> gateway.answer(request, piece -> {
@@ -1381,7 +1387,7 @@ class RoutingGatewayTest {
      */
     @Test
     void theEntriesCarryTheRequestIdOfTheLogContext() {
-        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), blocking("secret"), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), blocking("secret"), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
         MDC.put(LogContext.REQUEST_ID, "req_1");
         try {
             gateway.checkInput(CALLER, "chat", "the secret words");
@@ -1407,7 +1413,7 @@ class RoutingGatewayTest {
                         "breaks", model("breaks", new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "the model's own words", 2, new ModelPort.Usage(4, 6))),
                         "leaks", model("leaks", DONE, "a secret")),
                 Map.of("done", route("done"), "stop", route("stops"), "break", route("breaks"), "leak", route("leaks")),
-                outputs((task, mode, instructions) -> stoppingAt("secret", new ArrayList<>())), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+                outputs((task, mode, instructions) -> stoppingAt("secret", new ArrayList<>())), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
         MDC.put(LogContext.REQUEST_ID, "req_9");
         try {
             answer(gateway, ask(gateway, "done", "Hello"));
@@ -1434,7 +1440,7 @@ class RoutingGatewayTest {
     void whatReachedNoModelOrWentWrongOnItsWayIsNotMetered() {
         AtomicBoolean inside = new AtomicBoolean();
         Gateway gateway = new RoutingGateway(Map.of("m", model("m", DataClass.INTERNAL, DONE, "a")), Map.of("chat", route("m")),
-                blocking("secret"), audit, metering, budgets, TENANT_CALLS, inside::get);
+                blocking("secret"), audit, metering, budgets, telemetry, TENANT_CALLS, inside::get);
         Request hello = ask(gateway, "chat", "Hello");
 
         gateway.checkInput(CALLER, "chat", "the secret words");
@@ -1463,13 +1469,155 @@ class RoutingGatewayTest {
             throw new IllegalStateException("The test's metering is out of reach");
         };
         Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), PASSING, audit,
-                outOfReach, budgets, TENANT_CALLS, OUTSIDE);
+                outOfReach, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
         assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Completed(new Usage(5, 2)));
 
         assertThat(errorLines(log)).containsExactly("Metering could not record Use[requestId=null, tenantId=ten_a, applicationId=app_a,"
                 + " messageId=msg_a, task=chat, model=m, inputTokens=5, outputTokens=2, cost=0.000045], so this line keeps it");
         assertThat(audited).extracting(Audit.Entry::event).containsExactly(Audit.Event.MODEL_CALLED, Audit.Event.COMPLETED);
+    }
+
+    /**
+     * M3-7-3-2: each model call has a span, the child of the span current where its text was checked, with the call's
+     * metadata and nothing of what anyone said or what the model was told: the task, the prompt's version, the class,
+     * the ending, the tokens, the cost exactly, and the time to the first piece. It has ended once the answer is back.
+     */
+    @Test
+    void eachModelCallHasASpanWithItsMetadataOnly() {
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "Hello, ", "Alice")), Map.of("chat", route("m")), PASSING,
+                audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+        telemetry.current.set(REQUESTS_SPAN);
+        Request request = ask(gateway, "chat", "Call Bob on 090-1234-5678");
+        telemetry.current.remove();
+
+        answer(gateway, request);
+
+        assertThat(telemetry.spans).singleElement().satisfies(span -> {
+            assertThat(span.model).isEqualTo("m");
+            assertThat(span.parent).isEqualTo(REQUESTS_SPAN);
+            assertThat(span.ended).isTrue();
+            assertThat(span.attributes).containsOnlyKeys("aie.task", "aie.prompt", "aie.data_class", "aie.ending",
+                            "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "aie.cost_usd", "aie.time_to_first_piece_ms")
+                    .containsEntry("aie.task", "chat").containsEntry("aie.prompt", "chat/test/v1")
+                    .containsEntry("aie.data_class", "public").containsEntry("aie.ending", "completed")
+                    .containsEntry("gen_ai.usage.input_tokens", 5L).containsEntry("gen_ai.usage.output_tokens", 2L)
+                    .containsEntry("aie.cost_usd", "0.000045");
+            assertThat((Long) span.attributes.get("aie.time_to_first_piece_ms")).isNotNegative();
+            assertThat(span.attributes.values()).map(String::valueOf).noneMatch(value -> value.contains("Bob")
+                    || value.contains("090") || value.contains("Hello") || value.contains("Alice") || value.contains("Answer the test"));
+        });
+    }
+
+    /**
+     * M3-7-3-2: a call's span is the child of the span current where its text was checked, the request's, even on another
+     * thread with a span of its own current, as the answer's thread is; a text checked where no span was current gives its
+     * call's span a trace of its own.
+     */
+    @Test
+    void aCallsSpanIsTheChildOfTheSpanWhereItsTextWasChecked() throws Exception {
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), PASSING, audit,
+                metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+        telemetry.current.set(REQUESTS_SPAN);
+        Request asked = ask(gateway, "chat", "Hello");
+        telemetry.current.remove();
+        Request unparented = ask(gateway, "chat", "Hello");
+
+        Thread answering = Thread.ofVirtual().name("answer-test").start(() -> {
+            telemetry.current.set("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01");
+            answer(gateway, asked);
+            answer(gateway, unparented);
+        });
+
+        assertThat(answering.join(Duration.ofSeconds(10))).isTrue();
+        assertThat(telemetry.spans).extracting(span -> span.parent).containsExactly(REQUESTS_SPAN, null);
+        assertThat(telemetry.spans).extracting(span -> span.thread).containsOnly("answer-test");
+    }
+
+    /**
+     * M3-7-3-2: a failed call's span ends as failed and names the kind of the failure as its error.type, never the reason,
+     * which may quote what the model was told; one that failed before any piece has no time to a first piece.
+     */
+    @Test
+    void aFailedCallsSpanNamesTheKindOfTheFailureAndNotItsReason() {
+        ModelPort.Result timedOut = new ModelPort.Failed(ModelPort.Failed.Kind.TIMED_OUT, "No end of 'Answer the test.' in time", 1,
+                new ModelPort.Usage(5, 1));
+        ModelPort.Result rejected = new ModelPort.Failed(ModelPort.Failed.Kind.REJECTED, "400 for what Bob said", 0,
+                new ModelPort.Usage(0, 0));
+        Gateway gateway = new RoutingGateway(Map.of("late", model("late", timedOut, "a"), "refused", model("refused", rejected)),
+                Map.of("chat", route("late"), "other", route("refused")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+
+        answer(gateway, ask(gateway, "chat", "Hello"));
+        answer(gateway, ask(gateway, "other", "Hello"));
+
+        assertThat(telemetry.spans).hasSize(2);
+        assertThat(telemetry.spans.get(0).attributes).containsEntry("aie.ending", "failed").containsEntry("error.type", "timed_out")
+                .containsKey("aie.time_to_first_piece_ms");
+        assertThat(telemetry.spans.get(1).attributes).containsEntry("aie.ending", "failed").containsEntry("error.type", "rejected")
+                .doesNotContainKey("aie.time_to_first_piece_ms");
+        assertThat(telemetry.spans).flatExtracting(span -> List.copyOf(span.attributes.values())).map(String::valueOf)
+                .noneMatch(value -> value.contains("Answer the test") || value.contains("Bob"));
+    }
+
+    /** M3-7-3-2: a cancelled call and an answer the output check stopped end their spans so, and neither is an error. */
+    @Test
+    void cancelledAndBlockedCallsEndTheirSpansSo() {
+        Gateway cancelled = new RoutingGateway(Map.of("m", model("m", new ModelPort.Cancelled(new ModelPort.Usage(5, 1)), "a")),
+                Map.of("chat", route("m")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+        Gateway stopping = new RoutingGateway(Map.of("m", new RoutingGateway.Model(listening("a", "secret b", "c"), DataClass.SENSITIVE, PRICE)),
+                Map.of("chat", route("m")), outputs((task, mode, instructions) -> stoppingAt("secret", new CopyOnWriteArrayList<>())),
+                audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+
+        answer(cancelled, ask(cancelled, "chat", "Hello"));
+        answer(stopping, ask(stopping, "chat", "Hello"));
+
+        assertThat(telemetry.spans).extracting(span -> span.attributes.get("aie.ending")).containsExactly("cancelled", "output_blocked");
+        assertThat(telemetry.spans).allSatisfy(span -> assertThat(span.attributes).doesNotContainKey("error.type"));
+    }
+
+    /**
+     * M3-7-3-2: a call that throws ends its span with the class of what it threw as its error.type, never its message, and
+     * the throw goes on to the caller.
+     */
+    @Test
+    void aCallThatThrowsLeavesTheClassOfWhatItThrew() {
+        Gateway gateway = new RoutingGateway(Map.of("m", new RoutingGateway.Model((request, output) -> {
+            throw new IllegalStateException("The adapter broke on what Bob said");
+        }, DataClass.SENSITIVE, PRICE)), Map.of("chat", route("m")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+        Request request = ask(gateway, "chat", "Hello");
+
+        assertThatThrownBy(() -> answer(gateway, request)).isInstanceOf(IllegalStateException.class);
+
+        assertThat(telemetry.spans).singleElement().satisfies(span -> {
+            assertThat(span.ended).isTrue();
+            assertThat(span.attributes).containsEntry("error.type", "java.lang.IllegalStateException").doesNotContainKey("aie.ending");
+            assertThat(span.attributes.values()).map(String::valueOf).noneMatch(value -> value.contains("Bob"));
+        });
+    }
+
+    /** M3-7-3-2: the time to the first piece runs from the start of the call to the first piece the model sent. */
+    @Test
+    void theTimeToTheFirstPieceIsToTheModelsFirstPiece() {
+        Gateway gateway = new RoutingGateway(Map.of("m", new RoutingGateway.Model((request, output) -> {
+            pause(Duration.ofMillis(40));
+            output.text("a");
+            pause(Duration.ofSeconds(1));
+            output.text("b");
+            return DONE;
+        }, DataClass.SENSITIVE, PRICE)), Map.of("chat", route("m")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+
+        answer(gateway, ask(gateway, "chat", "Hello"));
+
+        assertThat((Long) telemetry.spans.getFirst().attributes.get("aie.time_to_first_piece_ms")).isBetween(40L, 999L);
+    }
+
+    /** Sleeps on a model's thread, as a slow model takes its time. */
+    private static void pause(Duration time) {
+        try {
+            Thread.sleep(time);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /** The messages of the log's ERROR lines, in order. */

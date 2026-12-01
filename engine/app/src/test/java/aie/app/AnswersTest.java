@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import aie.adapters.modelfake.FakeModel;
+import aie.adapters.telemetryotel.OtelTelemetry;
 import aie.adapters.moderationrules.RuleModeration;
 import aie.adapters.storepg.PgPool;
 import aie.adapters.storepg.PgRuntime;
@@ -37,8 +38,13 @@ import aie.modules.conversation.internal.DatabaseConversations;
 import aie.modules.conversation.internal.DatabaseMessages;
 import aie.modules.conversation.internal.GeneratingAnswers;
 import aie.ports.ModelPort;
+import aie.ports.TelemetryPort;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.AppenderBase;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
+import io.opentelemetry.sdk.trace.data.SpanData;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -122,8 +128,13 @@ class AnswersTest {
 
     /** The real gateway with the fake model, on a route that lets an answer take this long at most. */
     private static Gateway fake(Duration routeTime) {
+        return fake(routeTime, TestApi.TELEMETRY);
+    }
+
+    /** The real gateway with the fake model and this tracing, on a route that lets an answer take this long at most. */
+    private static Gateway fake(Duration routeTime, TelemetryPort telemetry) {
         return new RoutingGateway(Map.of(FakeModel.MODEL, new RoutingGateway.Model(new FakeModel(), DataClass.SENSITIVE, ModelSpec.Price.FREE)),
-                Map.of(Answers.TASK, new Route(List.of(FakeModel.MODEL), routeTime, CheckMode.SENTENCE, TestApi.prompts(List.of(FakeModel.MODEL)))), Models.checks(), new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool), TestApi.budgets(pool), TestApi.TENANT_CALLS, pool::insideTx);
+                Map.of(Answers.TASK, new Route(List.of(FakeModel.MODEL), routeTime, CheckMode.SENTENCE, TestApi.prompts(List.of(FakeModel.MODEL)))), Models.checks(), new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool), TestApi.budgets(pool), telemetry, TestApi.TENANT_CALLS, pool::insideTx);
     }
 
     /** The real gateway with a stub model that takes every class. */
@@ -136,7 +147,7 @@ class AnswersTest {
         return new RoutingGateway(Map.of("stub", new RoutingGateway.Model(model, DataClass.SENSITIVE, ModelSpec.Price.FREE)),
                 Map.of(Answers.TASK, new Route(List.of("stub"), Duration.ofSeconds(30), checks,
                         Map.of("stub", new aie.core.gateway.internal.Prompt("customer_chat/test/v1", prompt)))),
-                Models.checks(), new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool), TestApi.budgets(pool), TestApi.TENANT_CALLS, pool::insideTx);
+                Models.checks(), new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool), TestApi.budgets(pool), TestApi.TELEMETRY, TestApi.TENANT_CALLS, pool::insideTx);
     }
 
     /** A model that writes these pieces, and stops as soon as it is told to, as a real one does. */
@@ -160,7 +171,7 @@ class AnswersTest {
      */
     private static Gateway stub(ModelPort model, DataClass max) {
         return new RoutingGateway(Map.of("stub", new RoutingGateway.Model(model, max, ModelSpec.Price.FREE)),
-                Map.of(Answers.TASK, new Route(List.of("stub"), Duration.ofSeconds(30), CheckMode.INPUT, TestApi.prompts(List.of("stub")))), Models.checks(), new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool), TestApi.budgets(pool), TestApi.TENANT_CALLS, pool::insideTx);
+                Map.of(Answers.TASK, new Route(List.of("stub"), Duration.ofSeconds(30), CheckMode.INPUT, TestApi.prompts(List.of("stub")))), Models.checks(), new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool), TestApi.budgets(pool), TestApi.TELEMETRY, TestApi.TENANT_CALLS, pool::insideTx);
     }
 
     private static Started started(Start start) {
@@ -470,6 +481,37 @@ class AnswersTest {
             });
         } finally {
             stopListening(logs);
+        }
+    }
+
+    /**
+     * M3-7-3-2: the answer is written on a thread of its own, and the span of its model call there is the child of the
+     * span of the request that asked, in the caller's trace, with the call's class as the check raised it and nothing of
+     * what was said.
+     */
+    @Test
+    void theModelCallsSpanIsTheChildOfTheRequestThatAsked() throws Exception {
+        InMemorySpanExporter spans = InMemorySpanExporter.create();
+        try (OtelTelemetry telemetry = OtelTelemetry.exportingTo(spans);
+                GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, fake(Duration.ofSeconds(10), telemetry))) {
+            Started started;
+            try (TelemetryPort.Span request = telemetry.request("POST", "00-" + TRACE + "-00f067aa0ba902b7-01")) {
+                assertThat(request.traceId()).isEqualTo(TRACE);
+                started = started(answers.ask(caller, conversation, "[fake pieces=2 delay=1ms] Call 090-1234-5678", DataClass.PUBLIC));
+            }
+            awaitEnd(started);
+
+            List<SpanData> ended = spans.getFinishedSpanItems();
+            SpanData asked = ended.stream().filter(span -> span.getKind() == SpanKind.SERVER).findFirst().orElseThrow();
+            assertThat(ended).filteredOn(span -> span.getKind() == SpanKind.CLIENT).singleElement().satisfies(call -> {
+                assertThat(call.getName()).isEqualTo("chat " + FakeModel.MODEL);
+                assertThat(call.getTraceId()).isEqualTo(TRACE);
+                assertThat(call.getParentSpanId()).isEqualTo(asked.getSpanId());
+                assertThat(call.getAttributes().get(AttributeKey.stringKey("aie.ending"))).isEqualTo("completed");
+                assertThat(call.getAttributes().get(AttributeKey.stringKey("aie.data_class"))).isEqualTo("personal");
+                assertThat(call.getAttributes().get(AttributeKey.stringKey("aie.prompt"))).isEqualTo("customer_chat/test/v1");
+                assertThat(call.getAttributes().toString()).doesNotContain("090").doesNotContain("Call");
+            });
         }
     }
 
@@ -904,7 +946,7 @@ class AnswersTest {
                         new ModelSpec.Price(new java.math.BigDecimal("3"), new java.math.BigDecimal("15")))),
                 Map.of(Answers.TASK, new Route(List.of("priced"), Duration.ofSeconds(30), CheckMode.SENTENCE,
                         Map.of("priced", new aie.core.gateway.internal.Prompt("customer_chat/test/v1", "Answer the test.")))),
-                Models.checks(), new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool), TestApi.budgets(pool), TestApi.TENANT_CALLS, pool::insideTx);
+                Models.checks(), new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool), TestApi.budgets(pool), TestApi.TELEMETRY, TestApi.TENANT_CALLS, pool::insideTx);
         try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, priced)) {
             Started started = askedBy("req_metered", TRACE, () -> answers.ask(caller, conversation, "How much?", DataClass.PUBLIC));
             awaitEnd(started);
@@ -936,7 +978,7 @@ class AnswersTest {
                         new ModelSpec.Price(new BigDecimal("3"), new BigDecimal("15")))),
                 Map.of(Answers.TASK, new Route(List.of("priced"), Duration.ofSeconds(30), CheckMode.SENTENCE,
                         Map.of("priced", new aie.core.gateway.internal.Prompt("customer_chat/test/v1", "Answer the test.")))),
-                Models.checks(), new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool), budgets, TestApi.TENANT_CALLS, pool::insideTx);
+                Models.checks(), new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool), budgets, TestApi.TELEMETRY, TestApi.TENANT_CALLS, pool::insideTx);
         String tenant = provisioning.createTenant("jp1", null);
         Owner other = new Owner("key_unused", tenant, provisioning.createApplication(tenant, "test", "internal"));
         String otherConversation = conversations.start(other, endUsers.resolve(other, "user-1"), null).conversationId();
@@ -968,7 +1010,7 @@ class AnswersTest {
     private static Gateway limited(ModelPort model, DataClass max, int tenantCalls) {
         return new RoutingGateway(Map.of("stub", new RoutingGateway.Model(model, max, ModelSpec.Price.FREE)),
                 Map.of(Answers.TASK, new Route(List.of("stub"), Duration.ofSeconds(30), CheckMode.SENTENCE, TestApi.prompts(List.of("stub")))),
-                Models.checks(), new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool), TestApi.budgets(pool),
+                Models.checks(), new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool), TestApi.budgets(pool), TestApi.TELEMETRY,
                 tenantCalls, pool::insideTx);
     }
 

@@ -105,7 +105,7 @@ class ApiRole {
         }
         try {
             Gateway gateway = Models.gateway(pack, new DatabaseAudit(database, auditMasterKey), new DatabaseMetering(database),
-                    new DatabaseBudgets(database, pack.policy().timeZone(), defaultBudget, Clock.systemUTC()), tenantCalls,
+                    new DatabaseBudgets(database, pack.policy().timeZone(), defaultBudget, Clock.systemUTC()), telemetry, tenantCalls,
                     database::insideTx);
             return serve(context -> {
                 context.registerBean(TelemetryPort.class, () -> telemetry);

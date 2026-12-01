@@ -821,14 +821,19 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 - **响应不返回：** 响应只带 `Request-Id`。
 - **传给外部调用：** 现在引擎还没有外部调用；模型端口带上追踪是 M3-7-3-3 的事。
 
-**追踪（M3-7-3-1，蓝图 13.1）：** 每个请求一个 span，经端口 `aie.ports.TelemetryPort`，第一版适配器是 `engine/adapters/telemetry-otel`（OpenTelemetry SDK 1.62.0，Spring Boot 管的版本）。引擎只认端口（`A-2`）。接口层不直接用端口（`A-1`），经核心层的 `aie.core.telemetry.api.Tracing` 开始请求的 span。
+**追踪（M3-7-3-1，蓝图 13.1）：** 每个请求一个 span，每次模型调用也一个（M3-7-3-2），经端口 `aie.ports.TelemetryPort`，第一版适配器是 `engine/adapters/telemetry-otel`（OpenTelemetry SDK 1.62.0，Spring Boot 管的版本）。引擎只认端口（`A-2`）。接口层不直接用端口（`A-1`），经核心层的 `aie.core.telemetry.api.Tracing` 开始请求的 span。
 
 - **接上调用方的追踪：** `traceparent` 合法时，请求的 span 是调用方那个 span 的子 span；不合法或没传，就新开一条追踪。调用方的 `traceparent` 说不采样（最后一段是 `00`）时照办：不记这个 span，日志里照样有它的追踪号。
 - **span 里只有元数据（`S-6`）：** 名字是请求方法（比如 `POST`），属性只有 `http.request.method`、`http.route`（路由模板，比如 `/v1/conversations/{conversation_id}/messages`，不带具体的号）、`http.response.status_code`。请求失败、异常一直抛出过滤器时，不写状态码（最后回什么由错误页决定），只写 `error.type`，即异常的类名，不写说明。
 - **多长：** span 从请求进来开始，请求结束时结束，流式回答到流结束为止。
 - **错误页和被切断的连接：** 它们是在请求的 span 结束以后才记日志的，所以追踪号存在请求属性里带过去，那两行也带着同一个追踪号，不再新开 span。
 - **送到哪里：** 设了 `OTEL_EXPORTER_OTLP_ENDPOINT`（OpenTelemetry 自己的变量），span 就按 OTLP over HTTP 分批送到这个地址下的 `/v1/traces`，比如 `http://127.0.0.1:4318`；不设就不往外送，span 只在进程里生成，给日志一个追踪号。用 JDK 自带的 HTTP 客户端发送，不引入 OkHttp。`api` 停止时先把还没送出去的那批送完。
-- **模型调用的 span** 是 M3-7-3-2 的事。
+- **模型调用的 span（M3-7-3-2）：** 网关每调用一次模型，就开一个 span，它是提问那个请求的 span 的子 span。回答在自己的线程里写也一样：网关检查提问时，它给的凭证记下当时的 span，也就是请求的；调用模型时，span 接在它下面。名字是 `chat` 加模型的号，比如 `chat fake`，按 OpenTelemetry 生成式 AI 的约定是客户端 span。属性只有元数据：
+  - **调用的是什么：** `gen_ai.operation.name`（`chat`）、`gen_ai.request.model`（模型的号）、`aie.task`（任务）、`aie.prompt`（提示词版本，比如 `customer_chat/fake/v1`）、`aie.data_class`（这次调用的等级）。
+  - **怎么结束的：** `aie.ending`，用审计的叫法：`completed`、`cancelled`、`failed`、`output_blocked`。失败时 `error.type` 写失败的类别，比如 `timed_out`，不写原因，因为原因可能引用给模型的话。调用中抛了异常时，`error.type` 写异常的类名，不写说明。
+  - **用了多少：** `gen_ai.usage.input_tokens`、`gen_ai.usage.output_tokens`（词元数），`aie.cost_usd`（美元，精确值，至少 6 位小数，和 `/v1/usage` 的写法一样）。
+  - **多快：** `aie.time_to_first_piece_ms` 是从开始调用到模型送来第一段的毫秒数，没送来就没有这一项。总时长就是 span 自己的起止：从问模型之前开始，到知道回答怎么结束为止，不含之前之后写审计和计量。
+  - **不采样：** 调用方说不采样时，请求的 span 不记，模型调用的 span 也不记。
 
 **调用的等级（M3-7-2-1）：** 一行日志属于一次调用时，第三个方括号写这次调用的数据等级（蓝图 7.3），比如 `personal`；JSON 里是字段 `data_class`。`sensitive` 的行按这个等级只留元数据，见下面“日志脱敏”里的“`sensitive` 的行”。
 
