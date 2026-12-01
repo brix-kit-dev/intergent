@@ -14,6 +14,12 @@ public interface TelemetryPort {
         /** Its trace's ID as the logs carry it: 32 lowercase hexadecimal digits, never all zeros. */
         String traceId();
 
+        /**
+         * This span as a traceparent header in its first version's form, sampled or not as it is, so that a call it
+         * makes names it as the caller's span, such as a model call's request to its service (M3-7-3-3).
+         */
+        String traceparent();
+
         /** A piece of metadata, such as {@code http.route}; never a text of what anyone said. */
         void set(String key, String value);
 

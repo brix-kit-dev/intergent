@@ -1611,6 +1611,28 @@ class RoutingGatewayTest {
         assertThat((Long) telemetry.spans.getFirst().attributes.get("aie.time_to_first_piece_ms")).isBetween(40L, 999L);
     }
 
+    /**
+     * M3-7-3-3: the model's request carries the span of its call as its traceparent, each call its own and never the
+     * request's, so that the model's service can join the trace under the call.
+     */
+    @Test
+    void theModelsRequestCarriesItsCallsSpanAsItsTraceparent() {
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), PASSING, audit,
+                metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+        telemetry.current.set(REQUESTS_SPAN);
+        Request first = ask(gateway, "chat", "Hello");
+        Request second = ask(gateway, "chat", "Again");
+        telemetry.current.remove();
+
+        answer(gateway, first);
+        answer(gateway, second);
+
+        assertThat(telemetry.spans).hasSize(2);
+        assertThat(calls).extracting(ModelPort.Request::traceparent)
+                .containsExactly(telemetry.spans.get(0).traceparent(), telemetry.spans.get(1).traceparent())
+                .doesNotContain(REQUESTS_SPAN).doesNotHaveDuplicates();
+    }
+
     /** Sleeps on a model's thread, as a slow model takes its time. */
     private static void pause(Duration time) {
         try {

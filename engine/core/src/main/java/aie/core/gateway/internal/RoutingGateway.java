@@ -45,7 +45,7 @@ import org.slf4j.MDC;
  * cost by the model's price in the registry (M3-6-1). A tenant that has spent its monthly budget gets no receipt, so no
  * model call (M3-6-2). Each model call has a span (M3-7-3-2), the child of the span that was current where its text was
  * checked, which is the request's that asked, even though the call runs on the answer's own thread; it holds the call's
- * metadata only (S-6). Fallback and retries are not here yet.
+ * metadata only (S-6), and the model's request names it as its parent (M3-7-3-3). Fallback and retries are not here yet.
  */
 public final class RoutingGateway implements Gateway {
 
@@ -211,7 +211,8 @@ public final class RoutingGateway implements Gateway {
      * span (M3-7-3-2) starts right before the model is asked and ends once the answer's end is known, so its length is
      * the call's. It holds what the call was and how it went: the task, the model, the prompt's version, the class, the
      * ending, a failure's kind, the tokens, the cost, and how long the first piece took, when one came. A call that
-     * throws leaves the class of what it threw. Never a text, nor a failure's reason, which may quote one.
+     * throws leaves the class of what it threw. Never a text, nor a failure's reason, which may quote one. The model's
+     * request carries the span as its traceparent header, so that the model's service can join the trace (M3-7-3-3).
      */
     private Result answer(Request request, Output output, Route route, Receipt question) {
         Caller caller = question.caller;
@@ -220,12 +221,13 @@ public final class RoutingGateway implements Gateway {
         Checks.Output check = checks.output(request.task(), route.checks(), prompt.text());
         AtomicReference<String> stopped = new AtomicReference<>();
         StringBuffer released = new StringBuffer();
-        ModelPort.Request call = new ModelPort.Request(model, prompt.text(), request.turns().stream().map(this::masked).toList(),
-                route.timeout(), () -> stopped.get() != null || request.cancellation().requested());
+        List<ModelPort.Turn> shown = request.turns().stream().map(this::masked).toList();
         audit.add(entry(caller, request, Audit.Event.MODEL_CALLED, model, prompt, null), new Audit.Content(question.text, null));
         Result result;
         BigDecimal cost;
         try (TelemetryPort.Span span = telemetry.modelCall(model, question.parent)) {
+            ModelPort.Request call = new ModelPort.Request(model, prompt.text(), shown, route.timeout(),
+                    () -> stopped.get() != null || request.cancellation().requested(), span.traceparent());
             span.set(TASK, request.task());
             span.set(PROMPT, prompt.id());
             span.set(DATA_CLASS, request.dataClass().wireName());

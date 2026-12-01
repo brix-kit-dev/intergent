@@ -35,6 +35,8 @@ class FakeModelTest {
     private static final Duration LONG = Duration.ofSeconds(30);
     /** What the gateway sends as the task's prompt (M3-2). */
     private static final String INSTRUCTIONS = "Answer the customers of a business.";
+    /** The span of the model call, as the gateway sends it in each request (M3-7-3-3). */
+    private static final String TRACEPARENT = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
     /** Fast by default, so that only the tests about time wait. */
     private final ModelPort model = new FakeModel(Duration.ofMillis(1));
@@ -42,7 +44,7 @@ class FakeModelTest {
     private final List<Long> arrivals = new CopyOnWriteArrayList<>();
 
     private static Request request(String said, Duration timeout, Cancellation cancellation) {
-        return new Request(FakeModel.MODEL, INSTRUCTIONS, List.of(new Turn(Role.USER, said)), timeout, cancellation);
+        return new Request(FakeModel.MODEL, INSTRUCTIONS, List.of(new Turn(Role.USER, said)), timeout, cancellation, TRACEPARENT);
     }
 
     private Result generate(Request request) {
@@ -76,7 +78,7 @@ class FakeModelTest {
     @Test
     void itCountsTheCharactersOfEveryTurnAsInput() {
         Request request = new Request(FakeModel.MODEL, INSTRUCTIONS, List.of(
-                new Turn(Role.USER, "こんにちは"), new Turn(Role.ASSISTANT, "Hi"), new Turn(Role.USER, "😀 ok")), LONG, NEVER);
+                new Turn(Role.USER, "こんにちは"), new Turn(Role.ASSISTANT, "Hi"), new Turn(Role.USER, "😀 ok")), LONG, NEVER, TRACEPARENT);
 
         assertThat(generate(request).usage().inputTokens()).isEqualTo(5 + 2 + 4);
     }
@@ -190,15 +192,15 @@ class FakeModelTest {
     @Test
     void aMistakeInTheRequestIsAnException() {
         Turn hello = new Turn(Role.USER, "Hello");
-        assertThatThrownBy(() -> generate(new Request("other", INSTRUCTIONS, List.of(hello), LONG, NEVER))).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> generate(new Request(FakeModel.MODEL, INSTRUCTIONS, List.of(hello), Duration.ZERO, NEVER)))
+        assertThatThrownBy(() -> generate(new Request("other", INSTRUCTIONS, List.of(hello), LONG, NEVER, TRACEPARENT))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> generate(new Request(FakeModel.MODEL, INSTRUCTIONS, List.of(hello), Duration.ZERO, NEVER, TRACEPARENT)))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> generate(new Request(FakeModel.MODEL, INSTRUCTIONS, List.of(hello), LONG, null)))
+        assertThatThrownBy(() -> generate(new Request(FakeModel.MODEL, INSTRUCTIONS, List.of(hello), LONG, null, TRACEPARENT)))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> generate(new Request(FakeModel.MODEL, INSTRUCTIONS, List.of(), LONG, NEVER))).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> generate(new Request(FakeModel.MODEL, INSTRUCTIONS, List.of(new Turn(Role.ASSISTANT, "Hi")), LONG, NEVER)))
+        assertThatThrownBy(() -> generate(new Request(FakeModel.MODEL, INSTRUCTIONS, List.of(), LONG, NEVER, TRACEPARENT))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> generate(new Request(FakeModel.MODEL, INSTRUCTIONS, List.of(new Turn(Role.ASSISTANT, "Hi")), LONG, NEVER, TRACEPARENT)))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> generate(new Request(FakeModel.MODEL, null, List.of(hello), LONG, NEVER)))
+        assertThatThrownBy(() -> generate(new Request(FakeModel.MODEL, null, List.of(hello), LONG, NEVER, TRACEPARENT)))
                 .isInstanceOf(IllegalArgumentException.class).hasMessage("A request needs its instructions, the prompt of the task");
     }
 
@@ -211,6 +213,27 @@ class FakeModelTest {
         assertThat(result).isEqualTo(new Completed(new Usage("[fake echo=instructions] Hello".length(), INSTRUCTIONS.length())));
     }
 
+    /**
+     * M3-7-3-3: echo=traceparent answers with the traceparent header the gateway sent, in one piece, so a test can see
+     * which span the model's request names as its parent.
+     */
+    @Test
+    void itEchoesTheTraceparentWhenAsked() {
+        Result result = generate("[fake echo=traceparent] Hello");
+
+        assertThat(pieces).containsExactly(TRACEPARENT);
+        assertThat(result).isEqualTo(new Completed(new Usage("[fake echo=traceparent] Hello".length(), TRACEPARENT.length())));
+    }
+
+    /** M3-7-3-3: a request without a traceparent gets that said instead. */
+    @Test
+    void itSaysSoWhenThereIsNoTraceparentToEcho() {
+        generate(new Request(FakeModel.MODEL, INSTRUCTIONS, List.of(new Turn(Role.USER, "[fake echo=traceparent] Hello")), LONG,
+                NEVER, null));
+
+        assertThat(pieces).containsExactly(FakeModel.NO_TRACEPARENT);
+    }
+
     /** M3-4-2: echo=turns answers with the turns the gateway sent, one per line, so a test can see what the model got. */
     @Test
     void itEchoesTheTurnsWhenAsked() {
@@ -218,7 +241,7 @@ class FakeModelTest {
                 new Turn(Role.USER, "[fake echo=turns] And my mail is [email]"));
         String echoed = "user: My phone is [phone]\nassistant: Noted.\nuser: [fake echo=turns] And my mail is [email]";
 
-        Result result = generate(new Request(FakeModel.MODEL, INSTRUCTIONS, turns, LONG, NEVER));
+        Result result = generate(new Request(FakeModel.MODEL, INSTRUCTIONS, turns, LONG, NEVER, TRACEPARENT));
 
         assertThat(pieces).containsExactly(echoed);
         assertThat(result).isEqualTo(new Completed(new Usage(
@@ -267,7 +290,7 @@ class FakeModelTest {
 
         assertThat(pieces).isEmpty();
         assertThat(result).isInstanceOf(Failed.class);
-        assertThat(((Failed) result).reason()).isEqualTo("The fake model echoes instructions or turns, not prompt");
+        assertThat(((Failed) result).reason()).isEqualTo("The fake model echoes instructions, turns or traceparent, not prompt");
     }
 
     @Test

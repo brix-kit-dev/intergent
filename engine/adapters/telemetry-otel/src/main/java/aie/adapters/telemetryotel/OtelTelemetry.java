@@ -117,12 +117,7 @@ public final class OtelTelemetry implements TelemetryPort, AutoCloseable {
 
     @Override
     public String traceparent() {
-        if (!io.opentelemetry.api.trace.Span.current().getSpanContext().isValid()) {
-            return null;
-        }
-        String[] header = new String[1];
-        W3CTraceContextPropagator.getInstance().inject(Context.current(), header, INTO);
-        return header[0];
+        return io.opentelemetry.api.trace.Span.current().getSpanContext().isValid() ? header(Context.current()) : null;
     }
 
     @Override
@@ -130,6 +125,13 @@ public final class OtelTelemetry implements TelemetryPort, AutoCloseable {
         io.opentelemetry.api.trace.Span span = tracer.spanBuilder(CHAT + " " + model).setSpanKind(SpanKind.CLIENT)
                 .setParent(contextOf(parent)).setAttribute(OPERATION, CHAT).setAttribute(MODEL, model).startSpan();
         return new Current(span, span.makeCurrent());
+    }
+
+    /** The span of a context as a traceparent header, by W3C Trace Context. */
+    private static String header(Context context) {
+        String[] header = new String[1];
+        W3CTraceContextPropagator.getInstance().inject(context, header, INTO);
+        return header[0];
     }
 
     /** The context a traceparent header names, or the root, under which a span starts a new trace. */
@@ -150,6 +152,11 @@ public final class OtelTelemetry implements TelemetryPort, AutoCloseable {
         @Override
         public String traceId() {
             return span.getSpanContext().getTraceId();
+        }
+
+        @Override
+        public String traceparent() {
+            return header(Context.root().with(span));
         }
 
         @Override

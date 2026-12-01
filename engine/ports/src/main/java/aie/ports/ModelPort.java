@@ -26,8 +26,12 @@ public interface ModelPort {
      * @param turns the conversation so far, oldest first, ending with the user's turn
      * @param timeout the longest the whole answer may take
      * @param cancellation asked often, at least between pieces, whether the caller wants the answer to stop
+     * @param traceparent the span of this model call as a W3C traceparent header (M3-7-3-3), which an adapter sends on
+     *     with its request wherever its service takes W3C Trace Context, so that the service's spans join the engine's
+     *     trace; or null. It names a trace and a span, and holds nothing of what anyone said.
      */
-    record Request(String model, String instructions, List<Turn> turns, Duration timeout, Cancellation cancellation) {
+    record Request(String model, String instructions, List<Turn> turns, Duration timeout, Cancellation cancellation,
+            String traceparent) {
     }
 
     /** One turn of the conversation. */

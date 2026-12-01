@@ -133,8 +133,13 @@ class AnswersTest {
 
     /** The real gateway with the fake model and this tracing, on a route that lets an answer take this long at most. */
     private static Gateway fake(Duration routeTime, TelemetryPort telemetry) {
+        return fake(routeTime, telemetry, CheckMode.SENTENCE);
+    }
+
+    /** The same, with the route's check of the answers (M3-4-3), such as the input check alone, which masks nothing. */
+    private static Gateway fake(Duration routeTime, TelemetryPort telemetry, CheckMode checks) {
         return new RoutingGateway(Map.of(FakeModel.MODEL, new RoutingGateway.Model(new FakeModel(), DataClass.SENSITIVE, ModelSpec.Price.FREE)),
-                Map.of(Answers.TASK, new Route(List.of(FakeModel.MODEL), routeTime, CheckMode.SENTENCE, TestApi.prompts(List.of(FakeModel.MODEL)))), Models.checks(), new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool), TestApi.budgets(pool), telemetry, TestApi.TENANT_CALLS, pool::insideTx);
+                Map.of(Answers.TASK, new Route(List.of(FakeModel.MODEL), routeTime, checks, TestApi.prompts(List.of(FakeModel.MODEL)))), Models.checks(), new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool), TestApi.budgets(pool), telemetry, TestApi.TENANT_CALLS, pool::insideTx);
     }
 
     /** The real gateway with a stub model that takes every class. */
@@ -512,6 +517,30 @@ class AnswersTest {
                 assertThat(call.getAttributes().get(AttributeKey.stringKey("aie.prompt"))).isEqualTo("customer_chat/test/v1");
                 assertThat(call.getAttributes().toString()).doesNotContain("090").doesNotContain("Call");
             });
+        }
+    }
+
+    /**
+     * M3-7-3-3: the request the fake model gets names the span of its call as its parent, in the trace of the request
+     * that asked, as a real adapter sends it on to its service. The route checks the input alone, so the answer is the
+     * header as the model wrote it.
+     */
+    @Test
+    void theModelsRequestNamesTheSpanOfItsCall() throws Exception {
+        InMemorySpanExporter spans = InMemorySpanExporter.create();
+        try (OtelTelemetry telemetry = OtelTelemetry.exportingTo(spans);
+                GeneratingAnswers answers = new GeneratingAnswers(messages, conversations,
+                        fake(Duration.ofSeconds(10), telemetry, CheckMode.INPUT))) {
+            Started started;
+            try (TelemetryPort.Span request = telemetry.request("POST", "00-" + TRACE + "-00f067aa0ba902b7-01")) {
+                assertThat(request.traceId()).isEqualTo(TRACE);
+                started = started(answers.ask(caller, conversation, "[fake echo=traceparent] Which span?", DataClass.PUBLIC));
+            }
+            awaitEnd(started);
+
+            SpanData call = spans.getFinishedSpanItems().stream().filter(span -> span.getKind() == SpanKind.CLIENT)
+                    .findFirst().orElseThrow();
+            assertThat(answerOf(started).text()).isEqualTo("00-" + TRACE + "-" + call.getSpanId() + "-01");
         }
     }
 

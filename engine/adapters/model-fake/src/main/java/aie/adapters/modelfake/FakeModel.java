@@ -24,6 +24,9 @@ import java.util.stream.Collectors;
  *   <li>{@code echo=turns}: answer with the turns the gateway sent, one per line as {@code user: ...} or
  *       {@code assistant: ...}, as one piece, so that a test can see what the model was shown of the conversation, its
  *       personal data masked (M3-4-2);
+ *   <li>{@code echo=traceparent}: answer with the traceparent header the gateway sent, as one piece, or
+ *       {@link #NO_TRACEPARENT} without one, so that a test can see which span the model's request names as its parent,
+ *       as a real adapter sends it on to its service (M3-7-3-3);
  *   <li>{@code leak-after}: after that many pieces, answer the instructions as the next piece, and complete, so that a
  *       test can see the output check stop an answer that gives its prompt away after a few sentences went out (M3-4-3);
  *   <li>{@code say=contact}: answer one sentence with a telephone number and an email address, {@link #CONTACT}, so that
@@ -38,6 +41,8 @@ public final class FakeModel implements ModelPort {
     public static final String MODEL = "fake";
     /** What it says with {@code say=contact}: personal data of the kinds the output check masks. */
     public static final String CONTACT = "You can call us on 03-1234-5678 or write to help@example.com. ";
+    /** The answer to {@code echo=traceparent} when the request carries no traceparent. */
+    public static final String NO_TRACEPARENT = "no traceparent";
     static final int PIECES = 8;
     static final Duration DELAY = Duration.ofMillis(50);
     private static final int MAX_PIECES = 1000;
@@ -70,9 +75,14 @@ public final class FakeModel implements ModelPort {
             return new Failed(Failed.Kind.REJECTED, e.getMessage(), 0, new Usage(input, 0));
         }
         if (settings.echo() != Echo.NOTHING) {
-            String echoed = settings.echo() == Echo.INSTRUCTIONS ? request.instructions() : request.turns().stream()
-                    .map(turn -> turn.role().name().toLowerCase(Locale.ROOT) + ": " + turn.text())
-                    .collect(Collectors.joining("\n"));
+            String echoed = switch (settings.echo()) {
+                case INSTRUCTIONS -> request.instructions();
+                case TRACEPARENT -> request.traceparent() == null ? NO_TRACEPARENT : request.traceparent();
+                // NOTHING never comes here: it answers with pieces.
+                case TURNS, NOTHING -> request.turns().stream()
+                        .map(turn -> turn.role().name().toLowerCase(Locale.ROOT) + ": " + turn.text())
+                        .collect(Collectors.joining("\n"));
+            };
             output.text(echoed);
             return new Completed(new Usage(input, characters(echoed)));
         }
@@ -142,7 +152,7 @@ public final class FakeModel implements ModelPort {
     private enum Waited { DONE, CANCELLED, OUT_OF_TIME, INTERRUPTED }
 
     /** What an answer echoes instead of its pieces. */
-    private enum Echo { NOTHING, INSTRUCTIONS, TURNS }
+    private enum Echo { NOTHING, INSTRUCTIONS, TURNS, TRACEPARENT }
 
     /** Waits a while in short steps, so that a cancel or the deadline ends the wait soon after it comes. */
     private static Waited await(Duration wait, long deadline, Cancellation cancellation) {
@@ -222,7 +232,9 @@ public final class FakeModel implements ModelPort {
             return switch (value) {
                 case "instructions" -> Echo.INSTRUCTIONS;
                 case "turns" -> Echo.TURNS;
-                default -> throw new IllegalArgumentException("The fake model echoes instructions or turns, not " + value);
+                case "traceparent" -> Echo.TRACEPARENT;
+                default -> throw new IllegalArgumentException("The fake model echoes instructions, turns or traceparent, not "
+                        + value);
             };
         }
 

@@ -146,6 +146,25 @@ class OtelTelemetryTest {
         }
     }
 
+    /**
+     * M3-7-3-3: a span gives itself as a traceparent header, so that a call it makes names it as the parent: its own ID
+     * in its trace, never its parent's, sampled or not as it is.
+     */
+    @Test
+    void aSpanGivesItselfAsItsTraceparent() {
+        InMemorySpanExporter spans = InMemorySpanExporter.create();
+        try (OtelTelemetry telemetry = OtelTelemetry.exportingTo(spans)) {
+            String given;
+            try (TelemetryPort.Span call = telemetry.modelCall("fake", "00-" + TRACE + "-" + CALLERS_SPAN + "-01")) {
+                given = call.traceparent();
+            }
+            assertThat(given).isEqualTo("00-" + TRACE + "-" + spans.getFinishedSpanItems().getFirst().getSpanId() + "-01");
+            try (TelemetryPort.Span call = telemetry.modelCall("fake", "00-" + TRACE + "-" + CALLERS_SPAN + "-00")) {
+                assertThat(call.traceparent()).startsWith("00-" + TRACE + "-").endsWith("-00").doesNotContain(CALLERS_SPAN);
+            }
+        }
+    }
+
     /** M3-7-3-2: a model call without a parent starts a trace of its own. */
     @Test
     void aModelCallWithoutAParentStartsATraceOfItsOwn() {

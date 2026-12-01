@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Tracing for the gateway's tests (M3-7-3-2): it keeps each model call's span as the gateway started and described it. A
@@ -16,6 +17,8 @@ final class RecordingTelemetry implements TelemetryPort {
     final ThreadLocal<String> current = new ThreadLocal<>();
     /** The model calls' spans, in the order they started. */
     final List<Recorded> spans = new CopyOnWriteArrayList<>();
+    /** The ID of the next span, so that each has its own. */
+    private final AtomicLong next = new AtomicLong(1);
 
     @Override
     public Span request(String method, String traceparent) {
@@ -29,32 +32,39 @@ final class RecordingTelemetry implements TelemetryPort {
 
     @Override
     public Span modelCall(String model, String parent) {
-        Recorded span = new Recorded(model, parent, Thread.currentThread().getName());
+        Recorded span = new Recorded(model, parent, Thread.currentThread().getName(), "%016x".formatted(next.getAndIncrement()));
         spans.add(span);
         return span;
     }
 
     /**
-     * A model call's span: the model and the parent it started with, the thread it started on, and its metadata. Metadata
-     * set after it ended, or an end twice, is a mistake, so it throws.
+     * A model call's span: the model and the parent it started with, the thread it started on, its own ID, and its
+     * metadata. Metadata set after it ended, or an end twice, is a mistake, so it throws.
      */
     static final class Recorded implements Span {
 
         final String model;
         final String parent;
         final String thread;
+        final String id;
         final Map<String, Object> attributes = new ConcurrentHashMap<>();
         volatile boolean ended;
 
-        private Recorded(String model, String parent, String thread) {
+        private Recorded(String model, String parent, String thread, String id) {
             this.model = model;
             this.parent = parent;
             this.thread = thread;
+            this.id = id;
         }
 
         @Override
         public String traceId() {
             return "4bf92f3577b34da6a3ce929d0e0e4736";
+        }
+
+        @Override
+        public String traceparent() {
+            return "00-" + traceId() + "-" + id + "-01";
         }
 
         @Override
