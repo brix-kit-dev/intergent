@@ -6,6 +6,8 @@ import ch.qos.logback.core.encoder.Encoder;
 import ch.qos.logback.core.spi.ContextAwareBase;
 import java.nio.charset.Charset;
 import java.util.Objects;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Writes what an appender's own encoder wrote, with the personal data in it masked (S-6, M3-7-1): email addresses, card
@@ -15,10 +17,18 @@ import java.util.Objects;
  * the charset they were written in, so other text keeps its form, and when it finds nothing it writes them unchanged.
  *
  * <p>A line of a sensitive call goes to the appender's encoder as its metadata only (M3-7-2-2, {@link MetadataOnly}).
+ *
+ * <p>The engine's IDs in a line stay as they are (M3-7-3-1): a trace ID, 32 hexadecimal digits, and an ID such as req_
+ * or msg_ with its 26 characters. A run of digits inside one can look like a telephone number, and masked, the ID would
+ * no longer lead to its request. A card number or a telephone number is never one of them: it is shorter, and has no
+ * prefix.
  */
 final class RedactingEncoder extends ContextAwareBase implements Encoder<ILoggingEvent> {
 
     private static final RuleRedaction RULES = new RuleRedaction();
+    /** The engine's IDs, which the rules leave alone: trace IDs, and IDs with a prefix and a ULID. */
+    private static final Pattern IDS = Pattern.compile(
+            "(?<![0-9A-Za-z])(?:[0-9a-f]{32}|[a-z]{2,8}_[0-9A-HJKMNP-TV-Z]{26})(?![0-9A-Za-z])");
 
     private final Encoder<ILoggingEvent> delegate;
     private final Charset charset;
@@ -42,9 +52,16 @@ final class RedactingEncoder extends ContextAwareBase implements Encoder<ILoggin
         return charset;
     }
 
-    /** A text with its personal data masked. */
+    /** A text with its personal data masked, and the engine's IDs in it as they were. */
     static String redacted(String text) {
-        return RULES.redact(text).text();
+        Matcher ids = IDS.matcher(text);
+        StringBuilder masked = new StringBuilder(text.length());
+        int from = 0;
+        while (ids.find()) {
+            masked.append(RULES.redact(text.substring(from, ids.start())).text()).append(ids.group());
+            from = ids.end();
+        }
+        return masked.append(RULES.redact(text.substring(from)).text()).toString();
     }
 
     @Override

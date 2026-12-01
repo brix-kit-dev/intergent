@@ -3,11 +3,14 @@ package aie.app;
 import aie.adapters.secretsenv.EnvironmentSecrets;
 import aie.adapters.storepg.PgPool;
 import aie.adapters.storepg.PgRuntime;
+import aie.adapters.telemetryotel.OtelTelemetry;
 import aie.core.gateway.api.Gateway;
 import aie.core.metering.internal.DatabaseBudgets;
 import aie.core.metering.api.UsageReports;
 import aie.core.metering.internal.DatabaseMetering;
 import aie.core.metering.internal.DatabaseUsageReports;
+import aie.core.telemetry.api.Tracing;
+import aie.core.telemetry.internal.PortTracing;
 import aie.core.tenancy.api.ApiKeyLookup;
 import aie.core.tenancy.api.ApiKeyManagement;
 import aie.core.tenancy.api.Applications;
@@ -35,6 +38,7 @@ import aie.modules.conversation.internal.DatabaseMessages;
 import aie.modules.conversation.internal.GeneratingAnswers;
 import aie.modules.conversation.internal.LocalEventSignals;
 import aie.ports.DatabaseException;
+import aie.ports.TelemetryPort;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.util.function.Consumer;
@@ -91,12 +95,21 @@ class ApiRole {
         StreamLimit streamLimit = streamLimit(settings);
         int tenantCalls = tenantCalls(settings);
         RegionPack pack = RegionPacks.read(settings.required(RegionPacks.SETTING));
-        PgPool database = PgRuntime.pool(address, password, POOL_SIZE);
+        OtelTelemetry telemetry = telemetry(settings);
+        PgPool database;
+        try {
+            database = PgRuntime.pool(address, password, POOL_SIZE);
+        } catch (RuntimeException e) {
+            telemetry.close();
+            throw e;
+        }
         try {
             Gateway gateway = Models.gateway(pack, new DatabaseAudit(database, auditMasterKey), new DatabaseMetering(database),
                     new DatabaseBudgets(database, pack.policy().timeZone(), defaultBudget, Clock.systemUTC()), tenantCalls,
                     database::insideTx);
             return serve(context -> {
+                context.registerBean(TelemetryPort.class, () -> telemetry);
+                context.registerBean(Tracing.class, () -> new PortTracing(telemetry));
                 context.registerBean(PgPool.class, () -> database);
                 context.registerBean(ApiKeyLookup.class, () -> new DatabaseApiKeyLookup(database));
                 context.registerBean(ApiKeyManagement.class, () -> new DatabaseApiKeyManagement(database));
@@ -122,8 +135,23 @@ class ApiRole {
             }, args);
         } catch (RuntimeException e) {
             database.close();
+            telemetry.close();
             throw e;
         }
+    }
+
+    /**
+     * The api's tracing (M3-7-3-1): spans go to the collector that OTEL_EXPORTER_OTLP_ENDPOINT names, and nowhere without
+     * one. A value that is no http or https URL with a host refuses startup, by the variable an operator sets.
+     */
+    static OtelTelemetry telemetry(RoleSettings settings) {
+        return settings.optional(RoleSettings.OTLP_ENDPOINT).map(endpoint -> {
+            try {
+                return OtelTelemetry.exportingTo(endpoint);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException(RoleSettings.variable(RoleSettings.OTLP_ENDPOINT) + " " + e.getMessage(), e);
+            }
+        }).orElseGet(OtelTelemetry::local);
     }
 
     /**

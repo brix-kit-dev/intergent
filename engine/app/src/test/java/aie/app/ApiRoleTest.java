@@ -60,6 +60,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -455,12 +456,15 @@ class ApiRoleTest {
         assertThat(asked.statusCode()).as(asked.body()).isEqualTo(200);
         List<String> spring = output.getAll().lines().filter(line -> line.contains("DispatcherServlet") && line.contains(requestId))
                 .toList();
+        // The request sent no trace, so the engine started one (M3-7-3-1): its ID is the second bracket of every line.
+        Pattern beforeTheClass = Pattern.compile(Pattern.quote("] [" + requestId + "] [") + "[0-9a-f]{32}\\] \\[\\] ");
+        Pattern sensitive = Pattern.compile(Pattern.quote("] [" + requestId + "] [") + "[0-9a-f]{32}\\] \\[sensitive\\] ");
         assertThat(spring).filteredOn(line -> line.contains("POST \"/v1/conversations/")).singleElement().asString()
-                .contains("] [" + requestId + "] [] [] ");
-        assertThat(spring).filteredOn(line -> line.contains("] [" + requestId + "] [] [sensitive] ")).singleElement().asString()
+                .containsPattern(beforeTheClass);
+        assertThat(spring).filteredOn(line -> sensitive.matcher(line).find()).singleElement().asString()
                 .endsWith(" : " + MetadataOnly.WITHHELD);
         assertThat(output.getAll().lines().filter(line -> line.contains("The model fake failed the task customer_chat")
-                && line.contains(requestId))).singleElement().asString().contains(" answer-", "] [" + requestId + "] [] [sensitive] ");
+                && line.contains(requestId))).singleElement().asString().contains(" answer-").containsPattern(sensitive);
     }
 
     /**
@@ -736,6 +740,25 @@ class ApiRoleTest {
         assertThat(output.getErr().lines().filter(line -> line.startsWith("Startup refused: ")))
                 .hasSize(5).allSatisfy(line -> assertThat(line)
                         .isEqualTo("Startup refused: ENGINE_TENANT_CALLS_MAX must be a whole number from 1 to 64"));
+    }
+
+    /**
+     * M3-7-3-1: without OTEL_EXPORTER_OTLP_ENDPOINT the api's spans stay in the process; a value that is no http or https
+     * URL with a host refuses startup, before the pool opens, by its variable, rather than send the spans nowhere.
+     */
+    @Test
+    void aCollectorThatIsNoHttpUrlRefusesStartupBeforeTheDatabase(CapturedOutput output) {
+        ApiRole.telemetry(RoleSettings.read()).close();
+        ApiRole.telemetry(RoleSettings.read("--otel.exporter.otlp.endpoint=http://127.0.0.1:4318")).close();
+        for (String endpoint : List.of("127.0.0.1:4318", "ftp://127.0.0.1:4318", "http://", "not a url")) {
+            assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING,
+                    TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING, "--otel.exporter.otlp.endpoint=" + endpoint))
+                    .isEqualTo(EngineApplication.EXIT_FAILED);
+        }
+
+        assertThat(output.getErr().lines().filter(line -> line.startsWith("Startup refused: "))).hasSize(4)
+                .allSatisfy(line -> assertThat(line).isEqualTo("Startup refused: OTEL_EXPORTER_OTLP_ENDPOINT must be an http or "
+                        + "https URL with a host, such as http://127.0.0.1:4318"));
     }
 
     private static HttpRequest askOn(int apiPort, String key, String conversationId, String text, String accept) {

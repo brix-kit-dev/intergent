@@ -92,6 +92,24 @@ class RedactingEncoderTest {
         assertThat(encoder.encode(event)).isEqualTo(pattern.encode(event));
     }
 
+    /**
+     * M3-7-3-1: the engine's IDs stay as they are, though a run of digits in them looks like a telephone number, or
+     * they would no longer lead to their request: a trace ID, and an ID with its prefix. The personal data beside them
+     * is masked, a card number without spaces too.
+     */
+    @Test
+    void theEnginesIdsStayAsTheyAre() {
+        String trace = "1d09012345678f9e248762283872934b";
+        String message = "msg_01M8S13912345678" + "90ABCDEFGH";
+        LoggingEvent event = event("Trace {} of {}, call {}, card {}", null, trace, message, PlantedData.PHONE, "4539148803436467");
+
+        String written = written(new RedactingEncoder(pattern("[%X{trace_id:-}] %m%n", StandardCharsets.UTF_8),
+                StandardCharsets.UTF_8), event);
+
+        assertThat(written).isEqualTo("[] Trace " + trace + " of " + message + ", call [phone], card [card]\n");
+        assertThat(RedactingEncoder.redacted("[" + trace + "] [" + message + "]")).isEqualTo("[" + trace + "] [" + message + "]");
+    }
+
     /** A header the encoder writes first is masked as well. */
     @Test
     void theHeaderIsMaskedToo() {

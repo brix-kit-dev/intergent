@@ -179,7 +179,7 @@ class LogSpotCheckTest {
                     .doesNotContain(PlantedData.ROW, PlantedData.PHONE, "Failing row");
             // The question was never stored, so its line carries the class the check found: personal (M3-7-2-1).
             assertThat(output.getOut().substring(from).lines().filter(line -> line.contains("The request failed")))
-                    .singleElement().asString().contains("] [] [personal] ");
+                    .singleElement().asString().containsPattern("\\] \\[[0-9a-f]{32}\\] \\[personal\\] ");
         } finally {
             TestDatabase.asAdmin(DATABASE, "ALTER TABLE engine.conversation_messages DROP CONSTRAINT spot_check_refuses");
         }

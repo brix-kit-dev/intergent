@@ -1,10 +1,13 @@
 package aie.app;
 
+import aie.adapters.telemetryotel.OtelTelemetry;
 import aie.core.gateway.api.Gateway;
 import aie.core.gateway.internal.Prompt;
 import aie.core.metering.api.Budgets;
 import aie.core.metering.api.UsageReports;
 import aie.core.metering.internal.DatabaseBudgets;
+import aie.core.telemetry.api.Tracing;
+import aie.core.telemetry.internal.PortTracing;
 import aie.core.tenancy.api.ApiKeyLookup;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.ApiKeyManagement;
@@ -26,6 +29,9 @@ import aie.modules.conversation.api.Conversations;
 import aie.modules.conversation.api.EventSignals;
 import aie.modules.conversation.api.Messages;
 import aie.ports.DatabasePort;
+import aie.ports.TelemetryPort;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
+import io.opentelemetry.sdk.trace.data.SpanData;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
@@ -234,11 +240,22 @@ final class TestApi {
                 task -> true, args);
     }
 
+    /** The spans that ended in this context so far, in the order they ended (M3-7-3-1). */
+    static List<SpanData> spans(ConfigurableApplicationContext context) {
+        return context.getBean(InMemorySpanExporter.class).getFinishedSpanItems();
+    }
+
     /** With the gate too, such as one that a test closes (M3-4-4). */
     static ConfigurableApplicationContext start(ApiKeyLookup keys, ApiKeyManagement management, EndUsers endUsers,
             Conversations conversations, StandInAnswers answers, IdempotencyKeys idempotency, StreamLimit streams,
             AnswerWait wait, Applications applications, TaskGate gate, String... args) {
         return ApiRole.serve(context -> {
+            // Each context its own exporter and tracing, since a context that closes shuts both down (M3-7-3-1).
+            InMemorySpanExporter spans = InMemorySpanExporter.create();
+            OtelTelemetry telemetry = OtelTelemetry.exportingTo(spans);
+            context.registerBean(InMemorySpanExporter.class, () -> spans);
+            context.registerBean(TelemetryPort.class, () -> telemetry);
+            context.registerBean(Tracing.class, () -> new PortTracing(telemetry));
             context.registerBean(TaskGate.class, () -> gate);
             context.registerBean(UsageReports.class, () -> USAGE);
             context.registerBean(StreamLimit.class, () -> streams);

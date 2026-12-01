@@ -2,6 +2,8 @@ package aie.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.sdk.trace.data.SpanData;
 import java.io.IOException;
 import java.net.Socket;
 import java.net.URI;
@@ -9,6 +11,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -26,6 +29,8 @@ class TraceparentLogTest {
 
     private static final String TRACE = "4bf92f3577b34da6a3ce929d0e0e4736";
     private static final String HEADER = "00-" + TRACE + "-00f067aa0ba902b7-01";
+    /** The request's ID, then a trace the engine started (M3-7-3-1): 32 hex digits, not all of them zero. */
+    private static final String A_NEW_TRACE = "\\[req_[0-9A-HJKMNP-TV-Z]{26}\\] \\[(?!0{32})[0-9a-f]{32}\\] ";
 
     private static ConfigurableApplicationContext context;
     private static int port;
@@ -66,11 +71,12 @@ class TraceparentLogTest {
         assertThat(lineWith(output, text)).contains("[" + TRACE + "]");
     }
 
+    /** M3-7-3-1: a request without a trace starts one, whose ID its lines carry. */
     @Test
-    void aRequestWithoutATraceLogsAnEmptyOne(CapturedOutput output) throws Exception {
+    void aRequestWithoutATraceLogsANewOne(CapturedOutput output) throws Exception {
         send(request("/test/log"));
 
-        assertThat(lineWith(output, "a line from inside a request")).contains("[] ");
+        assertThat(lineWith(output, "a line from inside a request")).containsPattern(A_NEW_TRACE).doesNotContain(TRACE);
     }
 
     @ParameterizedTest
@@ -79,7 +85,42 @@ class TraceparentLogTest {
         HttpResponse<String> response = send(request("/test/log").header("traceparent", header));
 
         assertThat(response.statusCode()).isEqualTo(200);
-        assertThat(lineWith(output, "a line from inside a request")).doesNotContain(header).contains("[] ");
+        assertThat(lineWith(output, "a line from inside a request")).doesNotContain(header, TRACE).containsPattern(A_NEW_TRACE);
+    }
+
+    /**
+     * M3-7-3-1 on the real web stack: the request's span is the child of the caller's, and holds the route as its
+     * pattern and the status. It ends just after the answer has gone out, so the test waits for it a little.
+     */
+    @Test
+    void theRequestsSpanJoinsTheCallersTrace() throws Exception {
+        String trace = "0af7651916cd43dd8448eb211c80319c";
+
+        send(request("/test/log").header("traceparent", "00-" + trace + "-b7ad6b7169203331-01"));
+
+        List<SpanData> spans = List.of();
+        for (int tries = 0; tries < 250 && spans.isEmpty(); tries++) {
+            spans = TestApi.spans(context).stream().filter(span -> span.getTraceId().equals(trace)).toList();
+            if (spans.isEmpty()) {
+                Thread.sleep(20);
+            }
+        }
+        assertThat(spans).singleElement().satisfies(span -> {
+            assertThat(span.getParentSpanId()).isEqualTo("b7ad6b7169203331");
+            assertThat(span.getName()).isEqualTo("GET");
+            assertThat(span.getAttributes().get(AttributeKey.stringKey("http.route"))).isEqualTo("/test/log");
+            assertThat(span.getAttributes().get(AttributeKey.longKey("http.response.status_code"))).isEqualTo(200L);
+        });
+    }
+
+    /** M3-7-3-1: a trace ID whose digits look like a telephone number reaches the logs whole, or it would lead nowhere. */
+    @Test
+    void aTraceWhoseDigitsLookLikeAPhoneStaysWhole(CapturedOutput output) throws Exception {
+        String trace = "1d09012345678f9e248762283872934b";
+
+        send(request("/test/log").header("traceparent", "00-" + trace + "-00f067aa0ba902b7-01"));
+
+        assertThat(lineWith(output, "a line from inside a request")).contains("[" + trace + "]");
     }
 
     @Test
@@ -98,6 +139,6 @@ class TraceparentLogTest {
             assertThat(new String(socket.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1)).startsWith("HTTP/1.1 200");
         }
 
-        assertThat(lineWith(output, "a line from inside a request")).doesNotContain(TRACE);
+        assertThat(lineWith(output, "a line from inside a request")).doesNotContain(TRACE).containsPattern(A_NEW_TRACE);
     }
 }

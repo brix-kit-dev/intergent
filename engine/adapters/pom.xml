@@ -19,6 +19,7 @@
         <module>moderation-rules</module>
         <module>redaction-rules</module>
         <module>secrets-env</module>
+        <module>telemetry-otel</module>
     </modules>
     <name>Adapters (L0)</name>
 

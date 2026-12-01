@@ -8,7 +8,6 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
-import java.util.Collections;
 import org.apache.catalina.connector.ClientAbortException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -71,14 +70,16 @@ class RequestIdFilter extends OncePerRequestFilter {
 
     /**
      * An answer that has started cannot become a problem: what went out cannot be taken back, and a problem written after
-     * it would garble it. So the failure is logged here, once, with the trace as well, and the connection is cut. Tomcat
+     * it would garble it. So the failure is logged here, once, with the trace of the request's span as well (M3-7-3-1),
+     * and the connection is cut. Tomcat
      * takes a ClientAbortException for a client that went away, which it neither logs nor sends to the error page, and it
      * closes the connection, so the client learns that the answer broke off. A stream that got no ending event resumes
      * (blueprint 6.4).
      */
     private static IOException cut(HttpServletRequest request, Exception failure) {
-        Traceparent.traceId(Collections.list(request.getHeaders(TraceparentFilter.HEADER)))
-                .ifPresent(trace -> MDC.put(TraceparentFilter.LOG_KEY, trace));
+        if (request.getAttribute(TraceparentFilter.TRACE_ID) instanceof String trace) {
+            MDC.put(TraceparentFilter.LOG_KEY, trace);
+        }
         try {
             LOG.error("The request failed after its answer had started, so its connection is cut", failure);
         } finally {

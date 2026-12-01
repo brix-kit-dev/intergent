@@ -21,6 +21,11 @@ final class RoleSettings {
     static final String STREAMS_MAX = "engine.streams.max";
     /** How many model calls one tenant may have under way on an api instance at once (M3-6-3); 8 without one. */
     static final String TENANT_CALLS_MAX = "engine.tenant.calls.max";
+    /**
+     * The collector an api sends its spans to (M3-7-3-1), set as OpenTelemetry's own OTEL_EXPORTER_OTLP_ENDPOINT; none
+     * without one.
+     */
+    static final String OTLP_ENDPOINT = "otel.exporter.otlp.endpoint";
 
     private final Environment environment;
 
