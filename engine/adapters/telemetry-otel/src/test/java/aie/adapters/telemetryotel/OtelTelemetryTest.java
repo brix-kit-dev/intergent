@@ -2,24 +2,41 @@ package aie.adapters.telemetryotel;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 import aie.ports.TelemetryPort;
 import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.sdk.metrics.data.HistogramPointData;
+import io.opentelemetry.sdk.metrics.data.MetricData;
+import io.opentelemetry.sdk.metrics.data.PointData;
+import io.opentelemetry.sdk.common.CompletableResultCode;
+import io.opentelemetry.sdk.metrics.InstrumentType;
+import io.opentelemetry.sdk.metrics.data.AggregationTemporality;
+import io.opentelemetry.sdk.metrics.export.MetricExporter;
+import io.opentelemetry.sdk.metrics.export.PeriodicMetricReader;
+import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.data.SpanData;
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.List;
+import java.util.Collection;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
- * M3-7-3-1 and M3-7-3-2: OpenTelemetry's SDK behind the port, the collector's address as OpenTelemetry's variable means
- * it, and a model call's span under the request's, across threads.
+ * M3-7-3 and M3-7-4-1: OpenTelemetry's SDK behind the port, the collector's address as OpenTelemetry's variable means
+ * it, a model call's span under the request's, across threads, and a model call's metrics.
  */
 class OtelTelemetryTest {
 
@@ -36,6 +53,17 @@ class OtelTelemetryTest {
     })
     void theTracesAreAtTheirPathUnderTheEndpoint(String endpoint, String traces) {
         assertThat(OtelTelemetry.traces(endpoint)).isEqualTo(traces);
+    }
+
+    /** M3-7-4-1: the metrics are at /v1/metrics under the endpoint, by the same rule. */
+    @ParameterizedTest
+    @CsvSource({
+        "http://127.0.0.1:4318, http://127.0.0.1:4318/v1/metrics",
+        "https://collector.example/otlp/, https://collector.example/otlp/v1/metrics"
+    })
+    void theMetricsAreAtTheirPathUnderTheEndpoint(String endpoint, String metrics) {
+        assertThat(OtelTelemetry.metrics(endpoint)).isEqualTo(metrics);
+        assertThatThrownBy(() -> OtelTelemetry.metrics("ftp://127.0.0.1:4318")).isInstanceOf(IllegalArgumentException.class);
     }
 
     /** Anything else is refused, with what it has to be, so the role refuses to start rather than send nowhere. */
@@ -163,6 +191,105 @@ class OtelTelemetryTest {
                 assertThat(call.traceparent()).startsWith("00-" + TRACE + "-").endsWith("-00").doesNotContain(CALLERS_SPAN);
             }
         }
+    }
+
+    /**
+     * M3-7-4-1: a model call counts in five metrics, with their units and the conventions' buckets, by tenant, task,
+     * model, ending and the failure's kind: a count, its time, its first piece's when one came, its tokens in and out,
+     * and its cost.
+     */
+    @Test
+    void aModelCallCountsInItsMetrics() {
+        InMemoryMetricReader reader = InMemoryMetricReader.create();
+        try (OtelTelemetry telemetry = OtelTelemetry.exportingTo(InMemorySpanExporter.create(), reader)) {
+            telemetry.modelCallEnded(new TelemetryPort.ModelCall("ten_a", "customer_chat", "fake", "completed", null,
+                    Duration.ofMillis(1500), Duration.ofMillis(200), 52, 28, new BigDecimal("0.000123")));
+            telemetry.modelCallEnded(new TelemetryPort.ModelCall("ten_a", "customer_chat", "fake", "failed", "timed_out",
+                    Duration.ofSeconds(120), null, 40, 0, BigDecimal.ZERO));
+
+            Map<String, MetricData> metrics = reader.collectAllMetrics().stream()
+                    .collect(Collectors.toMap(MetricData::getName, Function.identity()));
+
+            assertThat(metrics).containsOnlyKeys("aie.model.calls", "gen_ai.client.operation.duration",
+                    "aie.model.time_to_first_piece", "gen_ai.client.token.usage", "aie.model.cost");
+            assertThat(metrics.values()).extracting(MetricData::getName, MetricData::getUnit).containsExactlyInAnyOrder(
+                    tuple("aie.model.calls", "{call}"),
+                    tuple("gen_ai.client.operation.duration", "s"),
+                    tuple("aie.model.time_to_first_piece", "s"),
+                    tuple("gen_ai.client.token.usage", "{token}"),
+                    tuple("aie.model.cost", "{USD}"));
+            Attributes completed = Attributes.builder().put("aie.tenant_id", "ten_a").put("aie.task", "customer_chat")
+                    .put("gen_ai.operation.name", "chat").put("gen_ai.request.model", "fake").put("aie.ending", "completed").build();
+            Attributes failed = completed.toBuilder().put("aie.ending", "failed").put("error.type", "timed_out").build();
+            assertThat(metrics.get("aie.model.calls").getLongSumData().getPoints())
+                    .extracting(PointData::getAttributes, point -> point.getValue())
+                    .containsExactlyInAnyOrder(tuple(completed, 1L),
+                            tuple(failed, 1L));
+            assertThat(metrics.get("gen_ai.client.operation.duration").getHistogramData().getPoints())
+                    .extracting(PointData::getAttributes, HistogramPointData::getSum)
+                    .containsExactlyInAnyOrder(tuple(completed, 1.5),
+                            tuple(failed, 120.0));
+            assertThat(metrics.get("gen_ai.client.operation.duration").getHistogramData().getPoints())
+                    .allSatisfy(point -> assertThat(point.getBoundaries()).isEqualTo(OtelTelemetry.DURATION_BUCKETS));
+            assertThat(metrics.get("aie.model.time_to_first_piece").getHistogramData().getPoints()).singleElement()
+                    .satisfies(point -> {
+                        assertThat(point.getAttributes()).isEqualTo(completed);
+                        assertThat(point.getSum()).isEqualTo(0.2);
+                        assertThat(point.getBoundaries()).isEqualTo(OtelTelemetry.FIRST_PIECE_BUCKETS);
+                    });
+            assertThat(metrics.get("gen_ai.client.token.usage").getHistogramData().getPoints())
+                    .extracting(point -> point.getAttributes().get(AttributeKey.stringKey("aie.ending")),
+                            point -> point.getAttributes().get(AttributeKey.stringKey("gen_ai.token.type")),
+                            HistogramPointData::getSum)
+                    .containsExactlyInAnyOrder(tuple("completed", "input", 52.0),
+                            tuple("completed", "output", 28.0),
+                            tuple("failed", "input", 40.0),
+                            tuple("failed", "output", 0.0));
+            assertThat(metrics.get("aie.model.cost").getDoubleSumData().getPoints())
+                    .extracting(PointData::getAttributes, point -> point.getValue())
+                    .containsExactlyInAnyOrder(tuple(completed, 0.000123),
+                            tuple(failed, 0.0));
+        }
+    }
+
+    /**
+     * M3-7-4-1: the metrics not yet sent go out when it closes, as the api stops, without waiting for the next minute.
+     * The exporter keeps the names it got even once it is shut down, which a reader does right after its last export.
+     */
+    @Test
+    void theLastMetricsGoOutWhenItCloses() {
+        List<String> sent = new CopyOnWriteArrayList<>();
+        MetricExporter exporter = new MetricExporter() {
+            @Override
+            public CompletableResultCode export(Collection<MetricData> metrics) {
+                metrics.forEach(metric -> sent.add(metric.getName()));
+                return CompletableResultCode.ofSuccess();
+            }
+
+            @Override
+            public CompletableResultCode flush() {
+                return CompletableResultCode.ofSuccess();
+            }
+
+            @Override
+            public CompletableResultCode shutdown() {
+                return CompletableResultCode.ofSuccess();
+            }
+
+            @Override
+            public AggregationTemporality getAggregationTemporality(InstrumentType instrument) {
+                return AggregationTemporality.CUMULATIVE;
+            }
+        };
+        OtelTelemetry telemetry = OtelTelemetry.exportingTo(InMemorySpanExporter.create(),
+                PeriodicMetricReader.builder(exporter).setInterval(Duration.ofHours(1)).build());
+        telemetry.modelCallEnded(new TelemetryPort.ModelCall("ten_a", "customer_chat", "fake", "completed", null,
+                Duration.ofMillis(10), null, 1, 1, BigDecimal.ZERO));
+        assertThat(sent).isEmpty();
+
+        telemetry.close();
+
+        assertThat(sent).contains("aie.model.calls");
     }
 
     /** M3-7-3-2: a model call without a parent starts a trace of its own. */

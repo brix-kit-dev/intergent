@@ -11,6 +11,7 @@ import aie.core.trust.api.DataClass;
 import aie.ports.ModelPort;
 import aie.ports.TelemetryPort;
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -45,7 +46,8 @@ import org.slf4j.MDC;
  * cost by the model's price in the registry (M3-6-1). A tenant that has spent its monthly budget gets no receipt, so no
  * model call (M3-6-2). Each model call has a span (M3-7-3-2), the child of the span that was current where its text was
  * checked, which is the request's that asked, even though the call runs on the answer's own thread; it holds the call's
- * metadata only (S-6), and the model's request names it as its parent (M3-7-3-3). Fallback and retries are not here yet.
+ * metadata only (S-6), and the model's request names it as its parent (M3-7-3-3). Each model call also counts in the
+ * metrics, by its tenant, task and model (M3-7-4-1). Fallback and retries are not here yet.
  */
 public final class RoutingGateway implements Gateway {
 
@@ -213,6 +215,8 @@ public final class RoutingGateway implements Gateway {
      * ending, a failure's kind, the tokens, the cost, and how long the first piece took, when one came. A call that
      * throws leaves the class of what it threw. Never a text, nor a failure's reason, which may quote one. The model's
      * request carries the span as its traceparent header, so that the model's service can join the trace (M3-7-3-3).
+     * The call counts in the metrics as it ends, by its tenant, task and model (M3-7-4-1); one that throws counts as
+     * failed, by the class of what it threw, with no use, as metering records none for it.
      */
     private Result answer(Request request, Output output, Route route, Receipt question) {
         Caller caller = question.caller;
@@ -246,8 +250,14 @@ public final class RoutingGateway implements Gateway {
                 result = ending(request, model, prompt, outcome, stopped.get());
                 cost = models.get(model).price().cost(result.usage().inputTokens(), result.usage().outputTokens());
                 described(span, result, outcome, cost, firstPiece.get());
+                telemetry.modelCallEnded(new TelemetryPort.ModelCall(caller.tenantId(), request.task(), model,
+                        ended(result).wireName(), errorType(result, outcome), since(started), firstPiece(firstPiece.get()),
+                        result.usage().inputTokens(), result.usage().outputTokens(), cost));
             } catch (RuntimeException | Error e) {
                 span.set(ERROR_TYPE, e.getClass().getName());
+                telemetry.modelCallEnded(new TelemetryPort.ModelCall(caller.tenantId(), request.task(), model,
+                        Audit.Event.FAILED.wireName(), e.getClass().getName(), since(started), firstPiece(firstPiece.get()), 0, 0,
+                        BigDecimal.ZERO));
                 throw e;
             }
         }
@@ -289,8 +299,9 @@ public final class RoutingGateway implements Gateway {
     private static void described(TelemetryPort.Span span, Result result, ModelPort.Result outcome, BigDecimal cost,
             long firstPiece) {
         span.set(ENDING, ended(result).wireName());
-        if (result instanceof Failed && outcome instanceof ModelPort.Failed failed) {
-            span.set(ERROR_TYPE, failed.kind().name().toLowerCase(Locale.ROOT));
+        String error = errorType(result, outcome);
+        if (error != null) {
+            span.set(ERROR_TYPE, error);
         }
         span.set(INPUT_TOKENS, result.usage().inputTokens());
         span.set(OUTPUT_TOKENS, result.usage().outputTokens());
@@ -298,6 +309,22 @@ public final class RoutingGateway implements Gateway {
         if (firstPiece != NO_PIECE) {
             span.set(FIRST_PIECE, TimeUnit.NANOSECONDS.toMillis(firstPiece));
         }
+    }
+
+    /** The kind of a failed call's failure, as error.type names it, such as timed_out; null for a call that did not fail. */
+    private static String errorType(Result result, ModelPort.Result outcome) {
+        return result instanceof Failed && outcome instanceof ModelPort.Failed failed
+                ? failed.kind().name().toLowerCase(Locale.ROOT) : null;
+    }
+
+    /** The time since a call started, by {@link System#nanoTime}. */
+    private static Duration since(long started) {
+        return Duration.ofNanos(System.nanoTime() - started);
+    }
+
+    /** How long the first piece took, or null when none came. */
+    private static Duration firstPiece(long took) {
+        return took == NO_PIECE ? null : Duration.ofNanos(took);
     }
 
     /** The audit's event for how a call ended. */

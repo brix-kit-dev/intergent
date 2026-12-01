@@ -2,6 +2,7 @@ package aie.core.gateway.internal;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 import aie.core.LogContext;
 import aie.core.gateway.api.Gateway;
@@ -23,6 +24,7 @@ import aie.core.trust.api.CheckMode;
 import aie.core.trust.api.Checks;
 import aie.core.trust.api.DataClass;
 import aie.ports.ModelPort;
+import aie.ports.TelemetryPort;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.YearMonth;
@@ -1631,6 +1633,98 @@ class RoutingGatewayTest {
         assertThat(calls).extracting(ModelPort.Request::traceparent)
                 .containsExactly(telemetry.spans.get(0).traceparent(), telemetry.spans.get(1).traceparent())
                 .doesNotContain(REQUESTS_SPAN).doesNotHaveDuplicates();
+    }
+
+    /**
+     * M3-7-4-1: each model call counts in the metrics once it has ended: by the caller's tenant, the task and the model,
+     * how it ended, how long it and its first piece took, its tokens and its exact cost.
+     */
+    @Test
+    void eachModelCallCountsInTheMetrics() {
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), PASSING, audit,
+                metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+
+        answer(gateway, ask(gateway, "chat", "Hello"));
+
+        assertThat(telemetry.counted).singleElement().satisfies(call -> {
+            assertThat(call.tenantId()).isEqualTo("ten_a");
+            assertThat(call.task()).isEqualTo("chat");
+            assertThat(call.model()).isEqualTo("m");
+            assertThat(call.ending()).isEqualTo("completed");
+            assertThat(call.errorType()).isNull();
+            assertThat(call.duration()).isGreaterThanOrEqualTo(Duration.ZERO);
+            assertThat(call.firstPiece()).isNotNull().isLessThanOrEqualTo(call.duration());
+            assertThat(call.inputTokens()).isEqualTo(5);
+            assertThat(call.outputTokens()).isEqualTo(2);
+            assertThat(call.cost()).isEqualTo(new BigDecimal("0.000045"));
+        });
+    }
+
+    /**
+     * M3-7-4-1: every ending counts in the metrics by the audit's name for it: a failed call by the kind of its failure,
+     * and without a first piece when none came; a cancelled call and a blocked answer as no error.
+     */
+    @Test
+    void everyEndingCountsInTheMetrics() {
+        ModelPort.Result rejected = new ModelPort.Failed(ModelPort.Failed.Kind.REJECTED, "400 for what Bob said", 0,
+                new ModelPort.Usage(3, 0));
+        Gateway refused = new RoutingGateway(Map.of("m", model("m", rejected)), Map.of("chat", route("m")), PASSING, audit,
+                metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+        Gateway cancelled = new RoutingGateway(Map.of("m", model("m", new ModelPort.Cancelled(new ModelPort.Usage(5, 1)), "a")),
+                Map.of("chat", route("m")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+        Gateway stopping = new RoutingGateway(Map.of("m", new RoutingGateway.Model(listening("a", "secret b", "c"), DataClass.SENSITIVE, PRICE)),
+                Map.of("chat", route("m")), outputs((task, mode, instructions) -> stoppingAt("secret", new CopyOnWriteArrayList<>())),
+                audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+
+        answer(refused, ask(refused, "chat", "Hello"));
+        answer(cancelled, ask(cancelled, "chat", "Hello"));
+        answer(stopping, ask(stopping, "chat", "Hello"));
+
+        assertThat(telemetry.counted).extracting(TelemetryPort.ModelCall::ending, TelemetryPort.ModelCall::errorType)
+                .containsExactly(tuple("failed", "rejected"), tuple("cancelled", null), tuple("output_blocked", null));
+        assertThat(telemetry.counted.getFirst().firstPiece()).isNull();
+        assertThat(telemetry.counted.getFirst().inputTokens()).isEqualTo(3);
+    }
+
+    /**
+     * M3-7-4-1: a call that throws counts in the metrics as failed, by the class of what it threw, with no use, as metering
+     * records none for it; and the throw goes on to the caller.
+     */
+    @Test
+    void aCallThatThrowsCountsAsFailedByItsClass() {
+        Gateway gateway = new RoutingGateway(Map.of("m", new RoutingGateway.Model((request, output) -> {
+            throw new IllegalStateException("The adapter broke on what Bob said");
+        }, DataClass.SENSITIVE, PRICE)), Map.of("chat", route("m")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+        Request request = ask(gateway, "chat", "Hello");
+
+        assertThatThrownBy(() -> answer(gateway, request)).isInstanceOf(IllegalStateException.class);
+
+        assertThat(telemetry.counted).singleElement().satisfies(call -> {
+            assertThat(call.ending()).isEqualTo("failed");
+            assertThat(call.errorType()).isEqualTo("java.lang.IllegalStateException");
+            assertThat(call.firstPiece()).isNull();
+            assertThat(call.inputTokens()).isZero();
+            assertThat(call.outputTokens()).isZero();
+            assertThat(call.cost()).isEqualTo(BigDecimal.ZERO);
+        });
+    }
+
+    /** M3-7-4-1: a call's duration in the metrics covers the model's whole time, and its first piece's the time to it. */
+    @Test
+    void aCallsDurationCoversTheModelsTime() {
+        Gateway gateway = new RoutingGateway(Map.of("m", new RoutingGateway.Model((request, output) -> {
+            pause(Duration.ofMillis(40));
+            output.text("a");
+            pause(Duration.ofMillis(60));
+            return DONE;
+        }, DataClass.SENSITIVE, PRICE)), Map.of("chat", route("m")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+
+        answer(gateway, ask(gateway, "chat", "Hello"));
+
+        assertThat(telemetry.counted).singleElement().satisfies(call -> {
+            assertThat(call.duration()).isGreaterThanOrEqualTo(Duration.ofMillis(100));
+            assertThat(call.firstPiece()).isGreaterThanOrEqualTo(Duration.ofMillis(40)).isLessThan(call.duration().minusMillis(59));
+        });
     }
 
     /** Sleeps on a model's thread, as a slow model takes its time. */

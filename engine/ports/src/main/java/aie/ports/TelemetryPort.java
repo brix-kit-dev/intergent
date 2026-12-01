@@ -1,10 +1,14 @@
 package aie.ports;
 
+import java.math.BigDecimal;
+import java.time.Duration;
+
 /**
- * Tracing (blueprint 13.1, M3-7-3): the engine's spans, joined to the caller's trace by W3C Trace Context, and sent on to
- * a collector when the deployment names one: each request's, and each model call's under the request that asked for it.
- * A span holds metadata only, such as names, IDs, counts and times, never a text of what anyone said (S-6). The engine
- * knows only this port (A-2); the first adapter is OpenTelemetry's.
+ * Tracing and metrics (blueprint 13.1, M3-7-3 and M3-7-4): the engine's spans, joined to the caller's trace by W3C Trace
+ * Context, and its metrics, both sent on to a collector when the deployment names one. Each request has a span, and each
+ * model call one under the request that asked for it, and is counted in the metrics. Spans and metrics hold metadata
+ * only, such as names, IDs, counts and times, never a text of what anyone said (S-6). The engine knows only this port
+ * (A-2); the first adapter is OpenTelemetry's.
  */
 public interface TelemetryPort {
 
@@ -55,4 +59,30 @@ public interface TelemetryPort {
      *     that asked, or null
      */
     Span modelCall(String model, String parent);
+
+    /**
+     * Counts a model call that has ended in the metrics (M3-7-4-1): by its tenant, task and model, and how it ended, with
+     * how long it took and how long its first piece did, its tokens and its cost. Metrics count every call, whether its
+     * trace is sampled or not.
+     */
+    void modelCallEnded(ModelCall call);
+
+    /**
+     * A model call that has ended, as the metrics count it (M3-7-4-1). It holds metadata only.
+     *
+     * @param tenantId the tenant the call was for: every metric is by tenant (M3-7, decision 4)
+     * @param task the task, such as customer_chat
+     * @param model the model's ID in the registry
+     * @param ending how the call ended, by the audit's name for it: completed, cancelled, failed or output_blocked
+     * @param errorType a failure's kind, such as timed_out, or the class of what the call threw; null for a call that
+     *     did not fail
+     * @param duration how long the call took, from right before the model was asked until its end was known
+     * @param firstPiece how long the model's first piece took from the same start, or null when none came
+     * @param inputTokens the tokens the model was sent, as it reported them
+     * @param outputTokens the tokens it wrote
+     * @param cost what the call cost in US dollars, exactly
+     */
+    record ModelCall(String tenantId, String task, String model, String ending, String errorType, Duration duration,
+            Duration firstPiece, long inputTokens, long outputTokens, BigDecimal cost) {
+    }
 }

@@ -2,6 +2,13 @@ package aie.adapters.telemetryotel;
 
 import aie.ports.TelemetryPort;
 import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.api.common.AttributesBuilder;
+import io.opentelemetry.api.metrics.DoubleCounter;
+import io.opentelemetry.api.metrics.DoubleHistogram;
+import io.opentelemetry.api.metrics.LongCounter;
+import io.opentelemetry.api.metrics.LongHistogram;
+import io.opentelemetry.api.metrics.Meter;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
@@ -9,7 +16,12 @@ import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
 import io.opentelemetry.context.propagation.TextMapGetter;
 import io.opentelemetry.context.propagation.TextMapSetter;
+import io.opentelemetry.exporter.otlp.http.metrics.OtlpHttpMetricExporter;
 import io.opentelemetry.exporter.otlp.http.trace.OtlpHttpSpanExporter;
+import io.opentelemetry.sdk.metrics.SdkMeterProvider;
+import io.opentelemetry.sdk.metrics.SdkMeterProviderBuilder;
+import io.opentelemetry.sdk.metrics.export.MetricReader;
+import io.opentelemetry.sdk.metrics.export.PeriodicMetricReader;
 import io.opentelemetry.sdk.resources.Resource;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.SdkTracerProviderBuilder;
@@ -18,6 +30,7 @@ import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import io.opentelemetry.sdk.trace.export.SpanExporter;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -31,6 +44,13 @@ import java.util.Objects;
  * <p>A model call's span (M3-7-3-2) follows OpenTelemetry's conventions for generative AI as far as they fit: a client
  * span named by the operation and the model, such as {@code chat fake}, with {@code gen_ai.operation.name} and
  * {@code gen_ai.request.model}.
+ *
+ * <p>The metrics (M3-7-4-1) go to the same collector by OTLP over HTTP, every minute and once more when it closes; without
+ * one they go nowhere. Each model call counts in five, all by tenant, task, model and ending, and the failure's kind:
+ * {@code aie.model.calls}, {@code gen_ai.client.operation.duration}, {@code aie.model.time_to_first_piece},
+ * {@code gen_ai.client.token.usage} and {@code aie.model.cost}. Their names, and their histograms' buckets, are
+ * OpenTelemetry's conventions for generative AI where these have them. The cost is a double, for trends: the exact sums
+ * stay in metering.
  */
 public final class OtelTelemetry implements TelemetryPort, AutoCloseable {
 
@@ -42,6 +62,22 @@ public final class OtelTelemetry implements TelemetryPort, AutoCloseable {
     private static final String CHAT = "chat";
     private static final AttributeKey<String> OPERATION = AttributeKey.stringKey("gen_ai.operation.name");
     private static final AttributeKey<String> MODEL = AttributeKey.stringKey("gen_ai.request.model");
+    private static final AttributeKey<String> TENANT = AttributeKey.stringKey("aie.tenant_id");
+    private static final AttributeKey<String> TASK = AttributeKey.stringKey("aie.task");
+    private static final AttributeKey<String> ENDING = AttributeKey.stringKey("aie.ending");
+    private static final AttributeKey<String> ERROR_TYPE = AttributeKey.stringKey("error.type");
+    private static final AttributeKey<String> TOKEN_TYPE = AttributeKey.stringKey("gen_ai.token.type");
+    /** How often the metrics go to the collector. */
+    static final Duration METRICS_EVERY = Duration.ofMinutes(1);
+    /** The buckets of {@code gen_ai.client.operation.duration} in OpenTelemetry's conventions, in seconds. */
+    static final List<Double> DURATION_BUCKETS =
+            List.of(0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56, 5.12, 10.24, 20.48, 40.96, 81.92);
+    /** The buckets the conventions give a time to the first token, in seconds. */
+    static final List<Double> FIRST_PIECE_BUCKETS =
+            List.of(0.001, 0.005, 0.01, 0.02, 0.04, 0.06, 0.08, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0);
+    /** The buckets of {@code gen_ai.client.token.usage} in the conventions. */
+    static final List<Long> TOKEN_BUCKETS = List.of(1L, 4L, 16L, 64L, 256L, 1024L, 4096L, 16384L, 65536L, 262144L, 1048576L,
+            4194304L, 16777216L, 67108864L);
     /** Writes a traceparent header into a one-place array. */
     private static final TextMapSetter<String[]> INTO = (header, key, value) -> {
         if (header != null && TRACEPARENT.equals(key)) {
@@ -61,37 +97,82 @@ public final class OtelTelemetry implements TelemetryPort, AutoCloseable {
     };
 
     private final SdkTracerProvider provider;
+    private final SdkMeterProvider meters;
     private final Tracer tracer;
+    private final LongCounter calls;
+    private final DoubleHistogram durations;
+    private final DoubleHistogram firstPieces;
+    private final LongHistogram tokens;
+    private final DoubleCounter costs;
 
-    private OtelTelemetry(SdkTracerProviderBuilder spans) {
-        this.provider = spans.setResource(Resource.getDefault().toBuilder().put("service.name", SERVICE).build()).build();
+    private OtelTelemetry(SdkTracerProviderBuilder spans, SdkMeterProviderBuilder metrics) {
+        Resource resource = Resource.getDefault().toBuilder().put("service.name", SERVICE).build();
+        this.provider = spans.setResource(resource).build();
+        this.meters = metrics.setResource(resource).build();
         this.tracer = provider.get(OtelTelemetry.class.getName());
+        Meter meter = meters.get(OtelTelemetry.class.getName());
+        this.calls = meter.counterBuilder("aie.model.calls").setUnit("{call}")
+                .setDescription("Model calls that ended, by how they ended").build();
+        this.durations = meter.histogramBuilder("gen_ai.client.operation.duration").setUnit("s")
+                .setDescription("How long a model call took").setExplicitBucketBoundariesAdvice(DURATION_BUCKETS).build();
+        this.firstPieces = meter.histogramBuilder("aie.model.time_to_first_piece").setUnit("s")
+                .setDescription("How long a model call's first piece took").setExplicitBucketBoundariesAdvice(FIRST_PIECE_BUCKETS)
+                .build();
+        this.tokens = meter.histogramBuilder("gen_ai.client.token.usage").ofLongs().setUnit("{token}")
+                .setDescription("The tokens of a model call, in and out").setExplicitBucketBoundariesAdvice(TOKEN_BUCKETS).build();
+        this.costs = meter.counterBuilder("aie.model.cost").ofDoubles().setUnit("{USD}")
+                .setDescription("What model calls cost, in US dollars, for trends; metering keeps the exact sums").build();
     }
 
-    /** Spans recorded and let go: nothing leaves the process. */
+    /** Spans and metrics recorded and let go: nothing leaves the process. */
     public static OtelTelemetry local() {
-        return new OtelTelemetry(SdkTracerProvider.builder());
+        return new OtelTelemetry(SdkTracerProvider.builder(), SdkMeterProvider.builder());
     }
 
     /**
-     * Spans sent in batches to the collector at this OTLP endpoint, such as http://127.0.0.1:4318, whose traces are at
-     * /v1/traces under it, as OpenTelemetry's own variable OTEL_EXPORTER_OTLP_ENDPOINT means it.
+     * Spans sent in batches, and metrics every minute, to the collector at this OTLP endpoint, such as
+     * http://127.0.0.1:4318, whose traces are at /v1/traces and metrics at /v1/metrics under it, as OpenTelemetry's own
+     * variable OTEL_EXPORTER_OTLP_ENDPOINT means it.
      *
      * @throws IllegalArgumentException for anything but an http or https URL with a host
      */
     public static OtelTelemetry exportingTo(String endpoint) {
-        SpanExporter exporter = OtlpHttpSpanExporter.builder().setEndpoint(traces(endpoint)).build();
-        return new OtelTelemetry(SdkTracerProvider.builder().addSpanProcessor(BatchSpanProcessor.builder(exporter).build()));
+        String traces = traces(endpoint);
+        String metrics = metrics(endpoint);
+        SpanExporter spans = OtlpHttpSpanExporter.builder().setEndpoint(traces).build();
+        PeriodicMetricReader reader = PeriodicMetricReader.builder(OtlpHttpMetricExporter.builder().setEndpoint(metrics).build())
+                .setInterval(METRICS_EVERY).build();
+        return new OtelTelemetry(SdkTracerProvider.builder().addSpanProcessor(BatchSpanProcessor.builder(spans).build()),
+                SdkMeterProvider.builder().registerMetricReader(reader));
     }
 
-    /** Spans handed to this exporter as each ends, such as a test's. */
+    /** Spans handed to this exporter as each ends, such as a test's; the metrics go nowhere. */
     public static OtelTelemetry exportingTo(SpanExporter exporter) {
         Objects.requireNonNull(exporter, "Spans need an exporter to go to");
-        return new OtelTelemetry(SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)));
+        return new OtelTelemetry(SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)),
+                SdkMeterProvider.builder());
+    }
+
+    /** Spans handed to this exporter as each ends, and the metrics to this reader whenever it reads, such as a test's. */
+    public static OtelTelemetry exportingTo(SpanExporter exporter, MetricReader reader) {
+        Objects.requireNonNull(exporter, "Spans need an exporter to go to");
+        Objects.requireNonNull(reader, "Metrics need a reader to go to");
+        return new OtelTelemetry(SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)),
+                SdkMeterProvider.builder().registerMetricReader(reader));
     }
 
     /** The URL of the traces under an OTLP endpoint. */
     static String traces(String endpoint) {
+        return under(endpoint, "traces");
+    }
+
+    /** The URL of the metrics under an OTLP endpoint (M3-7-4-1). */
+    static String metrics(String endpoint) {
+        return under(endpoint, "metrics");
+    }
+
+    /** The URL of a signal, traces or metrics, under an OTLP endpoint, which must be an http or https URL with a host. */
+    private static String under(String endpoint, String signal) {
         URI uri;
         try {
             uri = new URI(Objects.requireNonNull(endpoint, "An OTLP endpoint is a URL").strip());
@@ -104,7 +185,7 @@ public final class OtelTelemetry implements TelemetryPort, AutoCloseable {
             throw new IllegalArgumentException("must be an http or https URL with a host, such as http://127.0.0.1:4318");
         }
         String base = uri.toString();
-        return (base.endsWith("/") ? base.substring(0, base.length() - 1) : base) + "/v1/traces";
+        return (base.endsWith("/") ? base.substring(0, base.length() - 1) : base) + "/v1/" + signal;
     }
 
     @Override
@@ -140,10 +221,36 @@ public final class OtelTelemetry implements TelemetryPort, AutoCloseable {
                 : W3CTraceContextPropagator.getInstance().extract(Context.root(), traceparent, HEADER);
     }
 
-    /** Ends the spans: the ones still in a batch go to the collector first. */
+    @Override
+    public void modelCallEnded(ModelCall call) {
+        AttributesBuilder by = Attributes.builder().put(TENANT, call.tenantId()).put(TASK, call.task()).put(OPERATION, CHAT)
+                .put(MODEL, call.model()).put(ENDING, call.ending());
+        if (call.errorType() != null) {
+            by.put(ERROR_TYPE, call.errorType());
+        }
+        Attributes attributes = by.build();
+        calls.add(1, attributes);
+        durations.record(seconds(call.duration()), attributes);
+        if (call.firstPiece() != null) {
+            firstPieces.record(seconds(call.firstPiece()), attributes);
+        }
+        tokens.record(call.inputTokens(), attributes.toBuilder().put(TOKEN_TYPE, "input").build());
+        tokens.record(call.outputTokens(), attributes.toBuilder().put(TOKEN_TYPE, "output").build());
+        costs.add(call.cost().doubleValue(), attributes);
+    }
+
+    private static double seconds(Duration time) {
+        return time.toNanos() / 1e9;
+    }
+
+    /** Ends the spans and the metrics: what is still in a batch goes to the collector first, the metrics' last minute too. */
     @Override
     public void close() {
-        provider.close();
+        try {
+            provider.close();
+        } finally {
+            meters.close();
+        }
     }
 
     /** OpenTelemetry's span and the scope that makes it the thread's current one. */

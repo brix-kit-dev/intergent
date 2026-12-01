@@ -8,8 +8,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Tracing for the gateway's tests (M3-7-3-2): it keeps each model call's span as the gateway started and described it. A
- * test sets the span current on a thread, as a traceparent header, the way a request's filter makes its span current.
+ * Tracing and metrics for the gateway's tests (M3-7-3-2, M3-7-4-1): it keeps each model call's span as the gateway started
+ * and described it, and each call the gateway counted. A test sets the span current on a thread, as a traceparent header,
+ * the way a request's filter makes its span current.
  */
 final class RecordingTelemetry implements TelemetryPort {
 
@@ -17,6 +18,8 @@ final class RecordingTelemetry implements TelemetryPort {
     final ThreadLocal<String> current = new ThreadLocal<>();
     /** The model calls' spans, in the order they started. */
     final List<Recorded> spans = new CopyOnWriteArrayList<>();
+    /** The model calls the gateway counted in the metrics, in order (M3-7-4-1). */
+    final List<ModelCall> counted = new CopyOnWriteArrayList<>();
     /** The ID of the next span, so that each has its own. */
     private final AtomicLong next = new AtomicLong(1);
 
@@ -28,6 +31,11 @@ final class RecordingTelemetry implements TelemetryPort {
     @Override
     public String traceparent() {
         return current.get();
+    }
+
+    @Override
+    public void modelCallEnded(ModelCall call) {
+        counted.add(call);
     }
 
     @Override
