@@ -1,0 +1,160 @@
+package aie.app;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import aie.adapters.storepg.PgRuntime;
+import aie.adapters.storepg.TestDatabase;
+import aie.core.tenancy.api.Provisioning;
+import aie.core.tenancy.internal.DatabaseProvisioning;
+import aie.http.api.model.Conversation;
+import aie.http.api.model.Message;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpRequest.BodyPublishers;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.logging.LogLevel;
+import org.springframework.boot.logging.LoggingSystem;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * The spot checks of S-6 (M3-7-1) on the real api and the real database: personal data that reaches a log on the way
+ * reaches it only masked, a write the database refuses is logged by what refused it, never by the values, and a model
+ * that fails is logged by its reason, never by the rest of what it was told. The data they plant is
+ * {@link PlantedData}'s, which verify.sh looks for in the whole build's log as well.
+ */
+@Testcontainers
+@ExtendWith(OutputCaptureExtension.class)
+class LogSpotCheckTest {
+
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    /** Spring MVC writes each request body it reads here: a summary at DEBUG, the whole of it at TRACE. */
+    private static final String BODY_LOGGER = "org.springframework.web.servlet.mvc.method.annotation";
+
+    @Container
+    private static final PostgreSQLContainer DATABASE = TestDatabase.container();
+
+    private static ConfigurableApplicationContext api;
+    private static int port;
+    private static String key;
+
+    @BeforeAll
+    static void startTheApi() throws IOException, InterruptedException {
+        assertThat(TestDatabase.createRoles(
+                        DATABASE, "owner_password=" + TestDatabase.OWNER_PASSWORD, "app_password=" + TestDatabase.APP_PASSWORD)
+                .getExitCode()).isZero();
+        assertThat(MigrateRole.run(
+                        "--engine.database.url=" + DATABASE.getJdbcUrl(), "--engine.owner.password=" + TestDatabase.OWNER_PASSWORD))
+                .isZero();
+        api = ApiRole.start("--server.port=0", "--engine.database.url=" + DATABASE.getJdbcUrl(),
+                "--engine.app.password=" + TestDatabase.APP_PASSWORD, TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING,
+                TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING);
+        port = ((ServletWebServerApplicationContext) api).getWebServer().getPort();
+        Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
+        String tenant = provisioning.createTenant("jp1", null);
+        key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "internal")).key();
+    }
+
+    @AfterAll
+    static void stopTheApi() {
+        api.close();
+    }
+
+    private static HttpResponse<String> post(String path, String body) throws Exception {
+        return HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                .header("Authorization", "Bearer " + key).header("Content-Type", "application/json")
+                .timeout(Duration.ofSeconds(30)).POST(BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** A conversation of the host's user with this ID. */
+    private static String conversation(String externalUserId) throws Exception {
+        HttpResponse<String> started = post("/v1/conversations", "{\"external_user_id\":\"" + externalUserId + "\"}");
+        assertThat(started.statusCode()).as(started.body()).isEqualTo(201);
+        return JSON.readValue(started.body(), Conversation.class).getId();
+    }
+
+    /**
+     * With Spring MVC writing every request body it reads, as an operator might turn on for a while, a conversation for a
+     * host's user whose ID is a telephone number, and a message with a card number, a telephone number and an email
+     * address, reach the log masked, and none of them as it was. No session is asked for here: its answer, which Spring
+     * MVC writes as well, holds a token.
+     */
+    @Test
+    void personalDataInRequestsReachesTheLogOnlyMasked(CapturedOutput output) throws Exception {
+        LoggingSystem logging = LoggingSystem.get(getClass().getClassLoader());
+        int from = output.getOut().length();
+        logging.setLogLevel(BODY_LOGGER, LogLevel.TRACE);
+        try {
+            String id = conversation(PlantedData.PHONE);
+            HttpResponse<String> answered = post("/v1/conversations/" + id + "/messages", "{\"text\":\"Card " + PlantedData.CARD
+                    + ", call " + PlantedData.PHONE + " or write to " + PlantedData.EMAIL + " [fake pieces=1 delay=1ms]\"}");
+
+            assertThat(answered.statusCode()).as(answered.body()).isEqualTo(200);
+        } finally {
+            logging.setLogLevel(BODY_LOGGER, null);
+        }
+
+        String logged = output.getOut().substring(from);
+        assertThat(logged).contains("externalUserId: [phone]", "Card [card], call [phone] or write to [email]")
+                .doesNotContain(PlantedData.PHONE, PlantedData.EMAIL, PlantedData.CARD);
+    }
+
+    /**
+     * A message whose insert a check of the database refuses is 500, and its log line names the check, but holds none
+     * of the values the database refused, neither the text nor the row. PostgreSQL leaves a row's values out of its own
+     * errors where row-level security applies, as it does to every table of the engine, and the driver leaves out every
+     * detail of an error besides, which PgRuntimeTest shows on a table without it.
+     */
+    @Test
+    void aWriteTheDatabaseRefusesIsLoggedWithoutItsValues(CapturedOutput output) throws Exception {
+        String id = conversation("spot-check");
+        // NOT VALID: the check refuses what is written from now on, and leaves the messages of the other tests as they are.
+        TestDatabase.asAdmin(DATABASE, "ALTER TABLE engine.conversation_messages ADD CONSTRAINT spot_check_refuses CHECK (text NOT LIKE '%"
+                + PlantedData.ROW + "%') NOT VALID");
+        try {
+            int from = output.getOut().length();
+
+            HttpResponse<String> refused = post("/v1/conversations/" + id + "/messages", "{\"text\":\"" + PlantedData.ROW + ", call "
+                    + PlantedData.PHONE + "\"}");
+
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(500);
+            assertThat(output.getOut().substring(from)).contains("The request failed", "spot_check_refuses")
+                    .doesNotContain(PlantedData.ROW, PlantedData.PHONE, "Failing row");
+        } finally {
+            TestDatabase.asAdmin(DATABASE, "ALTER TABLE engine.conversation_messages DROP CONSTRAINT spot_check_refuses");
+        }
+    }
+
+    /**
+     * A message with a bracket the fake model cannot read fails with model_failed, and the gateway's warning gives the
+     * model's reason, which quotes the bracket: the telephone number in it only masked, as the model was shown it
+     * (M3-4-2) and as every line is written, either of which keeps it out of the log alone; and nothing else of the
+     * message, neither its words nor the personal data beside the bracket.
+     */
+    @Test
+    void aModelThatFailsOnWhatItWasToldIsLoggedWithoutWhatWasSaid(CapturedOutput output) throws Exception {
+        String id = conversation("spot-check-model");
+        int from = output.getOut().length();
+
+        HttpResponse<String> failed = post("/v1/conversations/" + id + "/messages", "{\"text\":\"" + PlantedData.ROW + ": card "
+                + PlantedData.CARD + ", write to " + PlantedData.EMAIL + " [fake pieces=" + PlantedData.PHONE + "]\"}");
+
+        assertThat(failed.statusCode()).as(failed.body()).isEqualTo(200);
+        assertThat(JSON.readValue(failed.body(), Message.class).getCode()).as(failed.body()).isEqualTo("model_failed");
+        assertThat(output.getOut().substring(from)).contains("The model fake failed the task", "not [phone")
+                .doesNotContain(PlantedData.ROW, PlantedData.PHONE, PlantedData.EMAIL, PlantedData.CARD);
+    }
+}

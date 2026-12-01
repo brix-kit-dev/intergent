@@ -34,6 +34,15 @@ retries=(
 status=0
 mvn -B -ntp "${retries[@]}" -Dmaven.repo.local="$repository" clean verify 2>&1 | tee "$build_log" || status=$?
 
+# S-6 (M3-7-1): the spot checks plant personal data on its way to the log, and no log may hold it, so a find fails the
+# build, even one that failed. BuildLogPlantedTest holds this line to what the spot checks plant. Each value ends in a
+# class of one character, so this line, should a failing test print it, does not match itself. Only the count is shown.
+planted='(090-3141-592[6]|spot\.check\.m37[1]@example\.com|4539 1488 0343 646[7]|sakura-m37[1])'
+if LC_ALL=C grep -aqE "$planted" "$build_log"; then
+  echo "verify.sh: the build printed planted data on $(LC_ALL=C grep -acE "$planted" "$build_log") line(s). S-6: mask it before it is written." >&2
+  exit 1
+fi
+
 # No key may reach a log, not even one a test made up, because nobody reading the log can tell which is which.
 # This runs even when the build failed, since a failed assertion can print a key. The shape is that of ApiKeys and
 # SiteKeys, which BuildLogKeysTest checks; a key that QuietOutput masked does not match it.

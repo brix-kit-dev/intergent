@@ -1,0 +1,96 @@
+package aie.app;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.LoggerContext;
+import ch.qos.logback.classic.encoder.PatternLayoutEncoder;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.spi.LoggingEvent;
+import ch.qos.logback.core.LayoutBase;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import org.junit.jupiter.api.Test;
+
+/**
+ * M3-7-1: a redacting encoder writes what the appender's own encoder wrote, with the personal data masked, wherever in
+ * the line it is: the message, every exception's text with its causes and suppressed ones, a header. Everything else of
+ * the line stays as it was written, in its charset.
+ */
+class RedactingEncoderTest {
+
+    private static final LoggerContext LOGGERS = new LoggerContext();
+
+    private static PatternLayoutEncoder pattern(String pattern, Charset charset) {
+        PatternLayoutEncoder encoder = new PatternLayoutEncoder();
+        encoder.setContext(LOGGERS);
+        encoder.setPattern(pattern);
+        encoder.setCharset(charset);
+        encoder.start();
+        return encoder;
+    }
+
+    private static LoggingEvent event(String message, Throwable thrown, Object... arguments) {
+        LoggingEvent event = new LoggingEvent(RedactingEncoderTest.class.getName(), LOGGERS.getLogger("aie.test"), Level.ERROR,
+                message, thrown, arguments);
+        event.setThreadName("answer-0");
+        return event;
+    }
+
+    private static String written(RedactingEncoder encoder, LoggingEvent event) {
+        return new String(encoder.encode(event), encoder.charset());
+    }
+
+    /**
+     * The message and every exception's text are masked, the causes' and the suppressed ones' too; the engine's IDs,
+     * times and amounts, the thread and the logger are written as they were.
+     */
+    @Test
+    void personalDataIsMaskedWhereverInTheLineItIs() {
+        RedactingEncoder encoder = new RedactingEncoder(pattern("%d{yyyy} [%thread] %level %logger - %m%n%ex", StandardCharsets.UTF_8),
+                StandardCharsets.UTF_8);
+        IllegalStateException failure = new IllegalStateException("The card " + PlantedData.CARD + " was refused",
+                new RuntimeException("Mail " + PlantedData.EMAIL + " bounced"));
+        failure.addSuppressed(new IllegalArgumentException("Call " + PlantedData.PHONE + " later"));
+
+        String line = written(encoder, event("Tenant {} asked from {} by {} for 0.012207375 dollars at 2026-12-01T09:51:02.123+09:00",
+                failure, "ten_01M7YY1PBACFPRW1AVJ5VG4S9M", PlantedData.PHONE, PlantedData.EMAIL));
+
+        assertThat(line).contains("Tenant ten_01M7YY1PBACFPRW1AVJ5VG4S9M asked from [phone] by [email] for 0.012207375 dollars at"
+                        + " 2026-12-01T09:51:02.123+09:00", "The card [card] was refused", "Mail [email] bounced", "Call [phone] later",
+                "[answer-0] ERROR aie.test", "java.lang.IllegalStateException", "Caused by: java.lang.RuntimeException",
+                "Suppressed: java.lang.IllegalArgumentException")
+                .doesNotContain(PlantedData.PHONE, PlantedData.EMAIL, PlantedData.CARD);
+    }
+
+    /** Text in another script keeps its form, in the charset the line was written in, whatever that is. */
+    @Test
+    void theLineIsReadAndWrittenInItsOwnCharset() {
+        for (Charset charset : new Charset[] {StandardCharsets.UTF_8, Charset.forName("Shift_JIS"), Charset.forName("GB18030")}) {
+            RedactingEncoder encoder = new RedactingEncoder(pattern("%m%n", charset), charset);
+
+            assertThat(written(encoder, event("お問い合わせは {} まで、メールは {} へ", null, PlantedData.PHONE, PlantedData.EMAIL)))
+                    .as(charset.name()).isEqualTo("お問い合わせは [phone] まで、メールは [email] へ" + System.lineSeparator());
+        }
+    }
+
+    /** A line without personal data comes out as the very bytes the encoder wrote. */
+    @Test
+    void aLineWithoutPersonalDataIsWrittenAsItWas() {
+        PatternLayoutEncoder pattern = pattern("%m%n", StandardCharsets.UTF_8);
+        LoggingEvent event = event("Answer msg_01M7YY1PBACFPRW1AVJ5VG4S9M ended after 0.5 s", null);
+        RedactingEncoder encoder = new RedactingEncoder(pattern, StandardCharsets.UTF_8);
+
+        assertThat(encoder.encode(event)).isEqualTo(pattern.encode(event));
+    }
+
+    /** A header the encoder writes first is masked as well. */
+    @Test
+    void theHeaderIsMaskedToo() {
+        PatternLayoutEncoder pattern = pattern("%m%n", StandardCharsets.UTF_8);
+        ((LayoutBase<ILoggingEvent>) pattern.getLayout()).setFileHeader("Support: " + PlantedData.PHONE);
+
+        assertThat(new String(new RedactingEncoder(pattern, StandardCharsets.UTF_8).headerBytes(), StandardCharsets.UTF_8))
+                .contains("Support: [phone]").doesNotContain(PlantedData.PHONE);
+    }
+}

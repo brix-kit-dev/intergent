@@ -1,0 +1,3 @@
+# S-6, M3-7-1: every Spring context of the engine logs through the redacting system, which comes before Spring Boot's own.
+org.springframework.boot.logging.LoggingSystemFactory=\
+aie.app.RedactingLoggingSystem$Factory

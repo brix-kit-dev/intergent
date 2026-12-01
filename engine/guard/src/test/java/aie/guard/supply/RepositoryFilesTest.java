@@ -120,6 +120,21 @@ class RepositoryFilesTest {
                         """);
     }
 
+    /** S-6, M3-7-1: verify.sh fails the build when its log holds data the spot checks plant, even a build that failed. */
+    @Test
+    void theBuildOutputIsCheckedForPlantedData() throws IOException {
+        assertThat(Files.readString(engine.resolve("verify.sh")))
+                .containsPattern("(?m)^planted='[^']+'$")
+                .contains("""
+                        if LC_ALL=C grep -aqE "$planted" "$build_log"; then
+                        """)
+                .contains("""
+                          exit 1
+                        fi
+
+                        # No key may reach a log""");
+    }
+
     @Test
     void thePinRulesStayInTheBuild() throws IOException {
         assertThat(Files.readString(engine.resolve("pom.xml")))

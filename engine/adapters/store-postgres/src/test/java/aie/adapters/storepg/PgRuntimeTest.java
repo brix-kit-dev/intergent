@@ -2,6 +2,7 @@ package aie.adapters.storepg;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.awaitility.Awaitility.await;
 
 import aie.ports.DatabaseException;
@@ -120,6 +121,41 @@ class PgRuntimeTest {
                 DATABASE.getJdbcUrl() + "&options=-c%20app.tenant_id%3Dten_a%20-c%20row_security%3Doff", TestDatabase.APP_PASSWORD, 2)) {
             assertThat(setting(pool, "app.tenant_id")).isNull();
             assertThat(setting(pool, "row_security")).isEqualTo("on");
+        }
+    }
+
+    /** Each throwable of a chain, as a log line would show it, one after the other. */
+    private static String chain(Throwable thrown) {
+        StringBuilder chain = new StringBuilder();
+        for (Throwable each = thrown; each != null; each = each.getCause()) {
+            chain.append(each).append('\n');
+        }
+        return chain.toString();
+    }
+
+    /**
+     * S-6, M3-7-1: a write the server refuses fails with an exception that names the constraint, but holds none of the
+     * values the server would repeat in its detail, the failing row's or the conflicting key's, which can be what someone
+     * said. A key that is taken already and a check that refuses, both.
+     */
+    @Test
+    void aRefusedWriteNamesItsConstraintAndNoneOfItsValues() throws SQLException {
+        TestDatabase.asAdmin(DATABASE, "CREATE TABLE engine.said_probe (said text PRIMARY KEY CHECK (said NOT LIKE '%refuse%'));"
+                + " GRANT SELECT, INSERT ON engine.said_probe TO engine_app");
+        try (PgPool pool = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, 1)) {
+            pool.inSystemTx(tx -> tx.update("INSERT INTO said_probe (said) VALUES (?)", "call 090-3141-5926"));
+
+            Throwable taken = catchThrowable(() -> pool.inSystemTx(tx -> tx.update("INSERT INTO said_probe (said) VALUES (?)",
+                    "call 090-3141-5926")));
+            Throwable refused = catchThrowable(() -> pool.inSystemTx(tx -> tx.update("INSERT INTO said_probe (said) VALUES (?)",
+                    "please refuse sakura-m371")));
+
+            assertThat(taken).isInstanceOf(DatabaseException.class);
+            assertThat(chain(taken)).contains("said_probe_pkey").doesNotContain("090-3141-5926", "Key (");
+            assertThat(refused).isInstanceOf(DatabaseException.class);
+            assertThat(chain(refused)).contains("said_probe_said_check").doesNotContain("sakura-m371", "Failing row");
+        } finally {
+            TestDatabase.asAdmin(DATABASE, "DROP TABLE engine.said_probe");
         }
     }
 
