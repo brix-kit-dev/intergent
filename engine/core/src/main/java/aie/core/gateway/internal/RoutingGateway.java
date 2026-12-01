@@ -220,8 +220,14 @@ public final class RoutingGateway implements Gateway {
             case ModelPort.Completed done -> new Completed(usage(done.usage()));
             case ModelPort.Cancelled cancelled -> new Cancelled(usage(cancelled.usage()));
             case ModelPort.Failed failed -> {
-                LOG.warn("The model {} failed the task {} with the prompt {} after {} piece(s): {}",
-                        model, request.task(), prompt.id(), failed.pieces(), failed.reason());
+                // A sensitive call's line keeps to metadata (blueprint 7.3, M3-7-2-2): the reason may quote what the model was told.
+                if (request.dataClass() == DataClass.SENSITIVE) {
+                    LOG.warn("The model {} failed the task {} with the prompt {} after {} piece(s): {}",
+                            model, request.task(), prompt.id(), failed.pieces(), failed.kind());
+                } else {
+                    LOG.warn("The model {} failed the task {} with the prompt {} after {} piece(s): {} ({})",
+                            model, request.task(), prompt.id(), failed.pieces(), failed.kind(), failed.reason());
+                }
                 yield new Failed(failed.pieces(), usage(failed.usage()));
             }
         };

@@ -17,8 +17,8 @@ import java.util.stream.Collectors;
  * <ul>
  *   <li>{@code pieces}: how many, 1 to 1000;
  *   <li>{@code delay}: the wait before each piece, such as {@code 200ms} or {@code 2s}, up to 60 seconds;
- *   <li>{@code fail-after}: fail after that many pieces;
- *   <li>{@code hang-after}: stop after that many pieces until the answer is cancelled or out of time;
+ *   <li>{@code fail-after}: fail after that many pieces, as a model error;
+ *   <li>{@code hang-after}: stop after that many pieces until the answer is cancelled or times out;
  *   <li>{@code echo=instructions}: answer with the instructions the gateway sent, as one piece, so that a test can see
  *       which prompt reached the model (M3-2);
  *   <li>{@code echo=turns}: answer with the turns the gateway sent, one per line as {@code user: ...} or
@@ -30,7 +30,7 @@ import java.util.stream.Collectors;
  *       a test can see the output check mask them (M3-4-3).
  * </ul>
  * It counts the turns as its input, not the instructions.
- * A bracket it cannot read fails the answer and says why.
+ * A bracket it cannot read fails the answer as rejected, and its reason says why, quoting the bracket.
  */
 public final class FakeModel implements ModelPort {
 
@@ -67,7 +67,7 @@ public final class FakeModel implements ModelPort {
         try {
             settings = Settings.read(said, delay);
         } catch (IllegalArgumentException e) {
-            return new Failed(e.getMessage(), 0, new Usage(input, 0));
+            return new Failed(Failed.Kind.REJECTED, e.getMessage(), 0, new Usage(input, 0));
         }
         if (settings.echo() != Echo.NOTHING) {
             String echoed = settings.echo() == Echo.INSTRUCTIONS ? request.instructions() : request.turns().stream()
@@ -89,7 +89,8 @@ public final class FakeModel implements ModelPort {
                 return new Completed(new Usage(input, written + characters(request.instructions())));
             }
             if (settings.failAfter() == piece - 1) {
-                return new Failed("The fake model was told to fail after " + (piece - 1) + " pieces", piece - 1, usage);
+                return new Failed(Failed.Kind.MODEL_ERROR, "The fake model was told to fail after " + (piece - 1) + " pieces",
+                        piece - 1, usage);
             }
             Duration wait = settings.hangAfter() == piece - 1 ? Duration.ofNanos(Long.MAX_VALUE) : settings.delay();
             Waited waited = await(wait, deadline, request.cancellation());
@@ -98,10 +99,11 @@ public final class FakeModel implements ModelPort {
                     return new Cancelled(usage);
                 }
                 case OUT_OF_TIME -> {
-                    return new Failed("The fake model had no answer within " + request.timeout(), piece - 1, usage);
+                    return new Failed(Failed.Kind.TIMED_OUT, "The fake model had no answer within " + request.timeout(), piece - 1,
+                            usage);
                 }
                 case INTERRUPTED -> {
-                    return new Failed("The fake model was interrupted", piece - 1, usage);
+                    return new Failed(Failed.Kind.INTERRUPTED, "The fake model was interrupted", piece - 1, usage);
                 }
                 case DONE -> {
                     String text = "Piece " + piece + " of " + settings.pieces() + ". ";

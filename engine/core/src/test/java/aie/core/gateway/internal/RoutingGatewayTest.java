@@ -312,25 +312,48 @@ class RoutingGatewayTest {
     void aCancelOrAFailureComesBackWithTheUsageSoFar() {
         Gateway gateway = new RoutingGateway(Map.of(
                 "stops", model("stops", new ModelPort.Cancelled(new ModelPort.Usage(4, 1))),
-                "breaks", model("breaks", new ModelPort.Failed("the model's own words", 2, new ModelPort.Usage(4, 6)))),
+                "breaks", model("breaks", new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "the model's own words", 2, new ModelPort.Usage(4, 6)))),
                 Map.of("stop", route("stops"), "break", route("breaks")), PASSING, audit, metering, budgets, TENANT_CALLS, OUTSIDE);
 
         assertThat(answer(gateway, ask(gateway, "stop", "Hello"))).isEqualTo(new Cancelled(new Usage(4, 1)));
         assertThat(answer(gateway, ask(gateway, "break", "Hello"))).isEqualTo(new Failed(2, new Usage(4, 6)));
     }
 
-    /** The model's reason is for the logs; the result has no place for it, so it cannot reach the user. */
+    /**
+     * The model's reason is for the logs, with its kind; the result has no place for either, so neither can reach the
+     * user.
+     */
     @Test
     @ExtendWith(OutputCaptureExtension.class)
     void aFailureIsLoggedWithTheModelsReason(CapturedOutput output) {
         Gateway gateway = new RoutingGateway(
-                Map.of("m", model("m", new ModelPort.Failed("the vendor is out of quota", 1, new ModelPort.Usage(5, 3)), "a")),
+                Map.of("m", model("m", new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "the vendor is out of quota", 1, new ModelPort.Usage(5, 3)), "a")),
                 Map.of("chat", route("m")), PASSING, audit, metering, budgets, TENANT_CALLS, OUTSIDE);
 
         Result result = answer(gateway, ask(gateway, "chat", "Hello"));
 
-        assertThat(output).contains("The model m failed the task chat with the prompt chat/test/v1 after 1 piece(s): the vendor is out of quota");
+        assertThat(output).contains("The model m failed the task chat with the prompt chat/test/v1 after 1 piece(s): MODEL_ERROR (the vendor is out of quota)");
         assertThat(result).hasToString("Failed[pieces=1, usage=Usage[inputTokens=5, outputTokens=3]]");
+    }
+
+    /**
+     * M3-7-2-2: a sensitive call's failure is logged by its kind alone, since the model's reason may quote what the model
+     * was told. Every other class keeps the reason, the highest of them, personal, as well.
+     */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void aSensitiveCallsFailureIsLoggedByItsKindAlone(CapturedOutput output) {
+        Gateway gateway = new RoutingGateway(
+                Map.of("m", model("m", new ModelPort.Failed(ModelPort.Failed.Kind.REJECTED, "cannot read \"what was said\"", 0, new ModelPort.Usage(5, 0)), "a")),
+                Map.of("chat", route("m")), PASSING, audit, metering, budgets, TENANT_CALLS, OUTSIDE);
+        Turn hello = new Turn(Role.USER, "Hello");
+
+        answer(gateway, new Request("chat", List.of(hello), NEVER, DataClass.SENSITIVE, checked(gateway, "chat", "Hello"), MESSAGE));
+        answer(gateway, new Request("chat", List.of(hello), NEVER, DataClass.PERSONAL, checked(gateway, "chat", "Hello"), MESSAGE));
+
+        assertThat(output.getOut().lines().filter(line -> line.contains("The model m failed the task chat")))
+                .extracting(line -> line.substring(line.indexOf("after 0 piece(s): ")))
+                .containsExactly("after 0 piece(s): REJECTED", "after 0 piece(s): REJECTED (cannot read \"what was said\")");
     }
 
     /** A task without a route is a mistake, whether its text is checked or answered, and no check or model sees it. */
@@ -526,7 +549,7 @@ class RoutingGatewayTest {
     void aCallGivesItsPlaceBackHoweverItEnds() {
         ModelPort.Usage used = new ModelPort.Usage(1, 1);
         Map<ModelPort.Result, Class<? extends Result>> endings = Map.of(DONE, Completed.class, new ModelPort.Cancelled(used),
-                Cancelled.class, new ModelPort.Failed("broke", 1, used), Failed.class);
+                Cancelled.class, new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "broke", 1, used), Failed.class);
         for (Map.Entry<ModelPort.Result, Class<? extends Result>> ending : endings.entrySet()) {
             Gateway gateway = limited(1, ending.getKey(), PASSING);
             for (int call = 0; call < 3; call++) {
@@ -941,7 +964,7 @@ class RoutingGatewayTest {
     @Test
     void whatIsHeldWhenTheModelFailsOrIsCancelledNeverGoesOut() {
         Gateway gateway = new RoutingGateway(Map.of(
-                        "breaks", model("breaks", new ModelPort.Failed("the model's own words", 2, new ModelPort.Usage(4, 6)), "a", "b"),
+                        "breaks", model("breaks", new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "the model's own words", 2, new ModelPort.Usage(4, 6)), "a", "b"),
                         "stops", model("stops", new ModelPort.Cancelled(new ModelPort.Usage(4, 1)), "a")),
                 Map.of("break", route("breaks"), "stop", route("stops")),
                 outputs((task, mode, instructions) -> holding(new StringBuilder())), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
@@ -1175,7 +1198,7 @@ class RoutingGatewayTest {
     void theEntryAtTheEndTellsHowTheCallEnded() {
         Gateway gateway = new RoutingGateway(Map.of(
                         "stops", model("stops", new ModelPort.Cancelled(new ModelPort.Usage(4, 1))),
-                        "breaks", model("breaks", new ModelPort.Failed("the model's own words", 2, new ModelPort.Usage(4, 6))),
+                        "breaks", model("breaks", new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "the model's own words", 2, new ModelPort.Usage(4, 6))),
                         "leaks", model("leaks", DONE, "a secret")),
                 Map.of("stop", route("stops"), "break", route("breaks"), "leak", route("leaks")),
                 outputs((task, mode, instructions) -> stoppingAt("secret", new ArrayList<>())), audit, metering, budgets, TENANT_CALLS, OUTSIDE);
@@ -1381,7 +1404,7 @@ class RoutingGatewayTest {
         Gateway gateway = new RoutingGateway(Map.of(
                         "done", model("done", new ModelPort.Completed(new ModelPort.Usage(1234, 567)), "a"),
                         "stops", model("stops", new ModelPort.Cancelled(new ModelPort.Usage(4, 1))),
-                        "breaks", model("breaks", new ModelPort.Failed("the model's own words", 2, new ModelPort.Usage(4, 6))),
+                        "breaks", model("breaks", new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "the model's own words", 2, new ModelPort.Usage(4, 6))),
                         "leaks", model("leaks", DONE, "a secret")),
                 Map.of("done", route("done"), "stop", route("stops"), "break", route("breaks"), "leak", route("leaks")),
                 outputs((task, mode, instructions) -> stoppingAt("secret", new ArrayList<>())), audit, metering, budgets, TENANT_CALLS, OUTSIDE);

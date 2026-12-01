@@ -74,11 +74,25 @@ public interface ModelPort {
     }
 
     /**
-     * The model failed, or the time ran out. The reason is for the logs, never for the caller.
+     * The model failed, or the time ran out. The reason is for the logs, never for the caller, and only for a call whose
+     * class lets its text into the logs: it may quote what the model was told. The kind says what happened without any
+     * text, so it goes into the logs of every call (M3-7-2-2).
      *
      * @param pieces how many pieces reached the output first, which tells a retry before the first piece from a
      *     failure in the middle of an answer
      */
-    record Failed(String reason, int pieces, Usage usage) implements Result {
+    record Failed(Kind kind, String reason, int pieces, Usage usage) implements Result {
+
+        /** What kind of failure it was, in a word. */
+        public enum Kind {
+            /** No answer, or no end of it, within the call's time. */
+            TIMED_OUT,
+            /** The model or its service would not take the request as it was, such as an answer of 400. */
+            REJECTED,
+            /** The model or its service failed on its own side, or could not be reached. */
+            MODEL_ERROR,
+            /** The call was cut short on this side before the model ended, such as when the instance stops. */
+            INTERRUPTED
+        }
     }
 }

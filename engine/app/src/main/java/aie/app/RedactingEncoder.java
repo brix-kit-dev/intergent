@@ -13,6 +13,8 @@ import java.util.Objects;
  * {@code [card]} and {@code [phone]}. It works on the line as written, so it masks the message, every exception's text
  * with its causes, and any field of a pattern or of a structured format alike, whoever logged it. It reads the bytes in
  * the charset they were written in, so other text keeps its form, and when it finds nothing it writes them unchanged.
+ *
+ * <p>A line of a sensitive call goes to the appender's encoder as its metadata only (M3-7-2-2, {@link MetadataOnly}).
  */
 final class RedactingEncoder extends ContextAwareBase implements Encoder<ILoggingEvent> {
 
@@ -52,7 +54,7 @@ final class RedactingEncoder extends ContextAwareBase implements Encoder<ILoggin
 
     @Override
     public byte[] encode(ILoggingEvent event) {
-        return redacted(delegate.encode(event));
+        return redacted(delegate.encode(MetadataOnly.of(event)));
     }
 
     @Override

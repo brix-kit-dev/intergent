@@ -429,7 +429,8 @@ class ApiRoleTest {
     /**
      * M3-7-2-1 on the real api: a message its caller declares sensitive puts that class into the request's log context
      * once it asks, so the request's own lines carry it from then on, such as Spring's line when the request completes,
-     * and the lines of its answer carry it too.
+     * and the lines of its answer carry it too. Spring's line of a sensitive call holds no text of Spring's (M3-7-2-2);
+     * its line when the request came, before the call asked, has no class yet.
      */
     @Test
     void theLinesOfACallCarryItsClass(CapturedOutput output) throws Exception {
@@ -452,8 +453,12 @@ class ApiRoleTest {
 
         String requestId = asked.headers().firstValue("Request-Id").orElseThrow();
         assertThat(asked.statusCode()).as(asked.body()).isEqualTo(200);
-        assertThat(output.getAll().lines().filter(line -> line.contains("Completed 200 OK") && line.contains(requestId)))
-                .singleElement().asString().contains("] [" + requestId + "] [] [sensitive] ");
+        List<String> spring = output.getAll().lines().filter(line -> line.contains("DispatcherServlet") && line.contains(requestId))
+                .toList();
+        assertThat(spring).filteredOn(line -> line.contains("POST \"/v1/conversations/")).singleElement().asString()
+                .contains("] [" + requestId + "] [] [] ");
+        assertThat(spring).filteredOn(line -> line.contains("] [" + requestId + "] [] [sensitive] ")).singleElement().asString()
+                .endsWith(" : " + MetadataOnly.WITHHELD);
         assertThat(output.getAll().lines().filter(line -> line.contains("The model fake failed the task customer_chat")
                 && line.contains(requestId))).singleElement().asString().contains(" answer-", "] [" + requestId + "] [] [sensitive] ");
     }

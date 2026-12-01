@@ -7,6 +7,7 @@ import ch.qos.logback.classic.LoggerContext;
 import ch.qos.logback.classic.encoder.PatternLayoutEncoder;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.classic.spi.LoggingEvent;
+import ch.qos.logback.classic.util.LogbackMDCAdapter;
 import ch.qos.logback.core.LayoutBase;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -19,7 +20,14 @@ import org.junit.jupiter.api.Test;
  */
 class RedactingEncoderTest {
 
-    private static final LoggerContext LOGGERS = new LoggerContext();
+    private static final LoggerContext LOGGERS = loggers();
+
+    /** A context of its own, with the log context that SLF4J gives the real one, which an encoder reads (M3-7-2-2). */
+    private static LoggerContext loggers() {
+        LoggerContext loggers = new LoggerContext();
+        loggers.setMDCAdapter(new LogbackMDCAdapter());
+        return loggers;
+    }
 
     private static PatternLayoutEncoder pattern(String pattern, Charset charset) {
         PatternLayoutEncoder encoder = new PatternLayoutEncoder();

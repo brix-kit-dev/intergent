@@ -94,6 +94,7 @@ class FakeModelTest {
 
         assertThat(pieces).hasSize(2);
         assertThat(result).isInstanceOfSatisfying(Failed.class, failed -> {
+            assertThat(failed.kind()).isEqualTo(Failed.Kind.MODEL_ERROR);
             assertThat(failed.pieces()).isEqualTo(2);
             assertThat(failed.reason()).contains("after 2 pieces");
             assertThat(failed.usage().outputTokens()).isEqualTo(numbered(5).substring(0, 28).length());
@@ -114,6 +115,7 @@ class FakeModelTest {
 
         assertThat(pieces).containsExactly("Piece 1 of 8. ");
         assertThat(result).isInstanceOfSatisfying(Failed.class, failed -> {
+            assertThat(failed.kind()).isEqualTo(Failed.Kind.TIMED_OUT);
             assertThat(failed.pieces()).isEqualTo(1);
             assertThat(failed.reason()).contains("PT0.3S");
         });
@@ -165,6 +167,7 @@ class FakeModelTest {
         "[fake colour=red]", "[fake pieces]", "[fake pieces=3] and [fake delay=1s]"})
     void aBracketItCannotReadFailsTheAnswerAndSaysWhy(String said) {
         assertThat(generate(said)).isInstanceOfSatisfying(Failed.class, failed -> {
+            assertThat(failed.kind()).isEqualTo(Failed.Kind.REJECTED);
             assertThat(failed.pieces()).isZero();
             assertThat(failed.reason()).startsWith("The fake model");
         });
@@ -286,7 +289,10 @@ class FakeModelTest {
         answer.interrupt();
         answer.join(Duration.ofSeconds(5));
 
-        assertThat(result.get()).isInstanceOfSatisfying(Failed.class, failed -> assertThat(failed.reason()).contains("interrupted"));
+        assertThat(result.get()).isInstanceOfSatisfying(Failed.class, failed -> {
+            assertThat(failed.kind()).isEqualTo(Failed.Kind.INTERRUPTED);
+            assertThat(failed.reason()).contains("interrupted");
+        });
         assertThat(stillInterrupted).isTrue();
     }
 }

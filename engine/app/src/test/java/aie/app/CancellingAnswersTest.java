@@ -271,7 +271,7 @@ class CancellingAnswersTest {
     void aModelThatFailsAfterARequestStillEndsTheAnswerCancelled() throws Exception {
         CountDownLatch written = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        ModelPort fails = writesOnceThen(written, release, new ModelPort.Failed("broke", 1, new ModelPort.Usage(3, 4)));
+        ModelPort fails = writesOnceThen(written, release, new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "broke", 1, new ModelPort.Usage(3, 4)));
         try (GeneratingAnswers writer = new GeneratingAnswers(messages, conversations, stub(fails));
                 GeneratingAnswers other = new GeneratingAnswers(messages, conversations, stub(fails))) {
             Started started = started(writer.ask(caller, conversation, "Breaks?", DataClass.PUBLIC));

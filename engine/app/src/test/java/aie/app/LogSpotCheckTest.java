@@ -33,8 +33,9 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * The spot checks of S-6 (M3-7-1) on the real api and the real database: personal data that reaches a log on the way
  * reaches it only masked, a write the database refuses is logged by what refused it, never by the values, and a model
- * that fails is logged by its reason, never by the rest of what it was told. The data they plant is
- * {@link PlantedData}'s, which verify.sh looks for in the whole build's log as well.
+ * that fails is logged by its reason, never by the rest of what it was told. A sensitive call's lines hold nothing of
+ * what was said at all (M3-7-2-2). The data they plant is {@link PlantedData}'s, which verify.sh looks for in the whole
+ * build's log as well.
  */
 @Testcontainers
 @ExtendWith(OutputCaptureExtension.class)
@@ -160,5 +161,42 @@ class LogSpotCheckTest {
         assertThat(JSON.readValue(failed.body(), Message.class).getCode()).as(failed.body()).isEqualTo("model_failed");
         assertThat(output.getOut().substring(from)).contains("The model fake failed the task", "not [phone")
                 .doesNotContain(PlantedData.ROW, PlantedData.PHONE, PlantedData.EMAIL, PlantedData.CARD);
+    }
+
+    /**
+     * M3-7-2-2: the lines of a call its caller declares sensitive keep to metadata. Its model fails on a bracket that
+     * quotes a telephone number, and the database refuses its question: the gateway's line gives only the kind of the
+     * failure, the request's line only the classes of its exceptions, and nothing of what was said reaches the log,
+     * neither as it was nor masked.
+     */
+    @Test
+    void aSensitiveCallsLinesHoldNothingOfWhatWasSaid(CapturedOutput output) throws Exception {
+        String failing = conversation("spot-check-sensitive");
+        String refusing = conversation("spot-check-sensitive-refused");
+        int from = output.getOut().length();
+
+        HttpResponse<String> failed = post("/v1/conversations/" + failing + "/messages", "{\"text\":\"" + PlantedData.ROW + ": card "
+                + PlantedData.CARD + ", write to " + PlantedData.EMAIL + " [fake pieces=" + PlantedData.PHONE + "]\","
+                + "\"data_class\":\"sensitive\"}");
+        // NOT VALID: the check refuses what is written from now on, and leaves the messages of the other tests as they are.
+        TestDatabase.asAdmin(DATABASE, "ALTER TABLE engine.conversation_messages ADD CONSTRAINT spot_check_refuses CHECK (text NOT LIKE '%"
+                + PlantedData.ROW + "%') NOT VALID");
+        HttpResponse<String> refused;
+        try {
+            refused = post("/v1/conversations/" + refusing + "/messages", "{\"text\":\"" + PlantedData.ROW + ", call "
+                    + PlantedData.PHONE + "\",\"data_class\":\"sensitive\"}");
+        } finally {
+            TestDatabase.asAdmin(DATABASE, "ALTER TABLE engine.conversation_messages DROP CONSTRAINT spot_check_refuses");
+        }
+
+        assertThat(failed.statusCode()).as(failed.body()).isEqualTo(200);
+        assertThat(JSON.readValue(failed.body(), Message.class).getCode()).as(failed.body()).isEqualTo("model_failed");
+        assertThat(refused.statusCode()).as(refused.body()).isEqualTo(500);
+        assertThat(output.getOut().substring(from))
+                .contains("The model fake failed the task", "after 0 piece(s): REJECTED\n", "The request failed",
+                        "aie.ports.DatabaseException", "Caused by: org.springframework.dao.DataIntegrityViolationException",
+                        "Caused by: org.postgresql.util.PSQLException")
+                .doesNotContain(PlantedData.ROW, PlantedData.PHONE, PlantedData.EMAIL, PlantedData.CARD, "[phone", "[email]",
+                        "[card]", "The query failed", "spot_check_refuses", ": null");
     }
 }

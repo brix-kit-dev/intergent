@@ -1363,7 +1363,7 @@ class AnswersTest {
             while (!request.cancellation().requested()) {
                 sleep(Duration.ofMillis(5));
             }
-            return new ModelPort.Failed("stopped in the middle", 1, new ModelPort.Usage(1, 1));
+            return new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "stopped in the middle", 1, new ModelPort.Usage(1, 1));
         };
         GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, stub(failsWhenStopped), 4, Duration.ofMillis(100));
         Started started = started(answers.ask(caller, conversation, "Halfway?", DataClass.PUBLIC));
