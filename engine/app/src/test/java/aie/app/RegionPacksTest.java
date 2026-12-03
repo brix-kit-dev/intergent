@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.ZoneId;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -61,19 +62,96 @@ class RegionPacksTest {
               ai_disclosure: required
               time_zone: Asia/Tokyo
             """;
+    /** A model behind an OpenAI-compatible API (M3-11-2), with both of its options. */
+    private static final String OPENAI = """
+            models:
+              - id: openai/test-model
+                adapter: openai
+                family: gpt
+                processing_region: global
+                retention: 30d
+                training: no
+                max_data_class: internal
+                capabilities: [text]
+                price: { input: 0.10, output: 0.50 }
+                options: { reasoning_effort: none, max_completion_tokens: 1024 }
+            """;
+    private static final String OPENAI_ROUTES = ROUTES.replace("[fake]", "[openai/test-model]")
+            .replace("fake: { version: customer_chat/fake/v1 }", "gpt: { version: customer_chat/gpt/v1 }");
+    private static final String GPT = "openai/gpt-6-luna";
+    private static final ModelSpec FAKE = new ModelSpec("fake", "fake", "fake", "jp", 0, false, DataClass.SENSITIVE,
+            Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(BigDecimal.ZERO, BigDecimal.ZERO));
 
+    /**
+     * M3-11-2: the jp pack routes customer chat to OpenAI's model alone, with its contract as decided: processed anywhere,
+     * kept 30 days, never trained on, internal data at most; with no thinking and answers of 1024 tokens at most.
+     */
     @Test
-    void theJpPackHasTheFakeModelAndRoutesCustomerChatToIt() throws IOException {
+    void theJpPackRoutesCustomerChatToOpenAisModelAlone() throws IOException {
         RegionPack jp = RegionPacks.read("jp");
 
         assertThat(jp.region()).isEqualTo("jp");
-        assertThat(jp.models()).isEqualTo(Map.of("fake", new ModelSpec("fake", "fake", "fake", "jp", 0, false,
-                DataClass.SENSITIVE, Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(BigDecimal.ZERO, BigDecimal.ZERO))));
+        assertThat(jp.models()).isEqualTo(Map.of(GPT, new ModelSpec(GPT, "openai", "gpt", "global", 30, false,
+                DataClass.INTERNAL, Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(new BigDecimal("0.1"), new BigDecimal("0.5")))));
+        assertThat(jp.options()).isEqualTo(Map.of(GPT, Map.of("reasoning_effort", "none", "max_completion_tokens", 1024)));
         assertThat(jp.routes()).isEqualTo(Map.of("customer_chat",
-                new Route(List.of("fake"), Duration.ofSeconds(120), CheckMode.SENTENCE, Map.of("fake",
-                        new Prompt("customer_chat/fake/v1", Files.readString(PROMPTS.resolve("customer_chat/fake/v1.txt")))))));
+                new Route(List.of(GPT), Duration.ofSeconds(120), CheckMode.SENTENCE, Map.of(GPT,
+                        new Prompt("customer_chat/gpt/v1", Files.readString(PROMPTS.resolve("customer_chat/gpt/v1.txt")))))));
         assertThat(jp.policy()).isEqualTo(new RegionPack.Policy(Set.of("customer_chat"), RegionPack.AiDisclosure.REQUIRED,
                 ZoneId.of("Asia/Tokyo")));
+    }
+
+    /**
+     * M3-11-2: the dev pack, which tests and the dev server run, is jp's with the stand-in model added and every route on
+     * it, so that what the tests see of the models' contracts, the routes' time limits and checks, and the policy is jp's.
+     */
+    @Test
+    void theDevPackIsJpsWithItsRoutesOnTheStandInModel() throws IOException {
+        RegionPack jp = RegionPacks.read("jp");
+        RegionPack dev = RegionPacks.read("dev");
+        Map<String, ModelSpec> jpAndFake = new HashMap<>(jp.models());
+        jpAndFake.put("fake", FAKE);
+
+        assertThat(dev.models()).isEqualTo(jpAndFake);
+        assertThat(dev.options()).isEqualTo(jp.options());
+        assertThat(dev.policy()).isEqualTo(jp.policy());
+        assertThat(dev.routes()).containsOnlyKeys(jp.routes().keySet());
+        for (Map.Entry<String, Route> route : jp.routes().entrySet()) {
+            String task = route.getKey();
+            assertThat(dev.routes().get(task)).isEqualTo(new Route(List.of("fake"), route.getValue().timeout(), route.getValue().checks(),
+                    Map.of("fake", new Prompt(task + "/fake/v1", Files.readString(PROMPTS.resolve(task + "/fake/v1.txt"))))));
+        }
+    }
+
+    /** M3-11-2: a model's options are its adapter's, kept by model; one may set none, and the stand-in takes none. */
+    @Test
+    void aModelsOptionsAreKeptForItsAdapter() {
+        RegionPack pack = RegionPacks.parse("test", OPENAI, OPENAI_ROUTES, POLICY);
+
+        assertThat(pack.options()).isEqualTo(Map.of("openai/test-model", Map.of("reasoning_effort", "none", "max_completion_tokens", 1024)));
+        assertThat(RegionPacks.parse("test", OPENAI.replace("    options: { reasoning_effort: none, max_completion_tokens: 1024 }\n", ""),
+                OPENAI_ROUTES, POLICY).options()).isEmpty();
+        assertThat(RegionPacks.parse("test", OPENAI.replace("{ reasoning_effort: none, max_completion_tokens: 1024 }", "{}"),
+                OPENAI_ROUTES, POLICY).options()).isEmpty();
+        assertThat(RegionPacks.parse("test", OPENAI.replace(", max_completion_tokens: 1024", ""), OPENAI_ROUTES, POLICY).options())
+                .isEqualTo(Map.of("openai/test-model", Map.of("reasoning_effort", "none")));
+        assertThat(RegionPacks.parse("test", MODELS, ROUTES, POLICY).options()).isEmpty();
+    }
+
+    /** M3-11-2: a pack keeps its own copy of each model's options, which nothing changes after it is made. */
+    @Test
+    void aPackKeepsItsOwnCopyOfTheOptions() {
+        Map<String, Object> set = new HashMap<>(Map.of("reasoning_effort", "none"));
+        Map<String, Map<String, Object>> options = new HashMap<>(Map.of("openai/test-model", set));
+        RegionPack pack = new RegionPack("test", Map.of(), options, Map.of(), new RegionPack.Policy(Set.of(),
+                RegionPack.AiDisclosure.REQUIRED, ZoneId.of("Asia/Tokyo")));
+
+        set.put("max_completion_tokens", 1);
+        options.put("openai/other-model", Map.of());
+
+        assertThat(pack.options()).isEqualTo(Map.of("openai/test-model", Map.of("reasoning_effort", "none")));
+        assertThatThrownBy(() -> pack.options().get("openai/test-model").put("max_completion_tokens", 1))
+                .isInstanceOf(UnsupportedOperationException.class);
     }
 
     /** R-4 in CI: every pack of the repository passes the checks the api role runs, and the jar carries it unchanged. */
@@ -84,7 +162,7 @@ class RegionPacksTest {
             packs = children.filter(Files::isDirectory).toList();
         }
 
-        assertThat(packs).extracting(pack -> pack.getFileName().toString()).contains("jp");
+        assertThat(packs).extracting(pack -> pack.getFileName().toString()).contains("jp", "dev");
         for (Path pack : packs) {
             String region = pack.getFileName().toString();
             RegionPack fromFiles = RegionPacks.parse(region, Files.readString(pack.resolve(RegionPacks.MODELS)),
@@ -210,7 +288,36 @@ class RegionPacksTest {
                         routes + ": the route of customer_chat: the prompt of fake has the unknown field canary"),
                 arguments(MODELS, ROUTES.replace("{ version: customer_chat/fake/v1 }", "customer_chat/fake/v1"), POLICY,
                         routes + ": the route of customer_chat: the prompt of fake must be a map of names to values"),
-                arguments(MODELS + "models: []\n", ROUTES, POLICY, models + " is not valid YAML: "));
+                arguments(MODELS + "models: []\n", ROUTES, POLICY, models + " is not valid YAML: "),
+                arguments(OPENAI.replace("reasoning_effort: none", "temperature: 0"), OPENAI_ROUTES, POLICY, models + ": the model"
+                        + " openai/test-model: the adapter openai takes the options max_completion_tokens and reasoning_effort, not temperature"),
+                arguments(OPENAI.replace("reasoning_effort: none", "reasoning_effort: nnoe"), OPENAI_ROUTES, POLICY, models + ": the model"
+                        + " openai/test-model: reasoning_effort is none, minimal, low, medium, high, xhigh or max, not nnoe"),
+                arguments(OPENAI.replace("reasoning_effort: none", "reasoning_effort: 3"), OPENAI_ROUTES, POLICY,
+                        models + ": the model openai/test-model: reasoning_effort must be text, not 3"),
+                arguments(OPENAI.replace("reasoning_effort: none", "reasoning_effort: ~"), OPENAI_ROUTES, POLICY,
+                        models + ": the model openai/test-model: reasoning_effort must be text, not null"),
+                arguments(OPENAI.replace("max_completion_tokens: 1024", "max_completion_tokens: 0"), OPENAI_ROUTES, POLICY,
+                        models + ": the model openai/test-model: max_completion_tokens is at least 1, not 0"),
+                arguments(OPENAI.replace("max_completion_tokens: 1024", "max_completion_tokens: 1.5"), OPENAI_ROUTES, POLICY,
+                        models + ": the model openai/test-model: max_completion_tokens must be a whole number, not 1.5"),
+                arguments(OPENAI.replace("max_completion_tokens: 1024", "max_completion_tokens: many"), OPENAI_ROUTES, POLICY,
+                        models + ": the model openai/test-model: max_completion_tokens must be a whole number, not many"),
+                arguments(OPENAI.replace("{ reasoning_effort: none, max_completion_tokens: 1024 }", "[none]"), OPENAI_ROUTES, POLICY,
+                        models + ": the model openai/test-model: options must be a map of names to values"),
+                arguments(MODELS + "    options: { reasoning_effort: none }\n", ROUTES, POLICY,
+                        models + ": the model fake: the adapter fake takes no options, not [reasoning_effort]"),
+                arguments(OPENAI.replace("id: openai/test-model", "id: test-model"), OPENAI_ROUTES.replace("openai/test-model", "test-model"),
+                        POLICY, models + ": the model test-model: the adapter openai calls a model whose id is a deployment and a model,"
+                        + " the deployment in lower-case letters, digits and -, since its settings are named after it, not test-model"),
+                arguments(OPENAI.replace("id: openai/test-model", "id: open_ai/test-model"),
+                        OPENAI_ROUTES.replace("openai/test-model", "open_ai/test-model"), POLICY, models + ": the model open_ai/test-model:"
+                        + " the adapter openai calls a model whose id is a deployment and a model, the deployment in lower-case letters,"
+                        + " digits and -, since its settings are named after it, not open_ai/test-model"),
+                arguments(OPENAI.replace("id: openai/test-model", "id: open.ai/test-model"),
+                        OPENAI_ROUTES.replace("openai/test-model", "open.ai/test-model"), POLICY, models + ": the model open.ai/test-model:"
+                        + " the adapter openai calls a model whose id is a deployment and a model, the deployment in lower-case letters,"
+                        + " digits and -, since its settings are named after it, not open.ai/test-model"));
     }
 
     @ParameterizedTest

@@ -3,6 +3,7 @@ package aie.app;
 import aie.core.gateway.api.ModelSpec;
 import aie.core.gateway.internal.Route;
 import java.time.ZoneId;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -15,13 +16,19 @@ import java.util.Set;
  *
  * @param region the pack's name, such as jp
  * @param models the registry, by model ID
+ * @param options each model's options for its adapter, by model ID, as its adapter checked them (M3-11-2); a model that
+ *     sets none has none here
  * @param routes each task's route: the tasks the policy offers, and no other
  * @param policy what the region offers and asks (M3-4-4)
  */
-record RegionPack(String region, Map<String, ModelSpec> models, Map<String, Route> routes, Policy policy) {
+record RegionPack(String region, Map<String, ModelSpec> models, Map<String, Map<String, Object>> options,
+        Map<String, Route> routes, Policy policy) {
 
     RegionPack {
         models = Map.copyOf(models);
+        Map<String, Map<String, Object>> copied = new HashMap<>();
+        options.forEach((model, set) -> copied.put(model, Map.copyOf(set)));
+        options = Map.copyOf(copied);
         routes = Map.copyOf(routes);
         Objects.requireNonNull(policy, "A region pack has its policy");
     }

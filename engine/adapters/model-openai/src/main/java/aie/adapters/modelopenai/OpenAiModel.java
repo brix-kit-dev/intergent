@@ -27,6 +27,7 @@ import java.net.URI;
 import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
@@ -81,20 +82,26 @@ public final class OpenAiModel implements ModelPort, AutoCloseable {
      *
      * @param maxCompletionTokens the longest answer in tokens, sent as {@code max_completion_tokens}; or null to leave
      *     it to the service
-     * @param reasoningEffort how hard a reasoning model thinks, sent as {@code reasoning_effort}, such as {@code none};
-     *     or null to leave it to the model
+     * @param reasoningEffort how hard a reasoning model thinks, sent as {@code reasoning_effort}: one of the efforts the
+     *     library knows, such as {@code none}, so that a misspelt one fails when the options are made rather than at every
+     *     call; or null to leave it to the model
      */
     public record Options(Long maxCompletionTokens, String reasoningEffort) {
 
         /** Nothing more than the conversation. */
         public static final Options NONE = new Options(null, null);
+        /** The efforts the library knows, as the API spells them. */
+        private static final List<String> EFFORTS = Arrays.stream(ReasoningEffort.Known.values())
+                .map(effort -> effort.name().toLowerCase(Locale.ROOT)).toList();
 
+        /** @throws IllegalArgumentException for a longest answer below 1 token, or an effort the library does not know */
         public Options {
             if (maxCompletionTokens != null && maxCompletionTokens < 1) {
                 throw new IllegalArgumentException("max_completion_tokens is at least 1, not " + maxCompletionTokens);
             }
-            if (reasoningEffort != null && reasoningEffort.isBlank()) {
-                throw new IllegalArgumentException("reasoning_effort is a word, such as none, not blank");
+            if (reasoningEffort != null && !ReasoningEffort.of(reasoningEffort).isValid()) {
+                throw new IllegalArgumentException("reasoning_effort is " + String.join(", ", EFFORTS.subList(0, EFFORTS.size() - 1))
+                        + " or " + EFFORTS.getLast() + ", not " + reasoningEffort);
             }
         }
     }

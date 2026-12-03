@@ -40,6 +40,10 @@
         </dependency>
         <dependency>
             <groupId>aie</groupId>
+            <artifactId>engine-adapter-model-openai</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>aie</groupId>
             <artifactId>engine-adapter-moderation-rules</artifactId>
         </dependency>
         <dependency>

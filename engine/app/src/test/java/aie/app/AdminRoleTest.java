@@ -614,9 +614,9 @@ class AdminRoleTest {
                 "audit does not take --since.");
     }
 
-    /** This month in the jp pack's time zone, before and after a command ran, so that a month that ends meanwhile still matches. */
+    /** This month in the tests' pack's time zone, before and after a command ran, so that a month that ends meanwhile still matches. */
     private static List<String> months(Runnable command) {
-        ZoneId zone = RegionPacks.read("jp").policy().timeZone();
+        ZoneId zone = RegionPacks.read(TestApi.REGION).policy().timeZone();
         String before = YearMonth.now(zone).toString();
         command.run();
         return List.of(before, YearMonth.now(zone).toString());
@@ -657,7 +657,7 @@ class AdminRoleTest {
     void budgetPrintsWhereATenantStandsThisMonthOneLineOfJson(CapturedOutput output) throws SQLException {
         String tenant = created(output, "create-tenant");
         String other = created(output, "create-tenant");
-        ZoneId zone = RegionPacks.read("jp").policy().timeZone();
+        ZoneId zone = RegionPacks.read(TestApi.REGION).policy().timeZone();
         java.time.Instant start = YearMonth.now(zone).atDay(1).atStartOfDay(zone).toInstant();
         used(tenant, "use_1", "0.012207");
         used(tenant, "use_2", "0.000000375");

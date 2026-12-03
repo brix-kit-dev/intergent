@@ -38,6 +38,7 @@ import aie.modules.conversation.internal.DatabaseMessages;
 import aie.modules.conversation.internal.GeneratingAnswers;
 import aie.modules.conversation.internal.LocalEventSignals;
 import aie.ports.DatabaseException;
+import aie.ports.SecretPort;
 import aie.ports.TelemetryPort;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -74,43 +75,57 @@ class ApiRole {
      * tenant limit (M3-6-3) and the region pack are checked before the pool opens, so a missing or weak key, a budget or a
      * limit that is no number, or a pack that is missing or does not pass its checks (M3-1) never gets as far as the
      * database. The budget's month is that of the pack's time zone.
+     * The adapters of the models the pack's routes use come next, each with its deployment's address and key (M3-11-2),
+     * so a setting they need that is missing or wrong refuses startup by its variable before the database too.
      * The pool runs the self-check of blueprint 7.6 before its first connection, so a role that may not serve traffic
      * never opens a port. The gateway comes next, because it asks the pool whether a call comes from inside a
      * transaction (A-14) and adds its audit's entries and its metering there (M3-5-1, M3-6-1); a route to a model that
      * does not exist still refuses startup. The gate opens the tasks the pack's policy offers, and no other (M3-4-4).
      * Usage is read by the month of the pack's time zone, as budgets are (M3-6-4).
-     * The context closes the pool as it closes, because the pool is AutoCloseable, and so is the generator of answers.
-     * Beans close in the reverse order they were registered in, so the generator would end its answers while the pool
-     * is still open; it ends them even earlier, while Tomcat drains its requests, through {@link AnswersShutdown}
-     * (point 39). A context that fails before it has made its beans would not close the pool, and neither would a
-     * gateway that refuses its routes, so the role closes the pool itself then.
+     * The context closes the pool as it closes, because the pool is AutoCloseable, and so are the generator of answers
+     * and the model adapters. Beans close in the reverse order they were registered in, so the generator would end its
+     * answers while the pool and the adapters are still open; it ends them even earlier, while Tomcat drains its
+     * requests, through {@link AnswersShutdown} (point 39). A context that fails before it has made its beans would not
+     * close the pool or the adapters, and neither would a gateway that refuses its routes, so the role closes them itself
+     * then, and closes the adapters when the pool cannot open; an adapter that fails to close then does not hide why the
+     * role could not start.
      */
     static ConfigurableApplicationContext start(String... args) {
         RoleSettings settings = RoleSettings.read(args);
         String address = settings.required(RoleSettings.DATABASE_URL);
         String password = settings.required(RoleSettings.APP_PASSWORD);
         SessionTokens sessionTokens = SessionKeys.tokens(settings, Clock.systemUTC());
-        byte[] auditMasterKey = AuditKeys.masterKey(new EnvironmentSecrets(settings::optional));
+        SecretPort secrets = new EnvironmentSecrets(settings::optional);
+        byte[] auditMasterKey = AuditKeys.masterKey(secrets);
         BigDecimal defaultBudget = MonthlyBudgets.defaultLimit(settings);
         StreamLimit streamLimit = streamLimit(settings);
         int tenantCalls = tenantCalls(settings);
         RegionPack pack = RegionPacks.read(settings.required(RegionPacks.SETTING));
         OtelTelemetry telemetry = telemetry(settings);
-        PgPool database;
+        Models.Adapters adapters;
         try {
-            database = PgRuntime.pool(address, password, POOL_SIZE);
+            adapters = Models.adapters(pack, settings::optional, secrets);
         } catch (RuntimeException e) {
             telemetry.close();
             throw e;
         }
+        PgPool database;
         try {
-            Gateway gateway = Models.gateway(pack, new DatabaseAudit(database, auditMasterKey), new DatabaseMetering(database),
+            database = PgRuntime.pool(address, password, POOL_SIZE);
+        } catch (RuntimeException e) {
+            adapters.closeAfter(e);
+            telemetry.close();
+            throw e;
+        }
+        try {
+            Gateway gateway = Models.gateway(pack, adapters, new DatabaseAudit(database, auditMasterKey), new DatabaseMetering(database),
                     new DatabaseBudgets(database, pack.policy().timeZone(), defaultBudget, Clock.systemUTC()), telemetry, tenantCalls,
                     database::insideTx);
             return serve(context -> {
                 context.registerBean(TelemetryPort.class, () -> telemetry);
                 context.registerBean(Tracing.class, () -> new PortTracing(telemetry));
                 context.registerBean(PgPool.class, () -> database);
+                context.registerBean(Models.Adapters.class, () -> adapters);
                 context.registerBean(ApiKeyLookup.class, () -> new DatabaseApiKeyLookup(database));
                 context.registerBean(ApiKeyManagement.class, () -> new DatabaseApiKeyManagement(database));
                 context.registerBean(IdempotencyKeys.class, () -> new DatabaseIdempotencyKeys(database));
@@ -135,6 +150,7 @@ class ApiRole {
             }, args);
         } catch (RuntimeException e) {
             database.close();
+            adapters.closeAfter(e);
             telemetry.close();
             throw e;
         }

@@ -2,23 +2,30 @@
 # fields, so they are the contract in code: a model that takes internal data or above may not be trained on, and one
 # that takes sensitive data must keep nothing (blueprint 7.3). The engine checks this file before it starts (R-4).
 #
-# id                 the deployment and the model; routes use it
-# adapter            the adapter that calls it: fake so far, the real ones come in M3-9 to 11
+# id                 the deployment and the model; routes use it. The deployment names the settings of the model's
+#                    address and key, such as ENGINE_MODEL_OPENAI_BASE_URL and ENGINE_MODEL_OPENAI_API_KEY for openai
+# adapter            the adapter that calls it: fake, the engine's stand-in, or openai (M3-11); more come with M3-9 and 10
 # family             the prompt templates it takes (M3-2)
-# processing_region  where the deployment processes the data
+# processing_region  where the deployment processes the data, or global when it may be anywhere
 # retention          how long the provider keeps what it is sent: none, or a number of days such as 30d
 # training           whether the provider may train on it: yes or no
 # max_data_class     the highest class it takes: public, internal, personal or sensitive
 # capabilities       text, vision, tools, structured_output, prompt_cache
 # price              US dollars per million tokens, in and out (M3-6 counts from it)
+# options            what the adapter sends with each request, when the model needs any: for openai,
+#                    max_completion_tokens, the longest answer, and reasoning_effort (M3-11-2)
 models:
-  # The engine's own stand-in: the data never leaves the process.
-  - id: fake
-    adapter: fake
-    family: fake
-    processing_region: jp
-    retention: none
+  # OpenAI's own API (M3-11). OpenAI may process the data anywhere, and keeps what it is sent for up to 30 days to watch
+  # for abuse, but does not train on it. It takes internal data at most, until a data processing agreement and the
+  # platform plan's findings (P-1) allow more, so a call that holds personal data has no model here.
+  - id: openai/gpt-6-luna
+    adapter: openai
+    family: gpt
+    processing_region: global
+    retention: 30d
     training: no
-    max_data_class: sensitive
+    max_data_class: internal
     capabilities: [text]
-    price: { input: 0, output: 0 }
+    price: { input: 0.10, output: 0.50 }
+    # No thinking before it answers, and an answer of 1024 tokens at most, which costs 0.0512 US cents.
+    options: { reasoning_effort: none, max_completion_tokens: 1024 }

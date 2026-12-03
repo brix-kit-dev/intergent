@@ -162,10 +162,22 @@ curl http://127.0.0.1:18080/healthz
 真实单元这样运行：
 
 ```bash
-ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD=... ENGINE_SESSION_KEY=... ENGINE_AUDIT_MASTER_KEY=... ENGINE_DEFAULT_MONTHLY_BUDGET_USD=100 DEPLOY_REGION=jp java -jar engine.jar --role=api
+ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD=... ENGINE_SESSION_KEY=... ENGINE_AUDIT_MASTER_KEY=... ENGINE_DEFAULT_MONTHLY_BUDGET_USD=100 DEPLOY_REGION=jp ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_KEY=... java -jar engine.jar --role=api
 ```
 
-**区域包：** `DEPLOY_REGION` 是必填项，选这个单元用哪个区域包，见[网关](#网关)里的“区域包”。它没有默认值：漏写的部署直接停下，而不是把数据送到别的区域的模型那里。开发环境里 `api.sh` 填 `jp`。`api` 在连数据库之前就读区域包并检查，没写、写的不是区域名、没有这个区域包、区域包没通过检查，都拒绝启动，退出码 1，并写明原因。
+**区域包：** `DEPLOY_REGION` 是必填项，选这个单元用哪个区域包，见[网关](#网关)里的“区域包”。它没有默认值：漏写的部署直接停下，而不是把数据送到别的区域的模型那里。开发环境里 `api.sh` 填 `dev`：这个区域包和 jp 一样，只是路由都到模拟模型（M3-11-2）。`api` 在连数据库之前就读区域包并检查，没写、写的不是区域名、没有这个区域包、区域包没通过检查，都拒绝启动，退出码 1，并写明原因。
+
+**模型的地址和密钥（M3-11-2）：** 区域包的路由用到的每个真模型，都要给它的部署配地址和密钥。部署是模型号里斜杠前面的部分，比如 `openai/gpt-6-luna` 的部署是 `openai`：
+
+- **变量：** 地址是 `ENGINE_MODEL_OPENAI_BASE_URL`，写到接口的版本为止，如 `https://api.openai.com/v1`。密钥是 `ENGINE_MODEL_OPENAI_API_KEY`，经 `SecretPort` 读，和审计主密钥一样写成 base64，比如 `printf %s "$密钥" | base64 -w0`。部署名里的 `-` 在变量名里写成 `_`，如部署 `azure-jp` 的地址是 `ENGINE_MODEL_AZURE_JP_BASE_URL`。
+- **区域包里不写：** 区域包在仓库里，只写模型号，地址和密钥都由运维给。一个部署一把密钥；租户自带密钥是第 53 点。
+- **启动时检查：** 下面任何一种情况，`api` 都拒绝启动，退出码 1，在连数据库之前，报错里写变量名，不写值：
+  - 没给；
+  - 地址不是 http 或 https，或者带着用户名、查询或片段；
+  - 密钥不是 base64，或者解出来不全是可打印字符，或者中间有空白。前后的空白和换行不算，所以 `echo` 多出来的换行也没关系。
+- **只看路由用到的：** 区域包登记了、但没有路由用到的模型，不建适配器，也不要它的设置。dev 也登记了 `openai/gpt-6-luna`，但路由只到模拟模型，所以开发环境和测试都不用密钥。
+- **只有 `api` 要：** `admin` 读区域包只为时区，不调模型。
+- **关掉：** OpenAI 的适配器一建好就占着一个线程（库的计时器）。`api` 停止时，等回答都结束以后再关掉适配器；启动失败时，也关掉已经建好的。
 
 `api` 总是用 `engine_app` 连接，地址里写的用户和会话参数都不起作用。
 
@@ -204,7 +216,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 - **写法：** 0 或更大的美元数，只写数字，可以带小数，比如 `100` 或 `12.50`。不能带正负号、货币符号、单位、千位分隔符或指数。`0` 表示没单独设预算的租户都不能调用模型。
 - **启动时检查：** 没给或写法不对，`api` 拒绝启动，退出码 1，在连数据库之前，报错里写明变量名和写法。
 - **`admin` 也要：** `admin budget` 和 `admin set-budget` 读它和 `DEPLOY_REGION`，算出和 `api` 一样的月份和上限，见[开通租户](#开通租户)。两边要给同样的值。
-- **开发环境：** `api.sh` 和 `admin.sh` 都填 `100`，可以用同名的环境变量改。jp 的模拟模型价格是 0，所以开发环境不会花到上限。
+- **开发环境：** `api.sh` 和 `admin.sh` 都填 `100`，可以用同名的环境变量改。dev 区域包的路由只到模拟模型，价格是 0，所以开发环境不会花到上限。
 
 **同时开着的事件流（第 40 点）：** 每个 `api` 最多同时开 256 条事件流，用 `ENGINE_STREAMS_MAX` 可以改，必须是 1 到 10000 的整数。这个值也在连数据库之前检查，不合格就拒绝启动，退出码 1，报错里写明变量名和规则。上限的用处见“会话”一节的事件流。
 
@@ -229,7 +241,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 
 | 角色 | 现状 |
 | --- | --- |
-| `api` | 先检查会话签名密钥、审计主密钥和默认每月预算，再过启动自检、建连接池，然后提供 HTTP 服务，目前有 `/healthz`、新建和吊销密钥 |
+| `api` | 先检查会话签名密钥、审计主密钥、默认每月预算和路由用到的模型的地址、密钥，再过启动自检、建连接池，然后提供 HTTP 服务，目前有 `/healthz`、新建和吊销密钥 |
 | `migrate` | 运行数据库迁移，完成后退出 |
 | `admin` | 开通租户和应用，完成后退出，见[开通租户](#开通租户) |
 | `worker` | 还没实现，打印提示后退出 |
@@ -241,7 +253,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 | 退出码 | 含义 |
 | --- | --- |
 | 0 | 正常结束 |
-| 1 | 启动失败，如端口被占用；会话签名密钥、审计主密钥或默认每月预算不合格；启动自检不通过；迁移失败 |
+| 1 | 启动失败，如端口被占用；会话签名密钥、审计主密钥、默认每月预算、模型的地址或密钥不合格；启动自检不通过；迁移失败 |
 | 2 | 角色参数不对：没给、给了多个或不认识；`admin` 的命令或选项不对 |
 | 3 | 角色还没实现 |
 | 143 | 收到 SIGTERM，处理完请求后退出 |
@@ -407,9 +419,9 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
   - 所以适配器在 SDK 外面加一层能随时断开的 HTTP 客户端。
 - **Bedrock（M3-9）、Vertex（M3-10）：** 还没验，账号开好后各自先验。
 
-**OpenAI 兼容的适配器（M3-11-1）：** `engine/adapters/model-openai` 里的 `OpenAiModel`，经 `openai-java` 4.113.0 调 OpenAI 兼容的 Chat Completions 接口。引擎还没用它，M3-11-2 才把它接进网关和区域包。库带进的依赖里，Jackson 2 和 Kotlin 的版本由 Spring Boot 的依赖管理定（2.21.5、2.3.21），比库自己写的（2.18.9、1.8.0）新；OkHttp 4.12.0 和 Okio 3.6.0 照库的。升级 Spring Boot 会带着它们变，契约测试会跑在新版本上。
+**OpenAI 兼容的适配器（M3-11-1）：** `engine/adapters/model-openai` 里的 `OpenAiModel`，经 `openai-java` 4.113.0 调 OpenAI 兼容的 Chat Completions 接口。M3-11-2 把它接进了引擎：区域包里 `adapter: openai` 的模型用它，地址和密钥见[启动](#启动)。库带进的依赖里，Jackson 2 和 Kotlin 的版本由 Spring Boot 的依赖管理定（2.21.5、2.3.21），比库自己写的（2.18.9、1.8.0）新；OkHttp 4.12.0 和 Okio 3.6.0 照库的。升级 Spring Boot 会带着它们变，契约测试会跑在新版本上。
 
-- **一个适配器管一个型号：** 型号号写成“部署/型号”（蓝图 8.3），发给接口的型号名是第一个斜杠后面的部分。构造时给接口地址（到版本为止，如 `https://api.openai.com/v1`）、密钥和型号参数。参数有两个：`max_completion_tokens` 和 `reasoning_effort`，没给的不发。地址必须是 http 或 https，有主机，不带用户名、查询和片段；不合格时报错，但报错不抄地址，因为地址的用户名或查询里可能带着密钥。
+- **一个适配器管一个型号：** 型号号写成“部署/型号”（蓝图 8.3），发给接口的型号名是第一个斜杠后面的部分。构造时给接口地址（到版本为止，如 `https://api.openai.com/v1`）、密钥和型号参数。参数有两个：`max_completion_tokens` 和 `reasoning_effort`，没给的不发。`reasoning_effort` 只认库知道的几种（`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`），写错的在建参数时就拒绝，所以区域包的检查（`R-4`）也查得出来（M3-11-2）。地址必须是 http 或 https，有主机，不带用户名、查询和片段；不合格时报错，但报错不抄地址，因为地址的用户名或查询里可能带着密钥。
 - **流式：** 每段文字一到就交给输出。请求带 `stream_options.include_usage`，所以正常结束时，最后一块带着用量。请求只要一个回答，服务另外发来的选择（`index` 不是 0）不算。
 - **停下：** 每次调用有一个看守线程，每 10 毫秒看一次取消信号和时间；读回答的线程在每段之间也看，所以已经收到、还没交出去的段也不再交。调用结束，看守线程也跟着结束。
   - 回答还没开始时，取消这次请求。模型还在思考、连响应头都没发时，连接也当场断开。V-4 里那层能随时断开的 HTTP 客户端（`StoppableHttpClient`）就是为了这一种。
@@ -491,36 +503,45 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 
 | 表 | 内容 | 现在 |
 | --- | --- | --- |
-| 注册表 | 模型号 → 适配器和合同属性；网关用到其中的最高数据等级 | 只有 `fake`，收得了 `sensitive` |
-| 路由表 | 任务 → 模型号列表、超时和检查方式，列表顺序就是优先级 | `customer_chat` → `fake`，一次回答最多 2 分钟，按句检查 |
+| 注册表 | 模型号 → 适配器和合同属性；网关用到其中的最高数据等级 | jp 只有 `openai/gpt-6-luna`，最高收 `internal`；dev 再加上 `fake`，收得了 `sensitive` |
+| 路由表 | 任务 → 模型号列表、超时和检查方式，列表顺序就是优先级 | `customer_chat`：jp 到 `openai/gpt-6-luna`，dev 到 `fake`；一次回答最多 2 分钟，按句检查 |
 
 - **超时：** 每次调用都带上路由配的超时（`A-9` 的一部分）。路由的超时必须大于零，至少要有一个模型。
 - **不换备用：** 选中的模型失败了，不换下一个，备用和重试到 M3-12 才有。
 - **启动时就检查：** 两张表来自区域包，api 角色在打开数据库连接池之前就读出来并检查，见下面的“区域包”。连接池打开后再构造网关，因为网关要问连接池当前线程在不在事务里。
 - **检查的位置：** 输入检查在存问题之前，也就在选模型之前（`checkInput`）；模型写的每一段都先经过这次回答的输出检查，按路由的检查方式攒着、查过、遮盖后才交给调用方（M3-4-3）。两种检查都是信任层的，见下面的“信任层”。
 
-**区域包（M3-1）：** 两张表和一份策略写在仓库根目录的 `regions/<区域>/` 里，`DEPLOY_REGION` 选用哪个（蓝图 12.2）。现在只有 `regions/jp`：
+**区域包（M3-1）：** 两张表和一份策略写在仓库根目录的 `regions/<区域>/` 里，`DEPLOY_REGION` 选用哪个（蓝图 12.2）。现在有两个：
+
+- **jp（M3-11-2）：** jp 单元上线的样子。`customer_chat` 只路由到 `openai/gpt-6-luna`（M3-11 第 3 项）：
+  - OpenAI 自己的接口，`processing_region: global`，不保证在日本处理；`retention: 30d`，防滥用的记录最多留 30 天；不拿去训练；最高收 `internal`；能力只写 `text`；每百万词元输入 0.10、输出 0.50 美元。
+  - `options`：`reasoning_effort: none`，不先想再答；`max_completion_tokens: 1024`，一次回答最多 1024 个词元，最多花 0.0512 美分。
+  - 提示词是 `customer_chat/gpt/v1`。
+  - **后果：** 在 jp，一句话里有电话、邮箱或卡号时，这次调用至少是 `personal`（见“信任层”的遮盖），gpt-6-luna 收不了，回 422 `no_eligible_model`：什么都不存，会话的等级也不升，换一句不带个人信息的照常回答。签了数据处理协议、P-1 也允许以后，把它放宽到 `personal`；或者等 M3-9、M3-10 接上处理地区在日本的模型。
+- **dev（M3-11-2）：** 给测试和开发环境用。和 jp 一样，只是多登记一个模拟模型 `fake`，路由都到它，所以不用模型密钥，也不花钱。`RegionPacksTest` 查着两边一致：模型和合同、`options`、策略、路由的任务、时限和检查方式都和 jp 一样，只有路由到的模型和提示词不同。jp 改了，dev 要跟着改。
 
 - **文件：**
-  - `models.yaml` 是注册表。每个模型写明 `id`（部署/模型）、`adapter`、`family`（取哪套提示词，M3-2 用）、`processing_region`（在哪里处理数据）、`retention`（厂商保留多久：`none` 或天数如 `30d`）、`training`（厂商能不能拿来训练）、`max_data_class`（最高收哪一级数据）、`capabilities`、`price`（每百万词元多少美元，进和出，M3-6 计量用）。
+  - `models.yaml` 是注册表。每个模型写明 `id`（部署/模型）、`adapter`、`family`（取哪套提示词，M3-2 用）、`processing_region`（在哪里处理数据）、`retention`（厂商保留多久：`none` 或天数如 `30d`）、`training`（厂商能不能拿来训练）、`max_data_class`（最高收哪一级数据）、`capabilities`、`price`（每百万词元多少美元，进和出，M3-6 计量用），还可以写 `options`（适配器每次请求带上的参数，M3-11-2）。
   - `routes.yaml` 是路由表。每个任务写明 `models`（第一个是首选，后面的是备用，M3-12 才用）、`timeout_seconds`（`A-9`）、`checks`（`sentence` 按句、`full` 全文、`input` 只查输入，见“信任层”的输出检查）和 `prompts`（见下面的“提示词”）。
   - `policy.yaml` 是这个区域的策略（M3-4-4）：`tasks` 列出它开放的任务，`ai_disclosure` 写回答要不要标明是 AI 写的（`required` 或 `not_required`），见“信任层”的地区门禁；`time_zone` 是这个区域的时区，每月的预算从这里的每月 1 日 0 点重新算（M3-6-2），见“计量”里的预算。jp 写 `Asia/Tokyo`。
 - **打进 jar：** 构建时把 `regions/` 整个复制进 `engine.jar`，`DEPLOY_REGION` 只能从里面选一个，不能改里面的内容。租户和运维以后设的任何东西都改不了模型的范围（`R-2`）。区域名只能是小写字母、数字和 `-`，所以指不到包外面的文件。
 - **检查（`R-4`）：** 下面任何一条不满足，`api` 拒绝启动，并写明文件和是哪个模型、哪个任务。`RegionPacksTest` 在 CI 里用同样的检查读仓库里的每个区域包。
-  - 每个字段都要写，也不能多写，写错名字的字段不会被悄悄忽略；同一个键写两次也拒绝。
+  - 每个字段都要写（模型的 `options` 除外），也不能多写，写错名字的字段不会被悄悄忽略；同一个键写两次也拒绝。
   - 合同属性要配得上数据等级（蓝图 7.3）：收 `internal` 及以上的，厂商不能拿来训练；收 `sensitive` 的，`retention` 必须是 `none`。
-  - 每个模型的适配器引擎都有（现在只有 `fake`），模型号不重复。
+  - 每个模型的适配器引擎都有（现在有 `fake` 和 `openai`），模型号不重复。
+  - `options` 只能写适配器认的键和值：`fake` 什么都不认；`openai` 只认 `max_completion_tokens`（1 以上的整数）和 `reasoning_effort`（库知道的那几种）（M3-11-2）。
+  - `openai` 的模型号要写成“部署/模型”，部署名只能是小写字母、数字和 `-`，因为它的设置按部署名命名，这样两个部署不会用到同一组设置（M3-11-2）。
   - 路由只能引用 `models.yaml` 里的模型；每个任务都要写检查方式，没写就不是一条完整的路由（`A-15`）；超时要大于零。
   - 路由里每个模型的系列都有提示词，不多也不少；提示词的版本号是这个任务、这个系列的，jar 里有它的文字（M3-2）。
   - 策略开放的任务都是引擎有的任务（现在只有 `customer_chat`），不重复；路由的任务正好是开放的任务，不多也不少：开放了却没有路由，答不了；有路由却没开放，永远不会被用到（M3-4-4）。M3-1 原来的“引擎要用的每个任务都有路由”换成了这一条，否则门禁永远拦不了什么。
   - `ai_disclosure` 只能是 `required` 或 `not_required`。
   - `time_zone` 要写 tz 数据库里的时区名，比如 `Asia/Tokyo`，也认 `UTC`；`Tokyo`、`JST` 这样的写法拒绝（M3-6-2）。
   - 区域包可以什么都不开放：`tasks: []`，也就没有路由。这样的单元照常启动，只是发消息都被门禁拒绝。
-- **以后：** 真实模型随适配器加进 `models.yaml`（M3-9 到 11）。
+- **以后：** Bedrock 和 Vertex 的模型随 M3-9、M3-10 的适配器加进 `models.yaml`；备用模型在 M3-12。
 
 **提示词（M3-2）：** 提示词放在仓库根目录的 `prompts/` 里，按任务和模型系列分版本（蓝图 8.7）：
 
-- **文件：** `prompts/<任务>/<系列>/v<N>.txt`，比如 `prompts/customer_chat/fake/v1.txt`。现在只有这一个。构建时和区域包一起复制进 jar。
+- **文件：** `prompts/<任务>/<系列>/v<N>.txt`，比如 `prompts/customer_chat/fake/v1.txt`。现在有两个：`customer_chat/fake/v1` 给模拟模型；`customer_chat/gpt/v1` 给 GPT 系列（M3-11-2），意思和前一个一样，多一句不要编造。构建时和区域包一起复制进 jar。
 - **路由怎么写：** 每条路由给它的模型用到的每个系列写一个版本，比如 `fake: { version: customer_chat/fake/v1 }`。写成键值表而不是一个字符串，是给按比例灰度留的位置：以后 `canary` 写在 `version` 旁边。这一版只认 `version`，写了 `canary` 会被当作不认识的字段拒绝。
 - **什么时候用：** 网关先选定模型，再取这个模型系列的提示词，作为指令发给模型（`ModelPort` 请求里的 `instructions`）。所以换到别的系列的备用模型时，用的是那个系列的提示词；模块只给对话内容，不写提示词。模型出错时，网关的日志写明用了哪个提示词版本。
 - **现在是固定的文字：** 还没有占位符。要往提示词里填内容（比如 M4 的知识片段）时，再一起定填法和检查。
@@ -562,7 +583,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 - **不碰别的数字：** 一长串数字中间的一段不算，日期、时间、价格、邮编、版本号、ISBN、过不了 Luhn 的 16 位数都照原样留着。先遮邮箱，再遮卡号，最后遮电话，所以邮箱里的数字和卡号不会被当成电话。
 - **会多遮：** `0` 开头、10 到 11 位的订单号会被当成电话遮掉，也会让这次调用至少是 `personal`。规则宁可多遮，漏遮的代价更大；规则总会漏掉一些个人信息，所以遮盖只是多一层保护（蓝图 7.3）。
 - **抬高等级：** 输入检查发现个人信息时，这次调用至少是 `personal`，这就是蓝图 7.3 说的“输入检查发现的等级”。网关的回执带着这个等级（`Checked.dataClass()`），生成方在存问题之前把下限抬上去，问题、回答和会话的水位都按它记。遮盖之后也不降回去。
-- **超过上限照样拒绝：** 等级因此超过任务的上限时，回 422 `no_eligible_model`，什么都不存，水位不动，和 M3-3-2 一样。jp 的模拟模型收得了 `sensitive`，所以 jp 上照常回答。
+- **超过上限照样拒绝：** 等级因此超过任务的上限时，回 422 `no_eligible_model`，什么都不存，水位不动，和 M3-3-2 一样。jp 的 `openai/gpt-6-luna` 最高收 `internal`，所以在 jp，带个人信息的那一句会这样被拒绝（M3-11-2）；dev 的模拟模型收得了 `sensitive`，照常回答。
 - **网关也守着：** 请求的等级低于回执里的等级，网关不调模型，直接抛 `IllegalArgumentException`，调用方忘了抬也绕不过去。
 - **每次发都遮：** 网关每次调用都把对话的每一轮重新遮一遍，历史也一样，不只是这一问。模型的回答里的个人信息，由下面的输出检查在发出和存下之前遮住。
 - **以前的消息：** M3-4-2 之前存下的消息，等级没有因为个人信息抬高过，但发给模型时一样会被遮盖。
@@ -581,7 +602,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 - **拦下以后：** 网关让模型停下（和取消一样通过取消信号），之后模型再送来的段既不查也不发，结果是 `OutputBlocked`，带规则名和模型的用量；即使模型随后报“完成”也一样。网关记一行 INFO，写明模型、任务和规则名，不写原文。生成方据此写 `message.blocked`，见“会话”里的结束。
 - **模型失败或被取消时：** 还攒着没查的那部分不发，结果照模型的来（失败或取消）。
 - **每次回答单独查：** 每次回答都用它自己的模型的提示词（`checks.output(任务, 检查方式, 提示词)`），同一个提示词的 40 字片段只算一次。
-- **jp 现在：** `customer_chat` 按句检查。模拟模型的每段 `Piece 1 of 8. ` 本身就是一句，所以照样一段一段地发出；`[fake echo=instructions]` 会被拦下。
+- **jp 和 dev 现在：** `customer_chat` 按句检查。dev 的模拟模型的每段 `Piece 1 of 8. ` 本身就是一句，所以照样一段一段地发出；`[fake echo=instructions]` 会被拦下。
 
 **地区门禁（M3-4-4，蓝图 9.1）：** 请求要用的任务，这个部署的区域包策略开放了才放行。门禁在身份之后、数据等级之前：
 
@@ -589,8 +610,8 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 - **拦什么：** 现在要用任务的只有发消息（`customer_chat`）。不开放时回 403 `forbidden`（M3-4 第 4 项），`detail` 是 `This deployment does not offer the task customer_chat`。`A-5` 不许代码里出现 region 这个词，所以写的是“这个部署”。
 - **什么都不做：** 门禁拦下的请求不读应用的默认等级，不检查输入，不存任何东西，流式请求在流开始前就回答；带同一个 `Idempotency-Key` 重发的、以前流过的回答也不再发出。
 - **先后：** 没带密钥的照旧是 401；浏览器令牌碰别人的会话照旧是 404；请求本身写错了照旧是 400。这些都在门禁之前。
-- **jp 现在：** 开放 `customer_chat`，所以 jp 上不会出现这个 403。要等引擎有了更多任务、或者某个区域包不开放它，门禁才会拦。
-- **`ai_disclosure`：** 只写在策略里，启动时检查写法，引擎还不按它做任何事；等有接口要用它时再做。jp 写的是 `required`，等平台方案（P-1）的合规结论出来再定。
+- **jp 和 dev 现在：** 都开放 `customer_chat`，所以不会出现这个 403。要等引擎有了更多任务、或者某个区域包不开放它，门禁才会拦。
+- **`ai_disclosure`：** 只写在策略里，启动时检查写法，引擎还不按它做任何事；等有接口要用它时再做。jp 和 dev 写的都是 `required`，等平台方案（P-1）的合规结论出来再定。
 
 **审计（M3-5-1，蓝图 9.4）：** 网关经信任层的 `Audit` 记下每次模型调用前后发生的事，记在 `trust_audit_records` 里，只追加。
 
@@ -633,7 +654,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 - **公开接口：** `aie.core.metering.api.Metering`，`record(用量)`。网关建好时必须给它，没有不计量的网关。
 - **记在哪里：** 表 `metering_usage`，每次模型调用一行：租户、应用、回答的消息号、请求号（和日志、回答头里的 `Request-Id` 是同一个）、任务、模型、输入和输出的词元数、费用，还有数据库记下的时间。不记原文。
 - **什么时候记（M3-6-1）：** 网关在调用结束时记，不管怎么结束：完成、被调用方叫停、失败或超时、被输出检查拦下，都记，因为模型都收了钱。在模型之前就被拒绝的（输入被拦、等级超限、事务里调用、回执不对）不记。调用中途出错（比如写回答失败）时，模型的用量没有回来，也就记不了，和进程崩溃一样。
-- **费用怎么算：** 模型报的输入、输出词元数，乘注册表里每百万词元的价格，单位是美元（M3-6 第 1 项）。用 `BigDecimal` 精确地算，不舍入；表里的 `cost_usd` 是不限小数位的 `numeric`，所以把很多次调用加起来，就是它们实际的花费，不会有舍入误差。jp 的模拟模型价格是 0，所以费用都是 0。
+- **费用怎么算：** 模型报的输入、输出词元数，乘注册表里每百万词元的价格，单位是美元（M3-6 第 1 项）。用 `BigDecimal` 精确地算，不舍入；表里的 `cost_usd` 是不限小数位的 `numeric`，所以把很多次调用加起来，就是它们实际的花费，不会有舍入误差。dev 的模拟模型价格是 0，所以开发环境和测试里费用都是 0；jp 的 `openai/gpt-6-luna` 按每百万词元输入 0.10、输出 0.50 美元算（M3-11-2）。
 - **记不下时：** 和审计的结束记录一样，网关记一行 ERROR，带上这条用量的全部字段，回答照旧。
 - **只追加：** `engine_app` 对这张表只有读和新增的权限，改、删、清空、加锁读都没有权限。`DatabaseMeteringTest` 逐项试过。
 
@@ -752,7 +773,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
   - 存任何东西之前先检查请求：会话号的格式；`text` 必须是 1 到 32000 个字符，不能含 NUL；`locale` 的格式；`data_class` 只能是契约列的四个值。不合格回答 400。`locale` 现在只查格式，不存也不用。`data_class` 决定这次调用的数据等级，见上面的“数据等级”。
   - 会话不在调用方的应用里：404，和读会话一样。
   - 输入检查拦下了这句话（M3-4-1）：422 `input_blocked`，什么都不存，水位也不动。`detail` 写明拦下它的规则名，不带原文，比如 `The input check blocked the text by its rule instruction_override, so nothing was sent or stored`。用户看到什么由产品层按 `code` 决定。检查在找会话之后（M3-5-1，审计要记下会话的终端用户）：往不存在的会话或者别人的会话里发，不管写的是什么，都是 404，不做检查，也不记审计。M3-4-1 到 M3-5-1 之间，用服务端密钥往不存在的会话里发这样的话是 422。带同一个 `Idempotency-Key` 重试，拿到同样的 422（失败也原样重放），换个说法要换新键。
-  - 没有模型收得了这次调用的等级（M3-3-2）：422 `no_eligible_model`，什么都不存。`detail` 写明这次调用的等级和模型最高收到哪一级，比如 `The call's data is sensitive, but the models that may answer it take data up to internal, so nothing was sent or stored`。这两个等级只取决于调用方自己的应用和会话。现在 jp 区域包只有 `fake`，它收得了 `sensitive`，所以 jp 上不会出现这个 422。
+  - 没有模型收得了这次调用的等级（M3-3-2）：422 `no_eligible_model`，什么都不存。`detail` 写明这次调用的等级和模型最高收到哪一级，比如 `The call's data is sensitive, but the models that may answer it take data up to internal, so nothing was sent or stored`。这两个等级只取决于调用方自己的应用和会话。jp 的 `openai/gpt-6-luna` 最高收 `internal`，所以在 jp，`personal` 及以上的调用都得到这个 422（M3-11-2）；dev 的模拟模型收得了 `sensitive`，不会出现。
   - 这个部署不开放 `customer_chat`（M3-4-4，见“信任层”的地区门禁）：403 `forbidden`，在数据等级之前，什么都不存。
   - 租户本月的预算已经花完（M3-6-2，见“计量”里的预算）：402 `budget_exceeded`，什么都不存，不带 `Retry-After`：这个月重试没有用，产品层决定怎么办，比如转留言（蓝图 6.10）。`detail` 不写金额，因为浏览器也读得到：`The tenant has spent its budget for this month, so nothing was sent or stored`。服务端密钥和浏览器的令牌都一样。预算在输入检查之前查，所以花完以后，不管写的是什么都是 402。带同一个 `Idempotency-Key` 重试，拿到同样的 402（失败也原样重放），提高上限以后也一样，要换新键。
   - 实例满了（同时 64 个回答）：429 `rate_limited`，带 `Retry-After: 5`，什么都不存。因为 429 不占用 `Idempotency-Key`，等过 `Retry-After` 可以用同一个键再发。
@@ -863,7 +884,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 
 - **值不合法时忽略：** 请求照常处理，这是 W3C 的规定，引擎新开一条追踪。两个 `traceparent` 头也算不合法。
 - **响应不返回：** 响应只带 `Request-Id`。
-- **传给外部调用（M3-7-3-3）：** 网关调模型时，给模型端口的请求带上 `traceparent`，指向这次模型调用的 span。服务认 W3C Trace Context 的，适配器照着传过去，服务那边的 span 就接在模型调用下面。它只有追踪号和 span 号，不含任何人说的话。现在只有假模型，`[fake echo=traceparent]` 把收到的答回来（见“模型端口和模拟模型”）；真模型的适配器（M3-9 到 11）照着传。
+- **传给外部调用（M3-7-3-3）：** 网关调模型时，给模型端口的请求带上 `traceparent`，指向这次模型调用的 span。服务认 W3C Trace Context 的，适配器照着传过去，服务那边的 span 就接在模型调用下面。它只有追踪号和 span 号，不含任何人说的话。模拟模型用 `[fake echo=traceparent]` 把收到的答回来（见“模型端口和模拟模型”）；OpenAI 兼容的适配器把它放进请求头（M3-11）；Bedrock 和 Vertex 的适配器（M3-9、M3-10）也照着传。
 
 **追踪（M3-7-3-1，蓝图 13.1）：** 每个请求一个 span，每次模型调用也一个（M3-7-3-2），经端口 `aie.ports.TelemetryPort`，第一版适配器是 `engine/adapters/telemetry-otel`（OpenTelemetry SDK 1.62.0，Spring Boot 管的版本）。引擎只认端口（`A-2`）。接口层不直接用端口（`A-1`），经核心层的 `aie.core.telemetry.api.Tracing` 开始请求的 span。
 

@@ -41,18 +41,5 @@
                 </exclusion>
             </exclusions>
         </dependency>
-        <!-- The engine does not use this adapter yet (M3-11-2 wires it in), so engine-app does not bring it. -->
-        <dependency>
-            <groupId>aie</groupId>
-            <artifactId>engine-adapter-model-openai</artifactId>
-            <version>${project.version}</version>
-            <scope>test</scope>
-            <exclusions>
-                <exclusion>
-                    <groupId>*</groupId>
-                    <artifactId>*</artifactId>
-                </exclusion>
-            </exclusions>
-        </dependency>
     </dependencies>
 </project>

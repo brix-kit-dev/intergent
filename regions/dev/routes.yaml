@@ -1,0 +1,9 @@
+# Where each task of the dev pack goes: as in jp, but to the engine's stand-in (M3-11-2). The fields are those of
+# regions/jp/routes.yaml. The engine checks this file before it starts (R-4).
+routes:
+  customer_chat:
+    models: [fake]
+    timeout_seconds: 120
+    checks: sentence
+    prompts:
+      fake: { version: customer_chat/fake/v1 }

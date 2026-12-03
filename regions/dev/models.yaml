@@ -1,0 +1,26 @@
+# The dev pack's models: jp's, and the engine's stand-in, to which every route of this pack goes (M3-11-2). Tests and
+# the dev server run this pack, so they need no model key and spend nothing, while a jp cell runs jp. Keep its models,
+# their contracts and its policy as jp's, and its routes as jp's but for the model: RegionPacksTest checks that. The
+# fields are those of regions/jp/models.yaml. The engine checks this file before it starts (R-4).
+models:
+  # The engine's own stand-in: the data never leaves the process.
+  - id: fake
+    adapter: fake
+    family: fake
+    processing_region: jp
+    retention: none
+    training: no
+    max_data_class: sensitive
+    capabilities: [text]
+    price: { input: 0, output: 0 }
+  # As in jp. No route uses it here, so the dev server needs neither its address nor its key.
+  - id: openai/gpt-6-luna
+    adapter: openai
+    family: gpt
+    processing_region: global
+    retention: 30d
+    training: no
+    max_data_class: internal
+    capabilities: [text]
+    price: { input: 0.10, output: 0.50 }
+    options: { reasoning_effort: none, max_completion_tokens: 1024 }

@@ -669,10 +669,20 @@ class OpenAiModelTest {
                 .isInstanceOf(IllegalArgumentException.class).message().doesNotContain(KEY);
     }
 
+    /** M3-11-2: a region pack's options for the adapter become these, so a misspelt effort fails before the engine starts. */
     @Test
     void optionsHoldOnlyWhatTheApiTakes() {
-        assertThatThrownBy(() -> new Options(0L, null)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new Options(null, " ")).isInstanceOf(IllegalArgumentException.class);
+        String efforts = "none, minimal, low, medium, high, xhigh or max";
+
+        assertThatThrownBy(() -> new Options(0L, null)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("max_completion_tokens is at least 1, not 0");
+        for (String misspelt : List.of("nnoe", "NONE", " ", "")) {
+            assertThatThrownBy(() -> new Options(null, misspelt)).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("reasoning_effort is " + efforts + ", not " + misspelt);
+        }
+        for (String effort : efforts.replace(" or ", ", ").split(", ")) {
+            assertThat(new Options(null, effort).reasoningEffort()).isEqualTo(effort);
+        }
         assertThat(new Options(1L, "none")).isEqualTo(new Options(1L, "none"));
     }
 

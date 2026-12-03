@@ -1,0 +1,6 @@
+# The dev pack's policy: jp's, so that tests and the dev server see jp's tasks, disclosure and time zone (M3-11-2). The
+# fields are those of regions/jp/policy.yaml. The engine checks this file before it starts (R-4).
+policy:
+  tasks: [customer_chat]
+  ai_disclosure: required
+  time_zone: Asia/Tokyo

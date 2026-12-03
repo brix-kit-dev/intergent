@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
+import aie.adapters.modelopenai.OpenAiModel;
 import aie.adapters.storepg.PgPool;
 import aie.adapters.storepg.PgRuntime;
 import aie.adapters.storepg.TestDatabase;
@@ -56,8 +57,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
@@ -244,7 +247,10 @@ class ApiRoleTest {
         assertThat(currentUserOf(context.getBean(PgPool.class))).isEqualTo("engine_app");
     }
 
-    /** The api's gateway has the routes of the jp region pack, so the fake model answers customer_chat (M2-2, M3-1). */
+    /**
+     * The api's gateway has the routes of the tests' region pack, dev, which is jp's with every route on the fake model, so
+     * the fake model answers customer_chat (M2-2, M3-1, M3-11-2).
+     */
     @Test
     void theApiAnswersCustomerChatThroughItsGateway() {
         List<String> pieces = new ArrayList<>();
@@ -284,28 +290,42 @@ class ApiRoleTest {
         awaitOnlyTheClassPool();
     }
 
-    /** The port fails as the context starts, after it has made its beans, so the context closes the pool. */
+    /**
+     * The port fails as the context starts, after it has made its beans, so the context closes the pool, and the model
+     * adapters too: jp's holds a thread (M3-11-2).
+     */
     @Test
-    void anApiThatCannotStartClosesItsPool() throws IOException {
+    void anApiThatCannotStartClosesItsPool() throws IOException, InterruptedException {
         awaitOnlyTheClassPool();
+        Set<Thread> before = TestApi.openAiTimers();
         try (ServerSocket taken = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             assertThatThrownBy(() -> ApiRole.start(
-                            "--server.port=" + taken.getLocalPort(), address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING))
+                            "--server.port=" + taken.getLocalPort(), address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, "--deploy.region=jp", OPENAI_ADDRESS, OPENAI_KEY, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING))
                     .hasStackTraceContaining("already in use");
         }
 
         awaitOnlyTheClassPool();
+        Set<Thread> left = new HashSet<>(TestApi.openAiTimers());
+        left.removeAll(before);
+        assertThat(TestApi.allEnd(left)).isTrue();
     }
 
-    /** A bad setting fails the context before it has made its beans, so only the role can close the pool. */
+    /**
+     * A bad setting fails the context before it has made its beans, so only the role can close the pool, and the model
+     * adapters too: jp's holds a thread (M3-11-2).
+     */
     @Test
-    void anApiWithABadSettingClosesItsPool() {
+    void anApiWithABadSettingClosesItsPool() throws InterruptedException {
         awaitOnlyTheClassPool();
+        Set<Thread> before = TestApi.openAiTimers();
 
-        assertThatThrownBy(() -> ApiRole.start("--server.port=not-a-port", address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING))
+        assertThatThrownBy(() -> ApiRole.start("--server.port=not-a-port", address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, "--deploy.region=jp", OPENAI_ADDRESS, OPENAI_KEY, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING))
                 .hasStackTraceContaining("not-a-port");
 
         awaitOnlyTheClassPool();
+        Set<Thread> left = new HashSet<>(TestApi.openAiTimers());
+        left.removeAll(before);
+        assertThat(TestApi.allEnd(left)).isTrue();
     }
 
     /** The filter on the real lookup: the pool, the system function, and a key issued the way admin issues it. */
@@ -612,7 +632,7 @@ class ApiRoleTest {
 
     /**
      * M3-6-4 on the real database and the role's own reports: GET /v1/usage of the key's application is the sum of its
-     * answers' usage this month, at the price jp's registry gives the fake model, nothing, written to six places, all
+     * answers' usage this month, at the price the dev pack's registry gives the fake model, nothing, written to six places, all
      * for the fake model; another application's answers are not in it. A window after the answers holds none of them.
      */
     @Test
@@ -643,7 +663,7 @@ class ApiRoleTest {
         assertThat(report.getCost().getCurrency()).isEqualTo("USD");
         assertThat(report.getByModel()).extracting(use -> use.getModel() + " " + use.getInputTokens() + " " + use.getOutputTokens()
                 + " " + use.getCost().getAmount()).containsExactly("fake " + in + " " + out + " 0.000000");
-        ZoneId zone = RegionPacks.read("jp").policy().timeZone();
+        ZoneId zone = RegionPacks.read(TestApi.REGION).policy().timeZone();
         assertThat(report.getFrom().toInstant()).isEqualTo(YearMonth.now(zone).atDay(1).atStartOfDay(zone).toInstant());
         assertThat(report.getTo().toInstant()).isEqualTo(YearMonth.now(zone).plusMonths(1).atDay(1).atStartOfDay(zone).toInstant());
         assertThat(later.statusCode()).as(later.body()).isEqualTo(200);
@@ -2133,6 +2153,76 @@ class ApiRoleTest {
         assertThat(output.getErr()).contains("Startup refused: " + reason).doesNotContain("password authentication failed");
     }
 
+    /**
+     * M3-11-2: the adapters of the models the pack's routes use are made before the pool opens, so with a wrong password
+     * too, the api names the variable of a setting that is missing or wrong, and never its value. jp routes to OpenAI's
+     * model, whose address and key come from the settings of its deployment.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            ''                                       | ENGINE_MODEL_OPENAI_BASE_URL is required for the model openai/gpt-6-luna
+            http://127.0.0.1/v1?key=sk-secret-value  | ENGINE_MODEL_OPENAI_BASE_URL must be the address of the API up to its version
+            """)
+    void aSettingOfARoutedModelThatIsMissingOrWrongIsRefusedBeforeTheDatabase(String openAiAddress, String reason,
+            CapturedOutput output) {
+        assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.AUDIT_KEY_SETTING,
+                TestApi.BUDGET_SETTING, "--deploy.region=jp", "--engine.model.openai.base.url=" + openAiAddress,
+                "--engine.model.openai.api.key=" + base64("sk-secret-value".getBytes(StandardCharsets.UTF_8))))
+                .isEqualTo(EngineApplication.EXIT_FAILED);
+
+        assertThat(output.getErr()).contains("Startup refused: " + reason).doesNotContain("password authentication failed");
+        assertThat(output.toString()).doesNotContain("sk-secret-value");
+    }
+
+    /**
+     * M3-11-2: an adapter behind OpenAI's library holds a thread from the moment it is made, so a startup that fails after
+     * the adapters were made, here at the database's password, closes them.
+     */
+    @Test
+    void aStartupThatFailsAfterTheAdaptersWereMadeClosesThem(CapturedOutput output) throws InterruptedException {
+        Set<Thread> before = TestApi.openAiTimers();
+
+        assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.AUDIT_KEY_SETTING,
+                TestApi.BUDGET_SETTING, "--deploy.region=jp", OPENAI_ADDRESS, OPENAI_KEY)).isEqualTo(EngineApplication.EXIT_FAILED);
+
+        assertThat(output.getErr()).contains("password authentication failed");
+        Set<Thread> left = new HashSet<>(TestApi.openAiTimers());
+        left.removeAll(before);
+        assertThat(TestApi.allEnd(left)).isTrue();
+    }
+
+    /**
+     * M3-11-2: an api of the jp pack makes the adapter of OpenAI's model, and closes it as it closes, after its answers
+     * have ended, so the thread that the adapter holds ends with the api.
+     */
+    @Test
+    void theApiClosesItsModelAdaptersAsItCloses() throws InterruptedException {
+        awaitOnlyTheClassPool();
+        Set<Thread> before = TestApi.openAiTimers();
+        ConfigurableApplicationContext jp = ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD),
+                TestApi.SESSION_KEY_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING, "--deploy.region=jp", OPENAI_ADDRESS,
+                OPENAI_KEY);
+        Set<Thread> made;
+        try {
+            made = new HashSet<>(TestApi.openAiTimers());
+            made.removeAll(before);
+
+            assertThat(jp.getBean(Models.Adapters.class).byModel()).containsOnlyKeys("openai/gpt-6-luna");
+            assertThat(jp.getBean(Models.Adapters.class).byModel().get("openai/gpt-6-luna")).isInstanceOf(OpenAiModel.class);
+            assertThat(made).hasSize(1);
+        } finally {
+            jp.close();
+        }
+        assertThat(TestApi.allEnd(made)).isTrue();
+        awaitOnlyTheClassPool();
+    }
+
+    /** The address of jp's OpenAI deployment for tests that make no call: nothing listens there. */
+    private static final String OPENAI_ADDRESS = "--engine.model.openai.base.url=http://127.0.0.1:9/v1";
+    /** Its key, in base64 as the setting holds it. */
+    private static final String OPENAI_KEY = "--engine.model.openai.api.key="
+            + Base64.getEncoder().encodeToString("sk-test-key".getBytes(StandardCharsets.UTF_8));
+
     /** The key is checked before the pool opens: with a wrong password too, the api names the missing key. */
     @Test
     void missingTheSessionKeyIsRefusedBeforeTheDatabase(CapturedOutput output) {
@@ -2225,7 +2315,7 @@ class ApiRoleTest {
     @Test
     void theApisBudgetsCountThePacksMonthAndHoldTheCellsDefault() throws Exception {
         Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
-        ZoneId zone = RegionPacks.read("jp").policy().timeZone();
+        ZoneId zone = RegionPacks.read(TestApi.REGION).policy().timeZone();
         Instant start = YearMonth.now(zone).atDay(1).atStartOfDay(zone).toInstant();
         Spender fromTheStart = spender(provisioning, "from-start");
         Spender justBefore = spender(provisioning, "just-before");

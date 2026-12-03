@@ -25,6 +25,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
@@ -38,7 +39,8 @@ import org.yaml.snakeyaml.error.YAMLException;
  * <ul>
  *   <li>every field a model, a route or the policy needs is there, and no other: a misspelt field would otherwise be
  *       dropped;
- *   <li>every model's contract allows the highest data class it takes (blueprint 7.3), and the engine has its adapter;
+ *   <li>every model's contract allows the highest data class it takes (blueprint 7.3), and the engine has its adapter,
+ *       which takes the model's ID and its options, if it sets any (M3-11-2);
  *   <li>every route names models of the pack, a time limit and its checks (A-15);
  *   <li>every route names one prompt version for each family of its models, and the jar has its text (M3-2);
  *   <li>the policy offers only tasks the engine has, and the routes are those of the tasks it offers, no more and no
@@ -65,6 +67,9 @@ final class RegionPacks {
     private static final Pattern RETENTION = Pattern.compile("none|([1-9][0-9]{0,3})d");
     private static final List<String> MODEL_FIELDS = List.of(
             "id", "adapter", "family", "processing_region", "retention", "training", "max_data_class", "capabilities", "price");
+    /** The field a model may leave out: its options, which only some adapters take (M3-11-2). */
+    private static final String OPTIONS = "options";
+    private static final List<String> MODEL_FIELDS_AND_OPTIONS = Stream.concat(MODEL_FIELDS.stream(), Stream.of(OPTIONS)).toList();
     private static final List<String> PRICE_FIELDS = List.of("input", "output");
     private static final List<String> ROUTE_FIELDS = List.of("models", "timeout_seconds", "checks", "prompts");
     /** A prompt's fields. Only the version so far; a canary goes next to it when one comes (blueprint 8.7). */
@@ -117,7 +122,8 @@ final class RegionPacks {
      * @throws IllegalArgumentException naming the file and what is wrong
      */
     static RegionPack parse(String region, String modelsYaml, String routesYaml, String policyYaml) {
-        Map<String, ModelSpec> models = models(region, top(region, MODELS, modelsYaml, "models"));
+        Map<String, Map<String, Object>> options = new HashMap<>();
+        Map<String, ModelSpec> models = models(region, top(region, MODELS, modelsYaml, "models"), options);
         Map<String, Route> routes = routes(region, top(region, ROUTES, routesYaml, "routes"), models);
         RegionPack.Policy policy = policy(region, top(region, POLICY, policyYaml, "policy"));
         for (String task : routes.keySet()) {
@@ -131,7 +137,7 @@ final class RegionPacks {
                 throw new IllegalArgumentException(file(region, ROUTES) + " has no route for " + task + ", which " + POLICY + " offers");
             }
         }
-        return new RegionPack(region, models, routes, policy);
+        return new RegionPack(region, models, options, routes, policy);
     }
 
     /**
@@ -190,7 +196,8 @@ final class RegionPacks {
         return top.get(field);
     }
 
-    private static Map<String, ModelSpec> models(String region, Object node) {
+    /** The registry, and each model's options for its adapter into the given map, for the models that set any. */
+    private static Map<String, ModelSpec> models(String region, Object node, Map<String, Map<String, Object>> options) {
         String where = file(region, MODELS);
         List<Object> list = list(node, where + ": models");
         Map<String, ModelSpec> models = new LinkedHashMap<>();
@@ -198,9 +205,10 @@ final class RegionPacks {
             Map<String, Object> model = map(item, where + ": each model");
             String id = text(model.get("id"), where + ": a model's id");
             String what = where + ": the model " + id;
-            fields(model, MODEL_FIELDS, MODEL_FIELDS, what);
+            fields(model, MODEL_FIELDS_AND_OPTIONS, MODEL_FIELDS, what);
             String adapter = text(model.get("adapter"), what + ": adapter");
-            if (!Models.ADAPTERS.containsKey(adapter)) {
+            Models.Adapter calls = Models.ADAPTERS.get(adapter);
+            if (calls == null) {
                 throw new IllegalArgumentException(what + " needs the adapter " + adapter + ", which this engine does not have");
             }
             ModelSpec spec;
@@ -214,8 +222,17 @@ final class RegionPacks {
             } catch (IllegalArgumentException e) {
                 throw e.getMessage().startsWith(where) ? e : new IllegalArgumentException(where + ": " + e.getMessage(), e);
             }
+            Map<String, Object> set = model.containsKey(OPTIONS) ? map(model.get(OPTIONS), what + ": " + OPTIONS) : Map.of();
+            try {
+                calls.check(id, set);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException(what + ": " + e.getMessage(), e);
+            }
             if (models.putIfAbsent(id, spec) != null) {
                 throw new IllegalArgumentException(where + " has the model " + id + " twice");
+            }
+            if (!set.isEmpty()) {
+                options.put(id, set);
             }
         }
         return models;

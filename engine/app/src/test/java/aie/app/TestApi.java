@@ -29,6 +29,7 @@ import aie.modules.conversation.api.Conversations;
 import aie.modules.conversation.api.EventSignals;
 import aie.modules.conversation.api.Messages;
 import aie.ports.DatabasePort;
+import aie.ports.SecretPort;
 import aie.ports.TelemetryPort;
 import io.opentelemetry.sdk.metrics.data.HistogramPointData;
 import io.opentelemetry.sdk.metrics.data.MetricData;
@@ -44,6 +45,7 @@ import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -54,6 +56,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 
@@ -81,8 +84,17 @@ final class TestApi {
         return prompts;
     }
 
+    /**
+     * The region pack of the tests (M3-11-2): dev, which is jp's with every route on the stand-in model, so that no test
+     * calls a real model or needs its key.
+     */
+    static final String REGION = "dev";
     /** The region pack for tests that start the real api role, which needs one (M3-1). */
-    static final String REGION_SETTING = "--deploy.region=jp";
+    static final String REGION_SETTING = "--deploy.region=" + REGION;
+    /** No setting, for tests that make the adapters of a pack whose routes need none, as dev's need none (M3-11-2). */
+    static final Function<String, Optional<String>> NO_SETTINGS = name -> Optional.empty();
+    /** No secret, for the same tests. */
+    static final SecretPort NO_SECRETS = name -> Optional.empty();
     /** The cell's default monthly budget in tests (M3-6-2), in US dollars: more than any test spends. */
     static final BigDecimal DEFAULT_BUDGET = new BigDecimal("1000");
     /** The default monthly budget for tests that start the real api role, which needs one (M3-6-2). */
@@ -142,9 +154,29 @@ final class TestApi {
         }
     }
 
-    /** The api's budgets on a test's database (M3-6-2): the default above, by the month of the jp pack's time zone. */
+    /** The api's budgets on a test's database (M3-6-2): the default above, by the month of the tests' pack's time zone. */
     static Budgets budgets(DatabasePort database) {
-        return new DatabaseBudgets(database, RegionPacks.read("jp").policy().timeZone(), DEFAULT_BUDGET, Clock.systemUTC());
+        return new DatabaseBudgets(database, RegionPacks.read(REGION).policy().timeZone(), DEFAULT_BUDGET, Clock.systemUTC());
+    }
+
+    /**
+     * The timer threads of the OpenAI library that are alive now: each adapter behind it has one from the moment it is
+     * made until it is closed (M3-11-2), so a test can tell whether the adapters it made were closed.
+     */
+    static Set<Thread> openAiTimers() {
+        Set<Thread> timers = new HashSet<>();
+        Thread.getAllStackTraces().keySet().stream()
+                .filter(thread -> thread.isAlive() && thread.getName().equals("DefaultSleeper"))
+                .forEach(timers::add);
+        return timers;
+    }
+
+    /** Whether each of these threads ends within 5 seconds. */
+    static boolean allEnd(Set<Thread> threads) throws InterruptedException {
+        for (Thread thread : threads) {
+            thread.join(Duration.ofSeconds(5));
+        }
+        return threads.stream().noneMatch(Thread::isAlive);
     }
     /** Real tokens signed with {@link #SESSION_KEY}, which need no database, so a test can check what the api issued. */
     static final SessionTokens SESSION_TOKENS = new SignedSessionTokens(Clock.systemUTC(), SESSION_KEY, List.of());
