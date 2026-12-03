@@ -16,6 +16,7 @@
     <modules>
         <module>store-postgres</module>
         <module>model-fake</module>
+        <module>model-openai</module>
         <module>moderation-rules</module>
         <module>redaction-rules</module>
         <module>secrets-env</module>

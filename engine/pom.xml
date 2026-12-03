@@ -28,6 +28,7 @@
         <spring-boot.version>4.1.1</spring-boot.version>
         <archunit.version>1.5.1</archunit.version>
         <nimbus-jose-jwt.version>10.10</nimbus-jose-jwt.version>
+        <openai-java.version>4.113.0</openai-java.version>
 
         <maven-clean-plugin.version>3.5.0</maven-clean-plugin.version>
         <maven-resources-plugin.version>3.5.0</maven-resources-plugin.version>
@@ -54,6 +55,11 @@
                 <groupId>com.nimbusds</groupId>
                 <artifactId>nimbus-jose-jwt</artifactId>
                 <version>${nimbus-jose-jwt.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.openai</groupId>
+                <artifactId>openai-java</artifactId>
+                <version>${openai-java.version}</version>
             </dependency>
             <dependency>
                 <groupId>aie</groupId>
@@ -89,6 +95,11 @@
             <dependency>
                 <groupId>aie</groupId>
                 <artifactId>engine-adapter-model-fake</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>aie</groupId>
+                <artifactId>engine-adapter-model-openai</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

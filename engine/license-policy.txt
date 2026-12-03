@@ -3,6 +3,7 @@
 # Never list GPL, AGPL or LGPL: the engine is closed source and is delivered to customers.
 allow Apache License 2.0
 allow Apache License, Version 2.0
+allow Apache 2.0
 allow Apache-2.0
 allow BSD-2-Clause
 allow EPL 2.0

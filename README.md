@@ -339,7 +339,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 | `engine/core` | 平台核心（L2） | `ports` |
 | `engine/modules` | 能力模块（L3） | `core`、`ports` |
 | `engine/http` | 接口层（L4） | `modules`、`core` |
-| `engine/adapters` | 适配器（L0），每个适配器是它的子模块。现有 `store-postgres`、`model-fake`、`moderation-rules`、`redaction-rules` 和 `secrets-env` | `ports` |
+| `engine/adapters` | 适配器（L0），每个适配器是它的子模块。现有 `store-postgres`、`model-fake`、`model-openai`、`moderation-rules`、`redaction-rules`、`secrets-env` 和 `telemetry-otel` | `ports` |
 | `engine/app` | 启动入口 | 引擎内所有层 |
 | `engine/guard` | 架构守卫、依赖检查和契约检查，只在构建时运行 | 不进运行时 |
 
@@ -406,6 +406,42 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
   - 模型还在思考时，两种库原样都断不了请求，OpenAI 照样想完、照样计费。
   - 所以适配器在 SDK 外面加一层能随时断开的 HTTP 客户端。
 - **Bedrock（M3-9）、Vertex（M3-10）：** 还没验，账号开好后各自先验。
+
+**OpenAI 兼容的适配器（M3-11-1）：** `engine/adapters/model-openai` 里的 `OpenAiModel`，经 `openai-java` 4.113.0 调 OpenAI 兼容的 Chat Completions 接口。引擎还没用它，M3-11-2 才把它接进网关和区域包。库带进的依赖里，Jackson 2 和 Kotlin 的版本由 Spring Boot 的依赖管理定（2.21.5、2.3.21），比库自己写的（2.18.9、1.8.0）新；OkHttp 4.12.0 和 Okio 3.6.0 照库的。升级 Spring Boot 会带着它们变，契约测试会跑在新版本上。
+
+- **一个适配器管一个型号：** 型号号写成“部署/型号”（蓝图 8.3），发给接口的型号名是第一个斜杠后面的部分。构造时给接口地址（到版本为止，如 `https://api.openai.com/v1`）、密钥和型号参数。参数有两个：`max_completion_tokens` 和 `reasoning_effort`，没给的不发。地址必须是 http 或 https，有主机，不带用户名、查询和片段；不合格时报错，但报错不抄地址，因为地址的用户名或查询里可能带着密钥。
+- **流式：** 每段文字一到就交给输出。请求带 `stream_options.include_usage`，所以正常结束时，最后一块带着用量。请求只要一个回答，服务另外发来的选择（`index` 不是 0）不算。
+- **停下：** 每次调用有一个看守线程，每 10 毫秒看一次取消信号和时间；读回答的线程在每段之间也看，所以已经收到、还没交出去的段也不再交。调用结束，看守线程也跟着结束。
+  - 回答还没开始时，取消这次请求。模型还在思考、连响应头都没发时，连接也当场断开。V-4 里那层能随时断开的 HTTP 客户端（`StoppableHttpClient`）就是为了这一种。
+  - 回答开始以后，关掉回答的流。
+- **时限：** 整个调用以请求的超时为限，库里也设同样的时限（`A-9`）。库一次最多有 64 个请求在等响应头，再来的要排队；引擎一个实例最多同时生成 64 个回答（`Answers.MAX_RUNNING`），平时排不到这一步。排了队的调用也从开始算时间，到点照样结束。
+- **重试：** 关掉库自己的重试，只在网关重试（蓝图 8.6）。有一个例外，见下面的已知限制。
+- **失败的类别：**
+
+  | 情况 | 类别 |
+  | --- | --- |
+  | 400、401、403、404、422 等 4xx；429 里的余额用完（错误代码或类型是 `insufficient_quota`）；服务的内容过滤停下了回答（`content_filter`） | `REJECTED` |
+  | 429 里的限流、408、5xx；连不上；半路断开；流里夹着错误；读不懂的块；没说怎么结束就结束了；不认识的结束原因 | `MODEL_ERROR` |
+  | 到了时限还没回答完 | `TIMED_OUT` |
+  | 这边的线程被打断 | `INTERRUPTED` |
+
+  原因只写状态码、错误代码、类型、参数名和异常的类名，不写服务回来的消息，因为 401 的消息会带出一部分密钥。服务给的代码、类型和参数名只留字母、数字和 `_.-`，别的字符换成 `?`，最长 64 个字符，所以断不了日志的行。
+- **用量：** 正常结束时，用服务数的。取消、超时、半路出错时，服务不给用量，就估算，宁多不少：
+  - 输出按收到的段数算。
+  - 输入按提示词和对话的字符算：不是 ASCII 的字符一个算一个词元，ASCII 字符四个算一个；每条消息再加 4 个，回答再加 3 个。
+  - 服务用状态码拒绝的、根本没连上的，输入记 0。
+  - 用 `reasoning_effort` 让模型思考时，停在思考中途的那部分词元估不出来。
+- **不透露本机：**
+  - 关掉库的遥测（`disableTelemetry`），请求里没有写着操作系统、内核、CPU、Java 和 Kotlin 版本的 `x-stainless-*` 头。
+  - 关掉库的日志：环境变量 `OPENAI_LOG` 会让它把每个请求和回答直接写到 stderr，绕过引擎的日志遮盖。
+- **先热一下：** 库第一次读回答时要加载 Kotlin 的反射，要慢好几秒，所以适配器构造时先读一个样例块，不调模型。在开发机上测得：构造要 4 到 7 秒，第一次调用不到 1 秒；不热的话，第一次调用要 4 到 6 秒。
+- **线程：** 库发请求用的线程叫 `openai-call-N`，是守护线程，不挡进程结束。`close()` 关掉连接和线程。
+- **契约测试（`A-9`）：** `OpenAiModelTest` 对着测试里的假 OpenAI（`FakeOpenAi`）测：流式；五种取消（段与段之间、已经收到的段、回答卡住、模型还在思考、调用之前）；三种超时和排队的调用；各种失败；只试一次；请求头和请求体；用量；日志。
+  - 假服务直接用 JDK 的 socket 写，不加依赖。没用 JDK 的 HTTP 服务器，因为它在发响应头之前看不到客户端断开，而假服务要在一个字节都不发的时候看到这一点。读完请求以后，读到头或者写失败，都算客户端走了：机器忙的时候，写失败可能比读到头先到。
+  - 测试开始前先调一次：一个 JVM 里第一次调用要加载 HTTP 客户端的类，机器忙时会超过最短的 1 秒时限，请求还没发出去就到点了。
+  - `WarmUpTest` 在单独的 JVM 里测热身，所以这个模块的每个测试类各用一个 JVM。
+
+**已知限制：** 收到写着 `Retry-After: 0` 的 503 时，库底下的 OkHttp 会马上再发一次，外面关不掉，所以这样的 503 会多一个请求。`OpenAiModelTest` 记着这一点，OkHttp 哪天改了，测试会提醒。
 
 模拟模型是适配器 `engine/adapters/model-fake`，模型号 `fake`。它在进程里回答，数据不出进程，每次回答都一样：
 
@@ -1152,7 +1188,7 @@ engine/verify.sh --update-lock
 
 **新版本未满 7 天：** 检查会失败，等够 7 天再合并。紧急安全补丁经人工批准后，把版本写进 `engine/release-age-exceptions.txt`，写明批准日期、批准人和原因。
 
-**许可：** `engine/license-policy.txt` 列出允许的许可名称，不在名单里的名称都算失败。POM 列出多个许可时可以任选一个，所以 Logback（EPL-2.0 或 LGPL-2.1）和 `jakarta.annotation-api`（EPL-2.0 或 GPL-2.0 加类路径例外）都按 EPL-2.0 使用。
+**许可：** `engine/license-policy.txt` 列出允许的许可名称，不在名单里的名称都算失败。POM 列出多个许可时可以任选一个，所以 Logback（EPL-2.0 或 LGPL-2.1）和 `jakarta.annotation-api`（EPL-2.0 或 GPL-2.0 加类路径例外）都按 EPL-2.0 使用。名单里的 “Apache 2.0” 是 `openai-java` 带进的 `error_prone_annotations` 的写法，M3-11-2 把适配器接进引擎后，它才进 `engine.jar`。
 
 **升级 CI 工具：** 改 `ci.yml` 里的固定值，并在同一行注释里写 `released YYYY-MM-DD`。这个日期由改的人填写，构建不会联网核对。
 

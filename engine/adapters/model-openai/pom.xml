@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>aie</groupId>
+        <artifactId>engine-adapters</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>engine-adapter-model-openai</artifactId>
+    <name>Adapter: models behind an OpenAI-compatible API</name>
+
+    <dependencies>
+        <!-- OpenAI's own library, not Spring AI: verification V-4 (docs/verification/V-4.md). -->
+        <dependency>
+            <groupId>com.openai</groupId>
+            <artifactId>openai-java</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <!-- Each test class in a JVM of its own, so that WarmUpTest sees the library cold. -->
+                    <reuseForks>false</reuseForks>
+                    <environmentVariables>
+                        <!-- The library would print every request and answer to stderr. OpenAiModelTest checks it does not. -->
+                        <OPENAI_LOG>debug</OPENAI_LOG>
+                    </environmentVariables>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>
