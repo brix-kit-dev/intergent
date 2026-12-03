@@ -1339,7 +1339,7 @@ S-8 来自两类教训。一是 LiteLLM：2026 年 3 月攻击者经 CI 里被�
 | V-1 | 金仓 JDBC：Java 21、Spring Boot 4.1、连接池、事务内 `set_config`、`FORCE` 行级安全、按角色的策略、列权限、`SECURITY DEFINER` 函数、`row_security`、备份恢复后行级安全仍生效、`ON CONFLICT`、部分唯一索引、`SKIP LOCKED`、Flyway、`scram-sm3` 认证 | 换名单内其他 PostgreSQL 系产品，如瀚高 |
 | V-2 | 金仓：向量语法、全文索引 | 用 Milvus 或 OpenSearch |
 | V-3 | db-scheduler 在金仓上运行，能否做到按租户限并发 | 换 Redis 队列 |
-| V-4 | Spring AI 对 Bedrock 日本配置、Vertex 东京、国产模型的流式和工具调用 | 该厂商改用官方 SDK 写适配器 |
+| V-4 | Spring AI 对 Bedrock 日本配置、Vertex 东京、国产模型的流式和工具调用 | 该厂商改用官方 SDK 写适配器。结果：OpenAI 兼容这一路不通过，改用官方 SDK（2026-12-03，[记录](verification/V-4.md)）；Bedrock、Vertex 待验 |
 | V-5 | 分词库选型，以及它对日语、中文的检索质量 | 换分词库或 OpenSearch |
 | V-6 | 镜像在 ARM、麒麟、统信上运行；龙芯能否构建 | 修构建 |
 | V-7 | 国产应用中间件是否支持 Spring Boot 4。招标要求时才需要 | 问厂商，不支持时按项目评估 |

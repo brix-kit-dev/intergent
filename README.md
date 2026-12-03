@@ -400,6 +400,13 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 - **失败的类别（M3-7-2-2）：** 失败除了给日志看的原因，还带一个类别：`TIMED_OUT`（时间到了还没有回答或没回答完）、`REJECTED`（模型或它的服务不收这样的请求，比如回 400）、`MODEL_ERROR`（模型或它的服务自己出错，或者连不上）、`INTERRUPTED`（模型还没结束，这边就被打断了，比如实例在停）。原因可能引用模型收到的内容，类别不会，所以 `sensitive` 的调用只记类别。
 - **类型都在端口里面：** 请求、对话、用量、结果都嵌套在 `ModelPort` 里。`A-2-ports` 按这个名字匹配，所以它们一起受管。`EngineArchitectureTest` 会顺着端口的方法检查这一点。
 
+真模型的适配器用哪个库，由验证 V-4 定（蓝图 17.1）：蓝图 14 选 Spring AI，哪家实测不行，那家就改用官方 SDK。记录在 [V-4](docs/verification/V-4.md)：
+
+- **OpenAI 兼容（M3-11）：** 用官方的 `openai-java`。Spring AI 在取消上不过：回答卡在半路时，停的调用自己卡住，连接也不断。
+  - 模型还在思考时，两种库原样都断不了请求，OpenAI 照样想完、照样计费。
+  - 所以适配器在 SDK 外面加一层能随时断开的 HTTP 客户端。
+- **Bedrock（M3-9）、Vertex（M3-10）：** 还没验，账号开好后各自先验。
+
 模拟模型是适配器 `engine/adapters/model-fake`，模型号 `fake`。它在进程里回答，数据不出进程，每次回答都一样：
 
 - **回答：** 编了号的几段：`Piece 1 of 8. `、`Piece 2 of 8. `……少一段或者多一段，一眼就能看出来。默认 8 段，每段之前等 50 毫秒。
