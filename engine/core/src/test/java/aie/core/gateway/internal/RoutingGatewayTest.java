@@ -43,6 +43,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
@@ -1074,6 +1075,8 @@ class RoutingGatewayTest {
                 .hasMessage("A gateway calls no model without a span for the call (M3-7-3-2)");
         assertThatThrownBy(() -> new RoutingGateway(null, models, routes, PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE))
                 .isInstanceOf(NullPointerException.class).hasMessage("A gateway needs to know how long to wait before a retry (M3-12-2)");
+        assertThatThrownBy(() -> new RoutingGateway(NO_WAIT, null, models, routes, PASSING, audit, metering, budgets, telemetry, TENANT_CALLS,
+                OUTSIDE)).isInstanceOf(NullPointerException.class).hasMessage("A gateway's breakers need a clock (M3-12-3)");
     }
 
     @Test
@@ -2360,6 +2363,307 @@ class RoutingGatewayTest {
         }
         assertThat(new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), PASSING, audit, metering,
                 budgets, telemetry, TENANT_CALLS, OUTSIDE).backoff()).isSameAs(RoutingGateway.Backoff.FULL_JITTER);
+    }
+
+    /** A gateway whose breakers tell the time by this clock (M3-12-3), and whose answers wait for no retry. */
+    private RoutingGateway breaking(AtomicLong clock, Map<String, RoutingGateway.Model> models, Map<String, Route> routes) {
+        return new RoutingGateway(NO_WAIT, clock::get, models, routes, PASSING, audit, metering, budgets, telemetry, TENANT_CALLS,
+                OUTSIDE);
+    }
+
+    /** A model that fails as a model error, with no piece, while it is down, and answers "a" when it is not. */
+    private RoutingGateway.Model downWhile(String name, AtomicBoolean down) {
+        return new RoutingGateway.Model((request, out) -> {
+            calls.add(request);
+            if (down.get()) {
+                return new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, name + " is down", 0, new ModelPort.Usage(1, 0));
+            }
+            out.text("a");
+            return DONE;
+        }, DataClass.SENSITIVE, PRICE);
+    }
+
+    /**
+     * M3-12-3: once more than half of at least 10 calls of a model in the last 60 s failed, its breaker opens. The answer
+     * whose call opened it does not try the model again, and goes on to the next model at once, with no wait. For 30 s the
+     * answers skip the model, with no call of it: no entries, no metering, no span, no metrics. Then one answer's call of
+     * it is the trial, and the breaker closes as the trial answers.
+     */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void aModelWhoseBreakerIsOpenIsSkippedUntilATrialCallAnswers(CapturedOutput output) {
+        AtomicLong clock = new AtomicLong();
+        AtomicBoolean down = new AtomicBoolean(true);
+        List<Integer> asked = new CopyOnWriteArrayList<>();
+        Gateway gateway = new RoutingGateway(retry -> {
+                    asked.add(retry);
+                    return Duration.ZERO;
+                }, clock::get, Map.of("first", downWhile("first", down), "second", model("second", DONE, "b")),
+                Map.of("chat", route("first", "second")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+        for (int answer = 0; answer < 3; answer++) {
+            assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Completed(new Usage(8, 2)));
+        }
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("first", "first", "first", "second", "first",
+                "first", "first", "second", "first", "first", "first", "second");
+        assertThat(output).doesNotContain("The breaker");
+        calls.clear();
+        asked.clear();
+
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Completed(new Usage(6, 2)));
+
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("first", "second");
+        assertThat(asked).isEmpty();
+        assertThat(output).contains("The breaker of the model first opens, as 10 of its 10 calls in the last 60 s failed as a"
+                        + " model error or ran out of time: the gateway skips the model for 30 s",
+                "The task chat does not try the model first again, as its breaker is open",
+                "The task chat goes on to the model second with the prompt chat/test/v1, as the model first failed before anything"
+                        + " of its answer went out");
+        calls.clear();
+        audited.clear();
+        metered.clear();
+        telemetry.spans.clear();
+        telemetry.counted.clear();
+
+        clock.addAndGet(Duration.ofSeconds(30).minusNanos(1).toNanos());
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Completed(new Usage(5, 2)));
+
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("second");
+        assertThat(audited).extracting(Audit.Entry::model).containsOnly("second");
+        assertThat(metered).extracting(Metering.Use::model).containsExactly("second");
+        assertThat(telemetry.spans).extracting(span -> span.model).containsExactly("second");
+        assertThat(telemetry.counted).extracting(TelemetryPort.ModelCall::model).containsExactly("second");
+        assertThat(output.getOut().lines().filter(line -> line.contains("goes on to")))
+                .as("one for each answer before, none for the answer that skipped the model").hasSize(4);
+        assertThat(output).as("the answer that skipped the model did not fail").doesNotContain("failed with the model(s)");
+        calls.clear();
+
+        clock.addAndGet(1);
+        down.set(false);
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Completed(new Usage(5, 2)));
+
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("first");
+        assertThat(output).contains("The breaker of the model first closes, as its trial call answered: the gateway calls the"
+                + " model again");
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Completed(new Usage(5, 2)));
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("first", "first");
+    }
+
+    /**
+     * M3-12-3: a trial call that fails opens the breaker again, for 30 s more, and its answer goes on to the next model with
+     * no retry. A trial whose call throws leaves the trial to the next answer's call.
+     */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void aTrialThatFailsGoesOnToTheNextModelAndOneThatThrowsLeavesTheTrialToTheNext(CapturedOutput output) {
+        AtomicLong clock = new AtomicLong();
+        AtomicBoolean throwing = new AtomicBoolean();
+        RoutingGateway.Model first = new RoutingGateway.Model((request, out) -> {
+            calls.add(request);
+            if (throwing.get()) {
+                throw new IllegalStateException("the adapter broke");
+            }
+            return new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "down", 0, new ModelPort.Usage(1, 0));
+        }, DataClass.SENSITIVE, PRICE);
+        Gateway gateway = breaking(clock, Map.of("first", first, "second", model("second", DONE, "b")),
+                Map.of("chat", route("first", "second")));
+        for (int answer = 0; answer < 4; answer++) {
+            answer(gateway, ask(gateway, "chat", "Hello"));
+        }
+        assertThat(output).contains("The breaker of the model first opens,");
+        clock.addAndGet(Breakers.OPEN_FOR.toNanos());
+        calls.clear();
+
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Completed(new Usage(6, 2)));
+
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("first", "second");
+        assertThat(output).contains("The breaker of the model first opens again, as its trial call failed as a model error or ran"
+                + " out of time: the gateway skips the model for 30 s more");
+        calls.clear();
+        clock.addAndGet(Breakers.OPEN_FOR.minusNanos(1).toNanos());
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Completed(new Usage(5, 2)));
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("second");
+        calls.clear();
+
+        clock.addAndGet(1);
+        throwing.set(true);
+        assertThatThrownBy(() -> answer(gateway, ask(gateway, "chat", "Hello"))).isInstanceOf(IllegalStateException.class)
+                .hasMessage("the adapter broke");
+        throwing.set(false);
+
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Completed(new Usage(6, 2)));
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("first", "first", "second");
+        assertThat(output.getOut().lines().filter(line -> line.contains("opens again"))).hasSize(2);
+        assertThat(output).doesNotContain("closes");
+    }
+
+    /**
+     * M3-12 decision 6: when the breaker of each model that takes the class is open, the answer fails as a model failure
+     * does, with no call at all and no usage: no entries, no metering, no span, no metrics. The log tells that the breakers
+     * skipped the models.
+     */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void anAnswerWhoseModelsAreAllSkippedFailsWithNoCall(CapturedOutput output) {
+        ModelPort.Result broke = new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "broke", 0, new ModelPort.Usage(1, 0));
+        Gateway gateway = breaking(new AtomicLong(), Map.of("first", model("first", broke), "second", model("second", broke)),
+                Map.of("chat", route("first", "second")));
+        for (int answer = 0; answer < 4; answer++) {
+            assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isInstanceOf(Failed.class);
+        }
+        assertThat(output).contains("The breaker of the model first opens,", "The breaker of the model second opens,")
+                .doesNotContain("failed with the model(s)");
+        calls.clear();
+        audited.clear();
+        metered.clear();
+        telemetry.spans.clear();
+        telemetry.counted.clear();
+
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Failed(0, new Usage(0, 0)));
+
+        assertThat(calls).isEmpty();
+        assertThat(audited).isEmpty();
+        assertThat(metered).isEmpty();
+        assertThat(telemetry.spans).isEmpty();
+        assertThat(telemetry.counted).isEmpty();
+        assertThat(output.getOut().lines().filter(line -> line.contains("No model answers"))).singleElement().asString()
+                .contains(" WARN ").endsWith("No model answers the task chat, as the breaker of each of its models that take the"
+                        + " class is open: [first, second]");
+    }
+
+    /**
+     * M3-12 decision 6: an answer that fails with a model skipped tells so in the log, whether the model skipped came before
+     * the one that failed, or after it, so that the answer had no model left to go on to.
+     */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void anAnswerThatFailsWithAModelSkippedTellsSo(CapturedOutput output) {
+        ModelPort.Result broke = new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "broke", 0, new ModelPort.Usage(1, 0));
+        ModelPort.Result refused = new ModelPort.Failed(ModelPort.Failed.Kind.REFUSED, "refused", 0, new ModelPort.Usage(2, 0));
+        Gateway gateway = breaking(new AtomicLong(), Map.of("first", model("first", broke), "second", model("second", refused),
+                "third", model("third", broke)), Map.of("opening", route("first"), "chat", route("first", "second"),
+                "late", route("third", "first")));
+        for (int answer = 0; answer < 4; answer++) {
+            answer(gateway, ask(gateway, "opening", "Hello"));
+        }
+        assertThat(output).contains("The breaker of the model first opens,");
+        calls.clear();
+
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Failed(0, new Usage(2, 0)));
+        assertThat(answer(gateway, ask(gateway, "late", "Hello"))).isEqualTo(new Failed(0, new Usage(3, 0)));
+
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("second", "third", "third", "third");
+        assertThat(output).contains(
+                "The answer to the task chat failed with the model(s) [first] skipped, as their breakers were open",
+                "The answer to the task late failed with the model(s) [first] skipped, as their breakers were open");
+        assertThat(output.getOut().lines().filter(line -> line.contains("failed with the model(s)"))).hasSize(2)
+                .allSatisfy(line -> assertThat(line).contains(" INFO "));
+    }
+
+    /**
+     * M3-12 decision 5: only a model error or a call that ran out of time counts against a model. A request it would not
+     * take, a refusal, an interrupt or a cancel counts not at all, so 12 of them leave its breaker closed.
+     */
+    @Test
+    void onlyAModelErrorOrATimeOutCountsAgainstAModel() {
+        List<ModelPort.Result> endings = new ArrayList<>();
+        for (ModelPort.Failed.Kind kind : ModelPort.Failed.Kind.values()) {
+            endings.add(new ModelPort.Failed(kind, "ended as " + kind, 0, new ModelPort.Usage(1, 0)));
+        }
+        endings.add(new ModelPort.Cancelled(new ModelPort.Usage(1, 0)));
+        for (ModelPort.Result ending : endings) {
+            calls.clear();
+            Gateway gateway = breaking(new AtomicLong(), Map.of("m", model("m", ending)), Map.of("chat", route("m")));
+            for (int answer = 0; answer < 12; answer++) {
+                answer(gateway, ask(gateway, "chat", "Hello"));
+            }
+            int made = switch (ending) {
+                // Three calls an answer, the 10th of which opens the breaker, with no retry after it; then none.
+                case ModelPort.Failed failed when failed.kind() == ModelPort.Failed.Kind.MODEL_ERROR -> 10;
+                // A call an answer, the 10th of which opens the breaker; then none.
+                case ModelPort.Failed failed when failed.kind() == ModelPort.Failed.Kind.TIMED_OUT -> 10;
+                default -> 12;
+            };
+            assertThat(calls).as(ending.toString()).hasSize(made);
+        }
+    }
+
+    /**
+     * M3-12 decision 5: an answer the output check stopped counts as the model's answer, as the model was answering, though
+     * the model, told to stop, ends as cancelled, as a real one does: 5 such answers and 6 time-outs are 6 failures of 11
+     * calls, which open the breaker.
+     */
+    @Test
+    void anAnswerTheOutputCheckStoppedCountsAsTheModelsAnswer() {
+        AtomicInteger made = new AtomicInteger();
+        RoutingGateway.Model scripted = new RoutingGateway.Model((request, out) -> {
+            calls.add(request);
+            int call = made.incrementAndGet();
+            if (call > 5 && call <= 10) {
+                out.text("a secret");
+                assertThat(request.cancellation().requested()).as("the check stopped the answer").isTrue();
+                return new ModelPort.Cancelled(new ModelPort.Usage(1, 1));
+            }
+            return new ModelPort.Failed(ModelPort.Failed.Kind.TIMED_OUT, "slow", 0, new ModelPort.Usage(1, 0));
+        }, DataClass.SENSITIVE, PRICE);
+        AtomicLong clock = new AtomicLong();
+        Gateway gateway = new RoutingGateway(NO_WAIT, clock::get, Map.of("m", scripted), Map.of("chat", route("m")),
+                outputs((task, mode, instructions) -> stoppingAt("secret", new ArrayList<>())), audit, metering, budgets, telemetry,
+                TENANT_CALLS, OUTSIDE);
+        List<Result> results = new ArrayList<>();
+
+        for (int answer = 0; answer < 12; answer++) {
+            results.add(answer(gateway, ask(gateway, "chat", "Hello")));
+        }
+
+        assertThat(results.subList(5, 10)).allSatisfy(result -> assertThat(result).isInstanceOf(Gateway.OutputBlocked.class));
+        assertThat(calls).as("the 12th answer skips the model").hasSize(11);
+        assertThat(results.get(11)).isEqualTo(new Failed(0, new Usage(0, 0)));
+    }
+
+    /** M3-12 decision 5: each gateway's breakers are its own, as each instance has its own gateway: they share nothing. */
+    @Test
+    void eachGatewayHasBreakersOfItsOwn() {
+        ModelPort.Result slow = new ModelPort.Failed(ModelPort.Failed.Kind.TIMED_OUT, "slow", 0, new ModelPort.Usage(1, 0));
+        Map<String, RoutingGateway.Model> models = Map.of("m", model("m", slow));
+        AtomicLong clock = new AtomicLong();
+        Gateway one = breaking(clock, models, Map.of("chat", route("m")));
+        Gateway other = breaking(clock, models, Map.of("chat", route("m")));
+        for (int answer = 0; answer < 10; answer++) {
+            answer(one, ask(one, "chat", "Hello"));
+        }
+        calls.clear();
+
+        answer(one, ask(one, "chat", "Hello"));
+        answer(other, ask(other, "chat", "Hello"));
+
+        assertThat(calls).as("only the other gateway calls the model").hasSize(1);
+    }
+
+    /**
+     * M3-12-3: a model whose breaker other answers opened while this answer waited to try it again is skipped then, and the
+     * next model has retries of its own, as it has after a model the answer gave up on.
+     */
+    @Test
+    void aModelSkippedAfterTheWaitForItsRetryLeavesTheNextModelItsOwnRetries() {
+        ModelPort.Result broke = new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "broke", 0, new ModelPort.Usage(1, 0));
+        AtomicReference<Gateway> gateway = new AtomicReference<>();
+        AtomicBoolean waited = new AtomicBoolean();
+        gateway.set(new RoutingGateway(retry -> {
+                    // While the answer waits for its first retry, three others fail the first model nine times more.
+                    if (!waited.getAndSet(true)) {
+                        for (int answer = 0; answer < 3; answer++) {
+                            answer(gateway.get(), ask(gateway.get(), "opening", "Hello"));
+                        }
+                    }
+                    return Duration.ZERO;
+                }, () -> 0L, Map.of("first", model("first", broke), "second", model("second", broke)),
+                Map.of("chat", route("first", "second"), "opening", route("first")), PASSING, audit, metering, budgets, telemetry,
+                TENANT_CALLS, OUTSIDE));
+
+        assertThat(answer(gateway.get(), ask(gateway.get(), "chat", "Hello"))).isEqualTo(new Failed(0, new Usage(4, 0)));
+
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("first", "first", "first", "first", "first",
+                "first", "first", "first", "first", "first", "second", "second", "second");
     }
 
     /** Sleeps on a model's thread, as a slow model takes its time. */

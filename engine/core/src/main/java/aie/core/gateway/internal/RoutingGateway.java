@@ -12,6 +12,7 @@ import aie.ports.ModelPort;
 import aie.ports.TelemetryPort;
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -27,6 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -54,7 +56,10 @@ import org.slf4j.MDC;
  * error or a request its model would not take, leaves the answer to the next model of the route that takes the class,
  * within the time the route gives one answer (blueprint 8.6, M3-12-1); each such call is a call of its own, with its own
  * entries, metering, span and metrics. A model error leaves it to the same model again first, at most twice, after a
- * random wait of up to 0.5 s before the first retry and 1 s before the second, which a stop cuts short (M3-12-2).
+ * random wait of up to 0.5 s before the first retry and 1 s before the second, which a stop cuts short (M3-12-2). Each
+ * model has a breaker on this instance (M3-12-3): once more than half of at least 10 calls of it in the last 60 s failed
+ * as model errors or ran out of time, answers skip it for 30 s and go on to the next model of the route; then one trial
+ * call tells whether it is called again.
  */
 public final class RoutingGateway implements Gateway {
 
@@ -106,6 +111,8 @@ public final class RoutingGateway implements Gateway {
     private final BooleanSupplier insideTx;
     /** How long an answer waits before it tries its model again (M3-12-2). */
     private final Backoff backoff;
+    /** Each model's breaker on this instance (M3-12-3). */
+    private final Breakers breakers;
 
     /**
      * A gateway that waits at random before a retry, by full jitter (M3-12 decision 2).
@@ -130,7 +137,17 @@ public final class RoutingGateway implements Gateway {
     /** A gateway that waits before a retry as this backoff says, for tests that may not wait at random (M3-12-2). */
     RoutingGateway(Backoff backoff, Map<String, Model> models, Map<String, Route> routes, Checks checks, Audit audit,
             Metering metering, Budgets budgets, TelemetryPort telemetry, int tenantCalls, BooleanSupplier insideTx) {
+        this(backoff, System::nanoTime, models, routes, checks, audit, metering, budgets, telemetry, tenantCalls, insideTx);
+    }
+
+    /**
+     * A gateway whose breakers tell the time by this clock, in nanoseconds as {@link System#nanoTime}, for tests that may
+     * not wait 30 s (M3-12-3).
+     */
+    RoutingGateway(Backoff backoff, LongSupplier clock, Map<String, Model> models, Map<String, Route> routes, Checks checks,
+            Audit audit, Metering metering, Budgets budgets, TelemetryPort telemetry, int tenantCalls, BooleanSupplier insideTx) {
         Objects.requireNonNull(backoff, "A gateway needs to know how long to wait before a retry (M3-12-2)");
+        Objects.requireNonNull(clock, "A gateway's breakers need a clock (M3-12-3)");
         Objects.requireNonNull(checks, "A gateway calls no model without the trust layer's checks (A-15)");
         Objects.requireNonNull(audit, "A gateway calls no model without the trust layer's audit (blueprint 9.4)");
         Objects.requireNonNull(metering, "A gateway calls no model without metering (M3-6-1)");
@@ -161,6 +178,7 @@ public final class RoutingGateway implements Gateway {
         this.tenantCalls = tenantCalls;
         this.insideTx = insideTx;
         this.backoff = backoff;
+        this.breakers = new Breakers(clock, this.models.keySet());
     }
 
     /** How long its answers wait before a retry. */
@@ -255,21 +273,53 @@ public final class RoutingGateway implements Gateway {
      * The answer, once it holds a place of its tenant: the place goes back when it returns, however it returns. It goes to
      * the first model of the route that takes the call's class (M3-3-2). After a call that failed before anything of its
      * answer went out, it tries the same model again (M3-12-2), or goes on to the next model that takes the class, in the
-     * route's order (M3-12-1), as {@link #after} says; each model has retries of its own. The turns are masked once for
-     * all of its calls. The route's time is the whole answer's (M3-12 decision 3): its first call gets all of it, and each
-     * later call what is left, the waits before retries spent. The result is the last call's, with the usage of all of
-     * them.
+     * route's order (M3-12-1), as {@link #after} says; each model has retries of its own. A model whose breaker is open is
+     * skipped, with no call, for the next one (M3-12-3); each call that its breaker lets through counts in it as it went.
+     * The turns are masked once for all of its calls. The route's time is the whole answer's (M3-12 decision 3): its first
+     * call gets all of it, and each later call what is left, the waits before retries spent. The result is the last call's,
+     * with the usage of all of them. Once no model is left that a breaker lets through, the answer ends as the last call
+     * ended, or as failed with no call at all (M3-12 decision 6); the log tells the models skipped whenever an answer
+     * fails.
      */
     private Result answer(Request request, Output output, Route route, Receipt question) {
         List<String> candidates = taking(route, request.dataClass());
         List<ModelPort.Turn> shown = request.turns().stream().map(this::masked).toList();
         Deadline deadline = new Deadline(route.timeout());
         Usage spent = new Usage(0, 0);
+        List<String> skipped = new ArrayList<>();
+        Call last = null;
+        String lastModel = null;
         int at = 0;
         int retries = 0;
         while (true) {
+            Breakers.Permit permit = null;
+            while (at < candidates.size() && (permit = breakers.enter(candidates.get(at))) == null) {
+                LOG.debug("The task {} skips the model {}, as its breaker is open", request.task(), candidates.get(at));
+                skipped.add(candidates.get(at));
+                at++;
+                retries = 0;
+            }
+            if (permit == null) {
+                if (last == null) {
+                    LOG.warn("No model answers the task {}, as the breaker of each of its models that take the class is open: {}",
+                            request.task(), skipped);
+                    return new Failed(0, spent);
+                }
+                return ended(request, withUsage(last.result(), spent), skipped);
+            }
             String model = candidates.get(at);
-            Call call = call(request, output, route, question, model, shown, deadline);
+            if (lastModel != null && !lastModel.equals(model)) {
+                LOG.info("The task {} goes on to the model {} with the prompt {}, as the model {} failed before anything of its"
+                        + " answer went out", request.task(), model, route.prompts().get(model).id(), lastModel);
+            }
+            Call call = null;
+            try {
+                call = call(request, output, route, question, model, shown, deadline);
+            } finally {
+                permit.end(call == null ? Breakers.Outcome.NEITHER : health(call));
+            }
+            last = call;
+            lastModel = model;
             spent = new Usage(spent.inputTokens() + call.result().usage().inputTokens(),
                     spent.outputTokens() + call.result().usage().outputTokens());
             String next = at + 1 < candidates.size() ? candidates.get(at + 1) : null;
@@ -280,10 +330,37 @@ public final class RoutingGateway implements Gateway {
                     retries = 0;
                 }
                 case END -> {
-                    return withUsage(call.result(), spent);
+                    return ended(request, withUsage(call.result(), spent), skipped);
                 }
             }
         }
+    }
+
+    /**
+     * How a call went for its model's breaker (M3-12 decision 5): the model answered when it completed, or when the output
+     * check stopped what it wrote, however the model then ended; it failed as a model error or once its time ran out; a
+     * request it would not take, a refusal, an interrupt or a cancel tells nothing of its service.
+     */
+    private static Breakers.Outcome health(Call call) {
+        if (call.result() instanceof OutputBlocked) {
+            return Breakers.Outcome.ANSWERED;
+        }
+        return switch (call.outcome()) {
+            case ModelPort.Completed done -> Breakers.Outcome.ANSWERED;
+            case ModelPort.Failed failed when failed.kind() == ModelPort.Failed.Kind.MODEL_ERROR
+                    || failed.kind() == ModelPort.Failed.Kind.TIMED_OUT -> Breakers.Outcome.FAILED;
+            case ModelPort.Failed failed -> Breakers.Outcome.NEITHER;
+            case ModelPort.Cancelled cancelled -> Breakers.Outcome.NEITHER;
+        };
+    }
+
+    /** The answer's result; when it failed, the log tells the models it skipped, as their breakers were open (M3-12-3). */
+    private static Result ended(Request request, Result result, List<String> skipped) {
+        if (result instanceof Failed && !skipped.isEmpty()) {
+            LOG.info("The answer to the task {} failed with the model(s) {} skipped, as their breakers were open", request.task(),
+                    skipped);
+        }
+        return result;
     }
 
     /** What an answer does after a call (M3-12-1, M3-12-2). */
@@ -301,9 +378,10 @@ public final class RoutingGateway implements Gateway {
      * would not take (M3-12 decision 1), with nothing of its answer gone out to the caller, so the caller never gets two
      * answers, leaves the answer to another call: a refusal is an answer of its own, the time is up after a time-out, and
      * an interrupt is this side's. A model error goes to the same model again while it has retries left (M3-12-2), after
-     * the backoff's wait; a request the model would not take, and a model error once the retries are spent, go to the
-     * next model (M3-12-1), when there is one. Neither while the caller asks the answer to stop, as the instance does too
-     * when it stops, or the thread is interrupted; nor once the answer's time is up, or would be before the wait ends; a
+     * the backoff's wait, unless the model's breaker is open by now (M3-12-3); a request the model would not take, and a
+     * model error once the retries are spent or the breaker open, go to the next model (M3-12-1), when there is one, which
+     * the log tells once a breaker lets it through. Neither while the caller asks the answer to stop, as the instance does
+     * too when it stops, or the thread is interrupted; nor once the answer's time is up, or would be before the wait ends; a
      * stop during the wait ends the answer too. Each of these is logged by the task and the models, never a text.
      */
     private Then after(Request request, Call call, String model, int retries, String next, Route route, Deadline deadline) {
@@ -312,6 +390,10 @@ public final class RoutingGateway implements Gateway {
             return Then.END;
         }
         boolean again = failed.kind() == ModelPort.Failed.Kind.MODEL_ERROR && retries < RETRIES;
+        if (again && breakers.skips(model)) {
+            LOG.info("The task {} does not try the model {} again, as its breaker is open", request.task(), model);
+            again = false;
+        }
         if (!again && next == null) {
             return Then.END;
         }
@@ -325,8 +407,6 @@ public final class RoutingGateway implements Gateway {
             return Then.END;
         }
         if (!again) {
-            LOG.info("The task {} goes on to the model {} with the prompt {}, as the model {} failed before anything of its"
-                    + " answer went out", request.task(), next, route.prompts().get(next).id(), model);
             return Then.NEXT;
         }
         Duration wait = backoff.before(retries + 1);

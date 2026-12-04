@@ -151,6 +151,38 @@ class ModelsTest {
     }
 
     /**
+     * M3-12-3: the dev pack's stand-in, down for four answers, fails ten calls, the last of which opens its breaker; the
+     * next answer skips it, with no call of it, and its fallback answers. Another gateway, as another instance has, still
+     * calls the stand-in: its breakers are its own.
+     */
+    @Test
+    void theDevPacksStandInIsSkippedOnceItsBreakerOpens() {
+        List<Metering.Use> metered = new ArrayList<>();
+        Gateway gateway = gateway(DEV, metered::add, TestApi.TELEMETRY, TestApi.TENANT_CALLS);
+        for (int answer = 0; answer < 4; answer++) {
+            assertThat(answered(gateway, "[fake down=fake pieces=2 delay=1ms] Hello")).isInstanceOf(Completed.class);
+        }
+        assertThat(metered).extracting(Metering.Use::model).filteredOn(FakeModel.MODEL::equals).hasSize(10);
+        metered.clear();
+        String said = "[fake pieces=2 delay=1ms] Hello";
+
+        Result result = answered(gateway, said);
+
+        assertThat(result).isEqualTo(new Completed(new Usage(said.length(), 28)));
+        assertThat(metered).extracting(Metering.Use::model).containsExactly(FAKE_BACKUP);
+        metered.clear();
+        assertThat(answered(gateway(DEV, metered::add, TestApi.TELEMETRY, TestApi.TENANT_CALLS), said))
+                .isEqualTo(new Completed(new Usage(said.length(), 28)));
+        assertThat(metered).extracting(Metering.Use::model).containsExactly(FakeModel.MODEL);
+    }
+
+    /** The gateway's answer to the user's text, checked by the gateway first. */
+    private static Result answered(Gateway gateway, String said) {
+        return gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, said)), () -> false, DataClass.PUBLIC,
+                (Checked) gateway.checkInput(TestApi.CALLER, Answers.TASK, said), "msg_1"), piece -> { });
+    }
+
+    /**
      * M3-11-2: the jp pack answers customer chat through OpenAI's API, at the address and with the key that the settings
      * of the model's deployment give, the address even with spaces around it and the key in base64 even with the line
      * break that echo adds. The request carries the pack's options and the gpt prompt, and the call is metered by the
