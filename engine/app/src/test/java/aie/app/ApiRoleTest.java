@@ -1236,11 +1236,11 @@ class ApiRoleTest {
     }
 
     /**
-     * M3-12-1 on the real api and the dev pack: when the route's first model is down, the answer goes on to its fallback,
-     * and the caller gets that answer as any other. The audit has both calls, each before and at its end, with the
-     * request's ID; the usage report has both models, the one that was down at nothing used; the message's usage is the
-     * fallback's, as the model that was down used nothing. The gateway's lines of the request tell the failure and where
-     * the answer went next.
+     * M3-12-1 and M3-12-2 on the real api and the dev pack: when the route's first model is down, it is tried twice more,
+     * and then the answer goes on to its fallback, and the caller gets that answer as any other. The audit has every call,
+     * each before and at its end, with the request's ID; the usage report has both models, the one that was down at
+     * nothing used; the message's usage is the fallback's, as the model that was down used nothing. The gateway's lines of
+     * the request tell each failure, each retry and where the answer went next.
      */
     @Test
     void anAnswerGoesOnToTheFallbackWhenTheFirstModelIsDown(CapturedOutput output) throws Exception {
@@ -1263,14 +1263,20 @@ class ApiRoleTest {
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT concat_ws(' ', request_id, event, model, prompt) FROM engine.trust_audit_records"
                 + " WHERE conv_id = '" + id + "' ORDER BY created_at")).containsExactly(
                 request + " model_called fake customer_chat/fake/v1", request + " failed fake customer_chat/fake/v1",
+                request + " model_called fake customer_chat/fake/v1", request + " failed fake customer_chat/fake/v1",
+                request + " model_called fake customer_chat/fake/v1", request + " failed fake customer_chat/fake/v1",
                 request + " model_called fake/backup customer_chat/fake/v1", request + " completed fake/backup customer_chat/fake/v1");
         assertThat(JSON.readValue(usageOf(key, "").body(), UsageReport.class).getByModel())
                 .extracting(use -> use.getModel() + " " + use.getInputTokens() + " " + use.getOutputTokens())
                 .containsExactly("fake 0 0", "fake/backup " + said.length() + " " + answer.getText().length());
         List<String> lines = output.getAll().lines().filter(line -> line.contains("] [" + request + "] ")).toList();
-        assertThat(lines).filteredOn(line -> line.contains("The model fake failed")).singleElement().asString().contains(" WARN ",
-                "The model fake failed the task customer_chat with the prompt customer_chat/fake/v1 after 0 piece(s): MODEL_ERROR"
-                        + " (The fake model fake was told it is down)");
+        assertThat(lines).filteredOn(line -> line.contains("The model fake failed")).hasSize(3).allSatisfy(line -> assertThat(line)
+                .contains(" WARN ", "The model fake failed the task customer_chat with the prompt customer_chat/fake/v1 after 0 piece(s):"
+                        + " MODEL_ERROR (The fake model fake was told it is down)"));
+        assertThat(lines).filteredOn(line -> line.contains("tries the model fake again")).hasSize(2).satisfiesExactly(
+                line -> assertThat(line).contains(" INFO ", "The task customer_chat tries the model fake again after ",
+                        " ms, retry 1 of 2, as it failed before anything of its answer went out"),
+                line -> assertThat(line).contains(" INFO ", " ms, retry 2 of 2, as it failed before anything of its answer went out"));
         assertThat(lines).filteredOn(line -> line.contains("goes on to")).singleElement().asString().contains(" INFO ",
                 "The task customer_chat goes on to the model fake/backup with the prompt customer_chat/fake/v1, as the model fake"
                         + " failed before anything of its answer went out");

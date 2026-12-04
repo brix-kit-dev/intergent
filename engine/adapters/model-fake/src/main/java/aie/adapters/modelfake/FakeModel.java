@@ -2,8 +2,11 @@ package aie.adapters.modelfake;
 
 import aie.ports.ModelPort;
 import java.time.Duration;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -20,6 +23,10 @@ import java.util.stream.Collectors;
  *   <li>{@code pieces}: how many, 1 to 1000;
  *   <li>{@code delay}: the wait before each piece, such as {@code 200ms} or {@code 2s}, up to 60 seconds;
  *   <li>{@code fail-after}: fail after that many pieces, as a model error;
+ *   <li>{@code fail-first}: the first that many calls it gets with the same turns fail at once, before any piece, as a
+ *       model error that used nothing, as a service does that answers 503 for a while; the next call answers as the rest
+ *       of the bracket says, and the count starts over, so that a test can see the gateway try a model again (M3-12-2).
+ *       It keeps count for the latest 100 conversations it failed;
  *   <li>{@code hang-after}: stop after that many pieces until the answer is cancelled or times out;
  *   <li>{@code echo=instructions}: answer with the instructions the gateway sent, as one piece, so that a test can see
  *       which prompt reached the model (M3-2);
@@ -37,7 +44,8 @@ import java.util.stream.Collectors;
  *       a service that cannot be reached does; one of another ID reads the rest of the bracket as usual, so that a test
  *       can see the gateway go on to the next model of a route (M3-12-1).
  * </ul>
- * It counts the turns as its input, not the instructions.
+ * {@code down} comes before {@code fail-first}, which comes before the rest. It counts the turns as its input, not the
+ * instructions.
  * A bracket it cannot read fails the answer as rejected, and its reason says why, quoting the bracket.
  */
 public final class FakeModel implements ModelPort {
@@ -51,6 +59,8 @@ public final class FakeModel implements ModelPort {
     static final int PIECES = 8;
     static final Duration DELAY = Duration.ofMillis(50);
     private static final int MAX_PIECES = 1000;
+    /** The most calls {@code fail-first} fails for one conversation. */
+    private static final int MAX_FAILING = 100;
     private static final Duration MAX_DELAY = Duration.ofSeconds(60);
     /** How often a wait looks at the cancel and the clock, which bounds how late a cancel is noticed. */
     private static final Duration SLICE = Duration.ofMillis(10);
@@ -59,9 +69,16 @@ public final class FakeModel implements ModelPort {
     private static final Pattern DURATION = Pattern.compile("(\\d{1,6})(ms|s)");
     /** A model's ID as the registry writes it (blueprint 8.3), which {@code down} names. */
     private static final Pattern ID = Pattern.compile("[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)?");
+    /** For how many conversations at most it keeps count of the calls {@code fail-first} failed. */
+    static final int REMEMBERED = 100;
 
     private final String model;
     private final Duration delay;
+    /**
+     * How many calls {@code fail-first} failed so far, by the turns they had, the latest last: a conversation is
+     * forgotten once a call of it answers, or once {@link #REMEMBERED} later ones came.
+     */
+    private final Map<List<Turn>, Integer> failedFirst = new LinkedHashMap<>();
 
     /** The model {@link #MODEL}. */
     public FakeModel() {
@@ -103,6 +120,11 @@ public final class FakeModel implements ModelPort {
         }
         if (model.equals(settings.down())) {
             return new Failed(Failed.Kind.MODEL_ERROR, "The fake model " + model + " was told it is down", 0, new Usage(0, 0));
+        }
+        int failing = settings.failFirst() < 0 ? 0 : failing(request.turns(), settings.failFirst());
+        if (failing > 0) {
+            return new Failed(Failed.Kind.MODEL_ERROR, "The fake model " + model + " was told to fail its first "
+                    + settings.failFirst() + " calls, and this is call " + failing, 0, new Usage(0, 0));
         }
         if (settings.echo() != Echo.NOTHING) {
             String echoed = switch (settings.echo()) {
@@ -153,6 +175,25 @@ public final class FakeModel implements ModelPort {
             }
         }
         return new Completed(new Usage(input, written));
+    }
+
+    /**
+     * Counts a call with these turns against {@code fail-first}: the call's number among those that fail, from 1, or 0
+     * for the call that answers, after which the count starts over.
+     */
+    private synchronized int failing(List<Turn> turns, int first) {
+        Integer failed = failedFirst.remove(turns);
+        int call = (failed == null ? 0 : failed) + 1;
+        if (call > first) {
+            return 0;
+        }
+        failedFirst.put(List.copyOf(turns), call);
+        if (failedFirst.size() > REMEMBERED) {
+            Iterator<List<Turn>> eldest = failedFirst.keySet().iterator();
+            eldest.next();
+            eldest.remove();
+        }
+        return call;
     }
 
     private String lastUserTurn(Request request) {
@@ -209,13 +250,13 @@ public final class FakeModel implements ModelPort {
     }
 
     /** What one bracket asks for. A count of -1 means it does not ask for that; so does a null model that is down. */
-    private record Settings(int pieces, Duration delay, int failAfter, int hangAfter, int leakAfter, Echo echo, boolean contact,
-            String down) {
+    private record Settings(int pieces, Duration delay, int failAfter, int failFirst, int hangAfter, int leakAfter, Echo echo,
+            boolean contact, String down) {
 
         static Settings read(String said, Duration delay) {
             Matcher bracket = BRACKET.matcher(said);
             if (!bracket.find()) {
-                return new Settings(PIECES, delay, -1, -1, -1, Echo.NOTHING, false, null);
+                return new Settings(PIECES, delay, -1, -1, -1, -1, Echo.NOTHING, false, null);
             }
             String inside = bracket.group(1) == null ? "" : bracket.group(1).trim();
             if (bracket.find()) {
@@ -223,6 +264,7 @@ public final class FakeModel implements ModelPort {
             }
             int pieces = PIECES;
             int failAfter = -1;
+            int failFirst = -1;
             int hangAfter = -1;
             int leakAfter = -1;
             boolean contact = false;
@@ -242,16 +284,17 @@ public final class FakeModel implements ModelPort {
                     case "pieces" -> pieces = count(value, 1, MAX_PIECES, "pieces");
                     case "delay" -> wait = duration(value);
                     case "fail-after" -> failAfter = count(value, 0, MAX_PIECES, "fail-after");
+                    case "fail-first" -> failFirst = count(value, 1, MAX_FAILING, "fail-first");
                     case "hang-after" -> hangAfter = count(value, 0, MAX_PIECES, "hang-after");
                     case "leak-after" -> leakAfter = count(value, 0, MAX_PIECES, "leak-after");
                     case "say" -> contact = say(value);
                     case "echo" -> echo = echo(value);
                     case "down" -> down = model(value);
-                    default -> throw new IllegalArgumentException("The fake model knows pieces, delay, fail-after, hang-after,"
-                            + " leak-after, echo, say and down, not " + setting.group(1));
+                    default -> throw new IllegalArgumentException("The fake model knows pieces, delay, fail-after, fail-first,"
+                            + " hang-after, leak-after, echo, say and down, not " + setting.group(1));
                 }
             }
-            return new Settings(pieces, wait, failAfter, hangAfter, leakAfter, echo, contact, down);
+            return new Settings(pieces, wait, failAfter, failFirst, hangAfter, leakAfter, echo, contact, down);
         }
 
         private static String model(String value) {

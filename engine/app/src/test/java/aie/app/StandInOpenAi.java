@@ -8,15 +8,18 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
  * An OpenAI-compatible chat completions API on a local port, for the tests that wire the engine to one (M3-11-2). It
  * answers every request with the same short stream and the usage it counts, and keeps what each request sent; or, for a
- * model it is told is gone, with OpenAI's 404 for a model it does not have (M3-12-1). The adapter's own contract tests
- * (A-9) run against a fuller fake in its module.
+ * model it is told is gone, with OpenAI's 404 for a model it does not have (M3-12-1); or, for the first requests for a
+ * model it is told is busy, with a 503 (M3-12-2). The adapter's own contract tests (A-9) run against a fuller fake in its
+ * module.
  */
 final class StandInOpenAi implements AutoCloseable {
 
@@ -33,8 +36,17 @@ final class StandInOpenAi implements AutoCloseable {
     private static final String MODEL_NOT_FOUND = "{\"error\":{\"message\":\"The model does not exist or you do not have access to it.\","
             + "\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"model_not_found\"}}";
 
+    /**
+     * What OpenAI answers, with 503, when it cannot take a request for a while. It sends no Retry-After, as one of 0 would
+     * have OkHttp send the request again at once by itself.
+     */
+    private static final String OVERLOADED = "{\"error\":{\"message\":\"The server is overloaded or not ready yet.\","
+            + "\"type\":\"server_error\",\"param\":null,\"code\":null}}";
+
     private final HttpServer server;
     private final List<Received> received = new CopyOnWriteArrayList<>();
+    /** How many requests for each busy model it still answers with 503. */
+    private final Map<String, Integer> busyFor = new ConcurrentHashMap<>();
 
     /** One that has every model. */
     StandInOpenAi() throws IOException {
@@ -43,6 +55,15 @@ final class StandInOpenAi implements AutoCloseable {
 
     /** One that answers 404 for the models of these names, as OpenAI does for one it does not have (M3-12-1). */
     StandInOpenAi(Set<String> gone) throws IOException {
+        this(gone, Map.of());
+    }
+
+    /**
+     * One that answers 404 for the models of the names gone, and 503 for as many of the first requests for each busy
+     * model as it says, as OpenAI does while it cannot take them (M3-12-2).
+     */
+    StandInOpenAi(Set<String> gone, Map<String, Integer> busy) throws IOException {
+        busyFor.putAll(busy);
         JsonMapper json = JsonMapper.builder().build();
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/", exchange -> {
@@ -50,10 +71,18 @@ final class StandInOpenAi implements AutoCloseable {
                 String body = new String(exchange.getRequestBody().readAllBytes(), UTF_8);
                 received.add(new Received(exchange.getRequestMethod(), exchange.getRequestURI().getPath(),
                         exchange.getRequestHeaders().getFirst("Authorization"), body));
-                if (gone.contains(json.readTree(body).path("model").asString())) {
+                String model = json.readTree(body).path("model").asString();
+                if (gone.contains(model)) {
                     byte[] error = MODEL_NOT_FOUND.getBytes(UTF_8);
                     exchange.getResponseHeaders().set("Content-Type", "application/json");
                     exchange.sendResponseHeaders(404, error.length);
+                    exchange.getResponseBody().write(error);
+                    return;
+                }
+                if (busyFor.computeIfPresent(model, (name, count) -> count - 1) instanceof Integer left && left >= 0) {
+                    byte[] error = OVERLOADED.getBytes(UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(503, error.length);
                     exchange.getResponseBody().write(error);
                     return;
                 }

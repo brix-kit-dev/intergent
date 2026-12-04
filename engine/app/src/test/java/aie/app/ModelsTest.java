@@ -109,7 +109,8 @@ class ModelsTest {
 
     /**
      * M3-12-1: the dev pack's route goes on to fake/backup when fake is down, so that tests and demos see a fallback: fake
-     * fails at once and used nothing, and fake/backup answers the question. Each call is metered on its own.
+     * fails at once and used nothing, each of the three times it is asked (M3-12-2), and fake/backup answers the question.
+     * Each call is metered on its own.
      */
     @Test
     void theDevPackGoesOnToTheStandInsFallback() {
@@ -124,7 +125,29 @@ class ModelsTest {
         assertThat(String.join("", pieces)).isEqualTo("Piece 1 of 2. Piece 2 of 2. ");
         assertThat(result).isEqualTo(new Completed(new Usage(said.length(), 28)));
         assertThat(metered).extracting(Metering.Use::model, Metering.Use::inputTokens, Metering.Use::outputTokens)
-                .containsExactly(tuple(FakeModel.MODEL, 0L, 0L), tuple(FAKE_BACKUP, (long) said.length(), 28L));
+                .containsExactly(tuple(FakeModel.MODEL, 0L, 0L), tuple(FakeModel.MODEL, 0L, 0L), tuple(FakeModel.MODEL, 0L, 0L),
+                        tuple(FAKE_BACKUP, (long) said.length(), 28L));
+    }
+
+    /**
+     * M3-12-2: the dev pack's stand-in, told to fail its first two calls as a busy service does, is tried again and
+     * answers the third time; its fallback is not asked. Each call is metered on its own.
+     */
+    @Test
+    void theDevPacksStandInIsTriedAgainWhenItFails() {
+        List<Metering.Use> metered = new ArrayList<>();
+        Gateway gateway = gateway(DEV, metered::add, TestApi.TELEMETRY, TestApi.TENANT_CALLS);
+        String said = "[fake fail-first=2 pieces=2 delay=1ms] Hello";
+        List<String> pieces = new ArrayList<>();
+
+        Result result = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, said)), () -> false, DataClass.PUBLIC,
+                (Checked) gateway.checkInput(TestApi.CALLER, Answers.TASK, said), "msg_1"), pieces::add);
+
+        assertThat(String.join("", pieces)).isEqualTo("Piece 1 of 2. Piece 2 of 2. ");
+        assertThat(result).isEqualTo(new Completed(new Usage(said.length(), 28)));
+        assertThat(metered).extracting(Metering.Use::model, Metering.Use::inputTokens, Metering.Use::outputTokens)
+                .containsExactly(tuple(FakeModel.MODEL, 0L, 0L), tuple(FakeModel.MODEL, 0L, 0L),
+                        tuple(FakeModel.MODEL, (long) said.length(), 28L));
     }
 
     /**
@@ -203,6 +226,36 @@ class ModelsTest {
                     .containsExactly(tuple(GPT, 0L, 0L), tuple(GPT_FALLBACK, StandInOpenAi.INPUT_TOKENS, StandInOpenAi.OUTPUT_TOKENS));
             assertThat(metered.get(0).cost()).isEqualByComparingTo("0");
             assertThat(metered.get(1).cost()).isEqualByComparingTo("0.0000156");
+        }
+    }
+
+    /**
+     * M3-12-2: the jp pack's model, whose service answers 503 twice as OpenAI does while it cannot take a request, is
+     * tried again through its adapter, with the same request, and answers the third time; the fallback is not asked. Each
+     * call is metered on its own, the two that failed at nothing.
+     */
+    @Test
+    void theJpPackTriesItsModelAgainWhileItsServiceIsBusy() throws IOException {
+        RegionPack jp = RegionPacks.read("jp");
+        JsonMapper json = JsonMapper.builder().build();
+        List<Metering.Use> metered = new ArrayList<>();
+        try (StandInOpenAi api = new StandInOpenAi(Set.of(), Map.of("gpt-6-luna", 2));
+                Models.Adapters adapters = adapters(jp, api.baseUrl(), base64(KEY))) {
+            Gateway gateway = Models.gateway(jp, adapters, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
+                    TestApi.TENANT_CALLS, () -> false);
+            List<String> pieces = new ArrayList<>();
+
+            Result result = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, "Hello")), () -> false,
+                    DataClass.PUBLIC, hello(gateway), "msg_1"), pieces::add);
+
+            assertThat(result).isEqualTo(new Completed(new Usage(StandInOpenAi.INPUT_TOKENS, StandInOpenAi.OUTPUT_TOKENS)));
+            assertThat(String.join("", pieces)).isEqualTo(String.join("", StandInOpenAi.PIECES));
+            List<JsonNode> bodies = api.received().stream().map(request -> json.readTree(request.body())).toList();
+            assertThat(bodies).hasSize(3).allSatisfy(body -> assertThat(body).isEqualTo(bodies.get(0)));
+            assertThat(bodies.get(0).get("model").asString()).isEqualTo("gpt-6-luna");
+            assertThat(metered).extracting(Metering.Use::model, Metering.Use::inputTokens, Metering.Use::outputTokens)
+                    .containsExactly(tuple(GPT, 0L, 0L), tuple(GPT, 0L, 0L), tuple(GPT, StandInOpenAi.INPUT_TOKENS,
+                            StandInOpenAi.OUTPUT_TOKENS));
         }
     }
 

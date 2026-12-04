@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -52,7 +53,8 @@ import org.slf4j.MDC;
  * metrics, by its tenant, task and model (M3-7-4-1). A call that fails before anything of its answer went out, as a model
  * error or a request its model would not take, leaves the answer to the next model of the route that takes the class,
  * within the time the route gives one answer (blueprint 8.6, M3-12-1); each such call is a call of its own, with its own
- * entries, metering, span and metrics. Retries are not here yet.
+ * entries, metering, span and metrics. A model error leaves it to the same model again first, at most twice, after a
+ * random wait of up to 0.5 s before the first retry and 1 s before the second, which a stop cuts short (M3-12-2).
  */
 public final class RoutingGateway implements Gateway {
 
@@ -76,6 +78,17 @@ public final class RoutingGateway implements Gateway {
      */
     private static final Set<ModelPort.Failed.Kind> FALLING_BACK =
             EnumSet.of(ModelPort.Failed.Kind.MODEL_ERROR, ModelPort.Failed.Kind.REJECTED);
+    /**
+     * How many times one answer tries a model again after a model error (M3-12 decision 2), so 3 calls of it at most. A
+     * request the model would not take is not tried again: it goes to the next model at once.
+     */
+    static final int RETRIES = 2;
+    /** The wait before a retry is at most this, doubled with each retry: 0.5 s before the first, 1 s before the second. */
+    private static final Duration BASE_WAIT = Duration.ofMillis(250);
+    /** The longest wait before any retry. */
+    private static final Duration LONGEST_WAIT = Duration.ofSeconds(2);
+    /** How often a wait before a retry looks whether the answer is to stop. */
+    private static final Duration LOOK = Duration.ofMillis(10);
 
     private final Map<String, Model> models;
     private final Map<String, Route> routes;
@@ -91,8 +104,12 @@ public final class RoutingGateway implements Gateway {
     /** The places each tenant holds among the calls under way here, for every tenant that holds any (M3-6-3). */
     private final ConcurrentHashMap<String, Integer> placesHeld = new ConcurrentHashMap<>();
     private final BooleanSupplier insideTx;
+    /** How long an answer waits before it tries its model again (M3-12-2). */
+    private final Backoff backoff;
 
     /**
+     * A gateway that waits at random before a retry, by full jitter (M3-12 decision 2).
+     *
      * @param models the registry: each model's ID, the adapter that calls it and the highest class it takes
      * @param routes each task's route
      * @param checks the trust layer's checks on the way to the model and back (A-15)
@@ -107,6 +124,13 @@ public final class RoutingGateway implements Gateway {
      */
     public RoutingGateway(Map<String, Model> models, Map<String, Route> routes, Checks checks, Audit audit, Metering metering,
             Budgets budgets, TelemetryPort telemetry, int tenantCalls, BooleanSupplier insideTx) {
+        this(Backoff.FULL_JITTER, models, routes, checks, audit, metering, budgets, telemetry, tenantCalls, insideTx);
+    }
+
+    /** A gateway that waits before a retry as this backoff says, for tests that may not wait at random (M3-12-2). */
+    RoutingGateway(Backoff backoff, Map<String, Model> models, Map<String, Route> routes, Checks checks, Audit audit,
+            Metering metering, Budgets budgets, TelemetryPort telemetry, int tenantCalls, BooleanSupplier insideTx) {
+        Objects.requireNonNull(backoff, "A gateway needs to know how long to wait before a retry (M3-12-2)");
         Objects.requireNonNull(checks, "A gateway calls no model without the trust layer's checks (A-15)");
         Objects.requireNonNull(audit, "A gateway calls no model without the trust layer's audit (blueprint 9.4)");
         Objects.requireNonNull(metering, "A gateway calls no model without metering (M3-6-1)");
@@ -136,6 +160,12 @@ public final class RoutingGateway implements Gateway {
         this.telemetry = telemetry;
         this.tenantCalls = tenantCalls;
         this.insideTx = insideTx;
+        this.backoff = backoff;
+    }
+
+    /** How long its answers wait before a retry. */
+    Backoff backoff() {
+        return backoff;
     }
 
     /**
@@ -199,7 +229,8 @@ public final class RoutingGateway implements Gateway {
      * is found well formed, the call takes one of its tenant's places (M3-6-3): the one the receipt kept since the check,
      * for its first call, or a free one for a later call, which is refused without one. The place goes back when the call
      * returns or throws. A request refused before that leaves the receipt's place kept, for its caller to give back. An
-     * answer that goes on to another model (M3-12-1) holds the same place throughout, as its calls come one after another.
+     * answer that tries its model again (M3-12-2) or goes on to another model (M3-12-1) holds the same place throughout,
+     * its waits included, as its calls come one after another.
      */
     @Override
     public Result answer(Request request, Output output) {
@@ -222,53 +253,123 @@ public final class RoutingGateway implements Gateway {
 
     /**
      * The answer, once it holds a place of its tenant: the place goes back when it returns, however it returns. It goes to
-     * the first model of the route that takes the call's class (M3-3-2), and on to the next one that takes it, in the
-     * route's order, when a call fails before anything of its answer went out ({@link #goesOn}, M3-12-1). The turns are
-     * masked once for all of its calls. The route's time is the whole answer's (M3-12 decision 3): its first call gets all
-     * of it, and each later call what is left. The result is the last call's, with the usage of all of them.
+     * the first model of the route that takes the call's class (M3-3-2). After a call that failed before anything of its
+     * answer went out, it tries the same model again (M3-12-2), or goes on to the next model that takes the class, in the
+     * route's order (M3-12-1), as {@link #after} says; each model has retries of its own. The turns are masked once for
+     * all of its calls. The route's time is the whole answer's (M3-12 decision 3): its first call gets all of it, and each
+     * later call what is left, the waits before retries spent. The result is the last call's, with the usage of all of
+     * them.
      */
     private Result answer(Request request, Output output, Route route, Receipt question) {
         List<String> candidates = taking(route, request.dataClass());
         List<ModelPort.Turn> shown = request.turns().stream().map(this::masked).toList();
         Deadline deadline = new Deadline(route.timeout());
         Usage spent = new Usage(0, 0);
-        for (int at = 0; ; at++) {
+        int at = 0;
+        int retries = 0;
+        while (true) {
             String model = candidates.get(at);
             Call call = call(request, output, route, question, model, shown, deadline);
             spent = new Usage(spent.inputTokens() + call.result().usage().inputTokens(),
                     spent.outputTokens() + call.result().usage().outputTokens());
-            if (at + 1 == candidates.size() || !goesOn(request, call, model, route, candidates.get(at + 1), deadline)) {
-                return withUsage(call.result(), spent);
+            String next = at + 1 < candidates.size() ? candidates.get(at + 1) : null;
+            switch (after(request, call, model, retries, next, route, deadline)) {
+                case RETRY -> retries++;
+                case NEXT -> {
+                    at++;
+                    retries = 0;
+                }
+                case END -> {
+                    return withUsage(call.result(), spent);
+                }
             }
         }
     }
 
+    /** What an answer does after a call (M3-12-1, M3-12-2). */
+    private enum Then {
+        /** It tries the same model again. */
+        RETRY,
+        /** It goes on to the next model of the route that takes its class. */
+        NEXT,
+        /** It ends: the call's result is the answer's. */
+        END
+    }
+
     /**
-     * Whether the answer goes on to the next model of its route after a call (blueprint 8.6, M3-12-1): only after a model
-     * error or a request the model would not take (M3-12 decision 1), and only when nothing of the call's answer went out
-     * to the caller, so the caller never gets two answers. Not after a refusal, which is an answer of its own, nor once the
-     * time ran out, nor after an interrupt. Not while the caller asks the answer to stop, as the instance does too when it
-     * stops, or the thread is interrupted; and not once the time the route gives the answer is up. Going on, and not going
-     * on for one of those two reasons, are logged by the task and the models, never a text.
+     * What the answer does after a call (blueprint 8.6). Only a call that failed as a model error or a request its model
+     * would not take (M3-12 decision 1), with nothing of its answer gone out to the caller, so the caller never gets two
+     * answers, leaves the answer to another call: a refusal is an answer of its own, the time is up after a time-out, and
+     * an interrupt is this side's. A model error goes to the same model again while it has retries left (M3-12-2), after
+     * the backoff's wait; a request the model would not take, and a model error once the retries are spent, go to the
+     * next model (M3-12-1), when there is one. Neither while the caller asks the answer to stop, as the instance does too
+     * when it stops, or the thread is interrupted; nor once the answer's time is up, or would be before the wait ends; a
+     * stop during the wait ends the answer too. Each of these is logged by the task and the models, never a text.
      */
-    private static boolean goesOn(Request request, Call call, String model, Route route, String next, Deadline deadline) {
+    private Then after(Request request, Call call, String model, int retries, String next, Route route, Deadline deadline) {
         if (!(call.result() instanceof Failed) || !(call.outcome() instanceof ModelPort.Failed failed)
                 || !FALLING_BACK.contains(failed.kind()) || call.letOut()) {
-            return false;
+            return Then.END;
         }
-        if (request.cancellation().requested() || Thread.currentThread().isInterrupted()) {
-            LOG.info("The task {} does not go on to the model {} after the model {}, as the answer is to stop",
-                    request.task(), next, model);
-            return false;
+        boolean again = failed.kind() == ModelPort.Failed.Kind.MODEL_ERROR && retries < RETRIES;
+        if (!again && next == null) {
+            return Then.END;
+        }
+        String step = again ? "try the model " + model + " again" : "go on to the model " + next + " after the model " + model;
+        if (stopping(request)) {
+            LOG.info("The task {} does not {}, as the answer is to stop", request.task(), step);
+            return Then.END;
         }
         if (deadline.isUp()) {
-            LOG.info("The task {} does not go on to the model {} after the model {}, as the answer's time of {} is up",
-                    request.task(), next, model, route.timeout());
+            LOG.info("The task {} does not {}, as the answer's time of {} is up", request.task(), step, route.timeout());
+            return Then.END;
+        }
+        if (!again) {
+            LOG.info("The task {} goes on to the model {} with the prompt {}, as the model {} failed before anything of its"
+                    + " answer went out", request.task(), next, route.prompts().get(next).id(), model);
+            return Then.NEXT;
+        }
+        Duration wait = backoff.before(retries + 1);
+        if (deadline.left().compareTo(wait) <= 0) {
+            LOG.info("The task {} does not {}, as the answer's time of {} would be up before the wait of {} ms ends",
+                    request.task(), step, route.timeout(), wait.toMillis());
+            return Then.END;
+        }
+        LOG.info("The task {} tries the model {} again after {} ms, retry {} of {}, as it failed before anything of its answer"
+                + " went out", request.task(), model, wait.toMillis(), retries + 1, RETRIES);
+        if (!pause(request, wait)) {
+            LOG.info("The task {} does not {}, as the answer is to stop", request.task(), step);
+            return Then.END;
+        }
+        return Then.RETRY;
+    }
+
+    /**
+     * Whether the answer is to stop: its caller asks so, as the instance does too when it stops, or its thread is
+     * interrupted.
+     */
+    private static boolean stopping(Request request) {
+        return request.cancellation().requested() || Thread.currentThread().isInterrupted();
+    }
+
+    /**
+     * Waits this long before a retry, looking every {@link #LOOK} whether the answer is to stop (M3-12-2): false once it
+     * is, and then an interrupt stays set.
+     */
+    private static boolean pause(Request request, Duration wait) {
+        long end = System.nanoTime() + wait.toNanos();
+        try {
+            for (long left = wait.toNanos(); left > 0; left = end - System.nanoTime()) {
+                TimeUnit.NANOSECONDS.sleep(Math.min(left, LOOK.toNanos()));
+                if (request.cancellation().requested()) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
             return false;
         }
-        LOG.info("The task {} goes on to the model {} with the prompt {}, as the model {} failed before anything of its answer"
-                + " went out", request.task(), next, route.prompts().get(next).id(), model);
-        return true;
     }
 
     /** A result as it was, with the usage of all the answer's calls (M3-12-1). */
@@ -649,6 +750,33 @@ public final class RoutingGateway implements Gateway {
         /** Whether the time is up, asked once a call has started. */
         boolean isUp() {
             return System.nanoTime() - end >= 0;
+        }
+
+        /** What is left of the time, asked once a call has started: none or less once it is up. */
+        Duration left() {
+            return Duration.ofNanos(end - System.nanoTime());
+        }
+    }
+
+    /** How long an answer waits before it tries its model again, by the retry's number from 1 (M3-12 decision 2). */
+    @FunctionalInterface
+    interface Backoff {
+
+        /**
+         * The engine's, "full jitter": any time from none up to the retry's {@link #ceiling}, at random, so that answers
+         * whose model failed at the same moment do not all try it again at the same moment.
+         */
+        Backoff FULL_JITTER = retry -> Duration.ofNanos(ThreadLocalRandom.current().nextLong(ceiling(retry).toNanos() + 1));
+
+        Duration before(int retry);
+
+        /** The longest wait before this retry: 0.25 s doubled with each retry, so 0.5 s before the first, at most 2 s. */
+        static Duration ceiling(int retry) {
+            if (retry < 1) {
+                throw new IllegalArgumentException("Retries count from 1, not " + retry);
+            }
+            Duration doubled = BASE_WAIT.multipliedBy(1L << Math.min(retry, 16));
+            return doubled.compareTo(LONGEST_WAIT) < 0 ? doubled : LONGEST_WAIT;
         }
     }
 

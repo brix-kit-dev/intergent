@@ -167,7 +167,7 @@ class FakeModelTest {
     @ValueSource(strings = {
         "[fake pieces=0]", "[fake pieces=1001]", "[fake pieces=many]", "[fake delay=61s]", "[fake delay=5m]",
         "[fake colour=red]", "[fake pieces]", "[fake pieces=3] and [fake delay=1s]", "[fake down=Fake]", "[fake down=/backup]",
-        "[fake down=fake/backup/2]"})
+        "[fake down=fake/backup/2]", "[fake fail-first=0]", "[fake fail-first=101]", "[fake fail-first=two]"})
     void aBracketItCannotReadFailsTheAnswerAndSaysWhy(String said) {
         assertThat(generate(said)).isInstanceOfSatisfying(Failed.class, failed -> {
             assertThat(failed.kind()).isEqualTo(Failed.Kind.REJECTED);
@@ -242,6 +242,63 @@ class FakeModelTest {
         assertThat(new FakeModel("fake/backup", Duration.ofMillis(1)).generate(new Request("fake/backup", INSTRUCTIONS,
                 List.of(new Turn(Role.USER, "[fake down=fake/backup echo=turns] Hello")), LONG, NEVER, TRACEPARENT), piece -> { }))
                 .isEqualTo(new Failed(Failed.Kind.MODEL_ERROR, "The fake model fake/backup was told it is down", 0, new Usage(0, 0)));
+    }
+
+    /**
+     * M3-12-2: fail-first fails the first calls with the same turns at once, as a model error that used nothing, the way a
+     * service that answers 503 for a while fails; the next call answers as the rest of the bracket says, and the count
+     * starts over then. Each conversation, and each fake model, keeps its own count.
+     */
+    @Test
+    void itFailsTheFirstCallsItIsTold() {
+        String said = "[fake fail-first=2 pieces=3] Hello";
+        Failed first = new Failed(Failed.Kind.MODEL_ERROR, "The fake model fake was told to fail its first 2 calls, and this is call 1",
+                0, new Usage(0, 0));
+        Failed second = new Failed(Failed.Kind.MODEL_ERROR, "The fake model fake was told to fail its first 2 calls, and this is call 2",
+                0, new Usage(0, 0));
+
+        assertThat(generate(said)).isEqualTo(first);
+        assertThat(generate("[fake fail-first=2 pieces=3] Hello again")).isEqualTo(first);
+        assertThat(generate(said)).isEqualTo(second);
+        assertThat(pieces).isEmpty();
+        assertThat(generate(said)).isEqualTo(new Completed(new Usage(34, 42)));
+        assertThat(String.join("", pieces)).isEqualTo(numbered(3));
+        assertThat(generate(said)).isEqualTo(first);
+
+        ModelPort backup = new FakeModel("fake/backup", Duration.ofMillis(1));
+        assertThat(backup.generate(new Request("fake/backup", INSTRUCTIONS, List.of(new Turn(Role.USER, said)), LONG, NEVER, TRACEPARENT),
+                piece -> { })).isEqualTo(new Failed(Failed.Kind.MODEL_ERROR,
+                        "The fake model fake/backup was told to fail its first 2 calls, and this is call 1", 0, new Usage(0, 0)));
+    }
+
+    /** M3-12-2: the model that is down fails every call, so fail-first counts no call of it. */
+    @Test
+    void aModelThatIsDownFailsBeforeItCountsAFailFirst() {
+        for (int call = 0; call < 3; call++) {
+            assertThat(generate("[fake down=fake fail-first=1] Hello")).isEqualTo(new Failed(Failed.Kind.MODEL_ERROR,
+                    "The fake model fake was told it is down", 0, new Usage(0, 0)));
+        }
+        assertThat(generate("[fake fail-first=1] Hello")).isInstanceOfSatisfying(Failed.class,
+                failed -> assertThat(failed.reason()).endsWith("this is call 1"));
+    }
+
+    /**
+     * M3-12-2: the count is kept for the latest conversations it failed: an older one is forgotten once 100 later ones
+     * came, so it fails its first calls afresh. A conversation that came again is the latest once more.
+     */
+    @Test
+    void itKeepsCountForItsLatestConversations() {
+        generate("[fake fail-first=3] 0");
+        generate("[fake fail-first=3] 1");
+        generate("[fake fail-first=3] 0");
+        for (int other = 2; other <= FakeModel.REMEMBERED; other++) {
+            generate("[fake fail-first=3] " + other);
+        }
+
+        assertThat(generate("[fake fail-first=3] 0")).isInstanceOfSatisfying(Failed.class,
+                failed -> assertThat(failed.reason()).endsWith("this is call 3"));
+        assertThat(generate("[fake fail-first=3] 1")).isInstanceOfSatisfying(Failed.class,
+                failed -> assertThat(failed.reason()).endsWith("this is call 1"));
     }
 
     /** M3-2: echo=instructions answers with the prompt the gateway sent, in one piece, so a test can see it arrived. */
