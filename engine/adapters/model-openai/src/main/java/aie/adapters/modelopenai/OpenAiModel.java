@@ -49,7 +49,7 @@ import java.util.concurrent.Executors;
  *       the library's line, as the library sends at most 64 requests of one adapter at once. The library never retries,
  *       since only the gateway does (blueprint 8.6). Only OkHttp, under it, sends a request once more at once when a 503
  *       says Retry-After: 0, and nothing outside OkHttp can turn that off.
- *   <li><b>Failures:</b> by status code, the service's error code and the exception, into the port's four kinds. A reason
+ *   <li><b>Failures:</b> by status code, the service's error code and the exception, into the port's five kinds. A reason
  *       names the status, the codes and the exception's classes, never the service's message, which may quote the key.
  *   <li><b>Usage:</b> what the service counted, from the stream's last chunk. A call stopped or broken before that chunk
  *       has none, so it gets an estimate that would rather be high than low: the pieces received as the output, and the
@@ -451,7 +451,7 @@ public final class OpenAiModel implements ModelPort, AutoCloseable {
             }
             return switch (finish.value()) {
                 case STOP, LENGTH -> new Completed(spent(true));
-                case CONTENT_FILTER -> failed(Failed.Kind.REJECTED, "The service's content filter ended the answer", true);
+                case CONTENT_FILTER -> failed(Failed.Kind.REFUSED, "The service's content filter ended the answer", true);
                 case TOOL_CALLS, FUNCTION_CALL, _UNKNOWN -> failed(Failed.Kind.MODEL_ERROR, "The answer ended as "
                         + word(finish.asString()) + ", which this adapter does not ask for", true);
             };

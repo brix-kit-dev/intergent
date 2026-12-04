@@ -1,8 +1,9 @@
-# Where each task of the dev pack goes: as in jp, but to the engine's stand-in (M3-11-2). The fields are those of
+# Where each task of the dev pack goes: as in jp, but to the engine's stand-ins (M3-11-2): fake first, and fake/backup
+# as its fallback, so that tests and demos see a fallback with no model key (M3-12-1). The fields are those of
 # regions/jp/routes.yaml. The engine checks this file before it starts (R-4).
 routes:
   customer_chat:
-    models: [fake]
+    models: [fake, fake/backup]
     timeout_seconds: 120
     checks: sentence
     prompts:

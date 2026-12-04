@@ -518,14 +518,15 @@ class OpenAiModelTest {
         }
     }
 
+    /** M3-12-1: the service's content filter refused the answer, which is a refusal and not a request it did not take. */
     @Test
-    void anAnswerTheContentFilterEndedIsRejected() {
+    void anAnswerTheContentFilterEndedIsRefused() {
         api.then(Script.stream("1", "2").finish("content_filter").usage(30, 2));
 
         Result result = model.generate(ask("Hi"), piece -> { });
 
         assertThat(result).isInstanceOfSatisfying(Failed.class, failed -> {
-            assertThat(failed.kind()).isEqualTo(Kind.REJECTED);
+            assertThat(failed.kind()).isEqualTo(Kind.REFUSED);
             assertThat(failed.pieces()).isEqualTo(2);
             assertThat(failed.usage()).isEqualTo(new Usage(30, 2));
         });

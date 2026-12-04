@@ -3,6 +3,7 @@ package aie.app;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 import aie.adapters.modelfake.FakeModel;
 import aie.adapters.modelopenai.OpenAiModel;
@@ -66,6 +67,10 @@ class ModelsTest {
     /** The key the tests give the jp pack's OpenAI deployment. */
     private static final String KEY = "sk-test-" + "0123456789".repeat(4);
     private static final String GPT = "openai/gpt-6-luna";
+    /** jp's fallback for customer chat (M3-12-1). */
+    private static final String GPT_FALLBACK = "openai/gpt-5.6-luna";
+    /** The dev pack's fallback for the stand-in (M3-12-1). */
+    private static final String FAKE_BACKUP = "fake/backup";
 
     /** The conversation module names its task, so every region pack has to route that very name. */
     @Test
@@ -89,16 +94,37 @@ class ModelsTest {
     }
 
     /**
-     * M3-11-2: only a model that a route uses gets an adapter, so the dev pack, which has jp's OpenAI model but routes
-     * nothing to it, needs neither its address nor its key.
+     * M3-11-2: only a model that a route uses gets an adapter, so the dev pack, which has jp's OpenAI models but routes
+     * nothing to them, needs neither their address nor their key. Its stand-in and the stand-in's fallback each get one of
+     * their own (M3-12-1).
      */
     @Test
     void onlyTheModelsThatTheRoutesUseGetAnAdapter() {
         Models.Adapters adapters = Models.adapters(DEV, TestApi.NO_SETTINGS, TestApi.NO_SECRETS);
 
-        assertThat(DEV.models()).containsKeys(FakeModel.MODEL, GPT);
-        assertThat(adapters.byModel()).containsOnlyKeys(FakeModel.MODEL);
-        assertThat(adapters.byModel().get(FakeModel.MODEL)).isInstanceOf(FakeModel.class);
+        assertThat(DEV.models()).containsKeys(FakeModel.MODEL, FAKE_BACKUP, GPT, GPT_FALLBACK);
+        assertThat(adapters.byModel()).containsOnlyKeys(FakeModel.MODEL, FAKE_BACKUP);
+        assertThat(adapters.byModel().values()).hasOnlyElementsOfType(FakeModel.class).doesNotHaveDuplicates();
+    }
+
+    /**
+     * M3-12-1: the dev pack's route goes on to fake/backup when fake is down, so that tests and demos see a fallback: fake
+     * fails at once and used nothing, and fake/backup answers the question. Each call is metered on its own.
+     */
+    @Test
+    void theDevPackGoesOnToTheStandInsFallback() {
+        List<Metering.Use> metered = new ArrayList<>();
+        Gateway gateway = gateway(DEV, metered::add, TestApi.TELEMETRY, TestApi.TENANT_CALLS);
+        String said = "[fake down=fake pieces=2 delay=1ms] Hello";
+        List<String> pieces = new ArrayList<>();
+
+        Result result = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, said)), () -> false, DataClass.PUBLIC,
+                (Checked) gateway.checkInput(TestApi.CALLER, Answers.TASK, said), "msg_1"), pieces::add);
+
+        assertThat(String.join("", pieces)).isEqualTo("Piece 1 of 2. Piece 2 of 2. ");
+        assertThat(result).isEqualTo(new Completed(new Usage(said.length(), 28)));
+        assertThat(metered).extracting(Metering.Use::model, Metering.Use::inputTokens, Metering.Use::outputTokens)
+                .containsExactly(tuple(FakeModel.MODEL, 0L, 0L), tuple(FAKE_BACKUP, (long) said.length(), 28L));
     }
 
     /**
@@ -120,8 +146,8 @@ class ModelsTest {
             Result result = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, "Hello")), () -> false,
                     DataClass.PUBLIC, hello(gateway), "msg_1"), pieces::add);
 
-            assertThat(adapters.byModel()).containsOnlyKeys(GPT);
-            assertThat(adapters.byModel().get(GPT)).isInstanceOf(OpenAiModel.class);
+            assertThat(adapters.byModel()).containsOnlyKeys(GPT, GPT_FALLBACK);
+            assertThat(adapters.byModel().values()).hasOnlyElementsOfType(OpenAiModel.class).doesNotHaveDuplicates();
             assertThat(result).isEqualTo(new Completed(new Usage(StandInOpenAi.INPUT_TOKENS, StandInOpenAi.OUTPUT_TOKENS)));
             assertThat(String.join("", pieces)).isEqualTo(String.join("", StandInOpenAi.PIECES));
             assertThat(gateway.ceiling(Answers.TASK)).isEqualTo(DataClass.INTERNAL);
@@ -148,13 +174,46 @@ class ModelsTest {
     }
 
     /**
+     * M3-12-1: the jp pack goes on to gpt-5.6-luna when its service answers 404 for gpt-6-luna, as for a model it no longer
+     * has. The second request is the first's but for the model, with the same options and prompt; each call is metered by
+     * its own price, the refused one at nothing, since it used nothing.
+     */
+    @Test
+    void theJpPackGoesOnToItsFallbackWhenItsFirstModelIsGone() throws IOException {
+        RegionPack jp = RegionPacks.read("jp");
+        JsonMapper json = JsonMapper.builder().build();
+        List<Metering.Use> metered = new ArrayList<>();
+        try (StandInOpenAi api = new StandInOpenAi(Set.of("gpt-6-luna"));
+                Models.Adapters adapters = adapters(jp, api.baseUrl(), base64(KEY))) {
+            Gateway gateway = Models.gateway(jp, adapters, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
+                    TestApi.TENANT_CALLS, () -> false);
+            List<String> pieces = new ArrayList<>();
+
+            Result result = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, "Hello")), () -> false,
+                    DataClass.PUBLIC, hello(gateway), "msg_1"), pieces::add);
+
+            assertThat(result).isEqualTo(new Completed(new Usage(StandInOpenAi.INPUT_TOKENS, StandInOpenAi.OUTPUT_TOKENS)));
+            assertThat(String.join("", pieces)).isEqualTo(String.join("", StandInOpenAi.PIECES));
+            List<JsonNode> bodies = api.received().stream().map(request -> json.readTree(request.body())).toList();
+            assertThat(bodies).extracting(body -> body.get("model").asString()).containsExactly("gpt-6-luna", "gpt-5.6-luna");
+            assertThat(bodies.get(1).get("messages")).isEqualTo(bodies.get(0).get("messages"));
+            assertThat(bodies.get(1).get("reasoning_effort").asString()).isEqualTo("none");
+            assertThat(bodies.get(1).get("max_completion_tokens").asLong()).isEqualTo(1024);
+            assertThat(metered).extracting(Metering.Use::model, Metering.Use::inputTokens, Metering.Use::outputTokens)
+                    .containsExactly(tuple(GPT, 0L, 0L), tuple(GPT_FALLBACK, StandInOpenAi.INPUT_TOKENS, StandInOpenAi.OUTPUT_TOKENS));
+            assertThat(metered.get(0).cost()).isEqualByComparingTo("0");
+            assertThat(metered.get(1).cost()).isEqualByComparingTo("0.0000156");
+        }
+    }
+
+    /**
      * M3-11-2: a routed model's setting that is missing or wrong stops the role by its variable, and its value, which may
      * hold the key, is never shown.
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', nullValues = "-", textBlock = """
-            -                                        | sk-secret-key    | ENGINE_MODEL_OPENAI_BASE_URL is required for the model openai/gpt-6-luna: the address of its API, such as https://api.openai.com/v1
-            http://127.0.0.1:9/v1                    | -                | ENGINE_MODEL_OPENAI_API_KEY is required for the model openai/gpt-6-luna: the key of its API, in base64
+            -                                        | sk-secret-key    | ENGINE_MODEL_OPENAI_BASE_URL is required for the model openai/gpt-5.6-luna: the address of its API, such as https://api.openai.com/v1
+            http://127.0.0.1:9/v1                    | -                | ENGINE_MODEL_OPENAI_API_KEY is required for the model openai/gpt-5.6-luna: the key of its API, in base64
             http://127.0.0.1:9/v1                    | !not base64!     | ENGINE_MODEL_OPENAI_API_KEY is not base64
             http://127.0.0.1:9/v1                    | sk secret key    | ENGINE_MODEL_OPENAI_API_KEY must hold the key of the API in base64, which is printable characters without spaces
             http://127.0.0.1:9/v1                    | sk-sécret-key    | ENGINE_MODEL_OPENAI_API_KEY must hold the key of the API in base64, which is printable characters without spaces
@@ -195,7 +254,7 @@ class ModelsTest {
         Set<Thread> made = new HashSet<>(TestApi.openAiTimers());
         made.removeAll(before);
 
-        assertThat(made).hasSize(1);
+        assertThat(made).hasSize(2);
         adapters.close();
         assertThat(TestApi.allEnd(made)).isTrue();
 

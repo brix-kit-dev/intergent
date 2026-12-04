@@ -24,7 +24,8 @@ public interface ModelPort {
      * @param instructions the task's prompt for this model's family, as the gateway chose it after the model (M3-2); an
      *     adapter sends it as the system prompt
      * @param turns the conversation so far, oldest first, ending with the user's turn
-     * @param timeout the longest the whole answer may take
+     * @param timeout the longest this call may take, its whole answer included: what is left of the time the gateway's
+     *     route gives one answer, which may take more than one call (M3-12-1)
      * @param cancellation asked often, at least between pieces, whether the caller wants the answer to stop
      * @param traceparent the span of this model call as a W3C traceparent header (M3-7-3-3), which an adapter sends on
      *     with its request wherever its service takes W3C Trace Context, so that the service's spans join the engine's
@@ -82,8 +83,8 @@ public interface ModelPort {
      * class lets its text into the logs: it may quote what the model was told. The kind says what happened without any
      * text, so it goes into the logs of every call (M3-7-2-2).
      *
-     * @param pieces how many pieces reached the output first, which tells a retry before the first piece from a
-     *     failure in the middle of an answer
+     * @param pieces how many pieces reached the output first, which the gateway's log tells; whether another model may
+     *     answer instead, the gateway judges by what it let out to its own caller (M3-12-1)
      */
     record Failed(Kind kind, String reason, int pieces, Usage usage) implements Result {
 
@@ -93,6 +94,12 @@ public interface ModelPort {
             TIMED_OUT,
             /** The model or its service would not take the request as it was, such as an answer of 400. */
             REJECTED,
+            /**
+             * The model or its service would not answer what it was asked, such as when its content filter ended the
+             * answer. It is kept apart from {@link #REJECTED} because the gateway asks no other model then: a refusal is
+             * an answer of its own (blueprint 8.6, M3-12-1).
+             */
+            REFUSED,
             /** The model or its service failed on its own side, or could not be reached. */
             MODEL_ERROR,
             /** The call was cut short on this side before the model ended, such as when the instance stops. */

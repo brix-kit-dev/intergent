@@ -186,7 +186,10 @@ final class Models {
         return new RoutingGateway(registry, pack.routes(), checks(), audit, metering, budgets, telemetry, tenantCalls, insideTx);
     }
 
-    /** The engine's own stand-in, which answers inside the process: it takes no option and needs no setting. */
+    /**
+     * The engine's own stand-in, which answers inside the process: it takes no option and needs no setting. Each model of
+     * it answers as its own ID, such as fake and its fallback fake/backup (M3-12-1).
+     */
     private static final class Fake implements Adapter {
 
         @Override
@@ -199,7 +202,7 @@ final class Models {
         @Override
         public ModelPort make(String id, Map<String, Object> options, Function<String, Optional<String>> settings,
                 SecretPort secrets) {
-            return new FakeModel();
+            return new FakeModel(id);
         }
     }
 

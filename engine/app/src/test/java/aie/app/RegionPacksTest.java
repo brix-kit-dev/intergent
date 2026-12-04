@@ -79,38 +79,50 @@ class RegionPacksTest {
     private static final String OPENAI_ROUTES = ROUTES.replace("[fake]", "[openai/test-model]")
             .replace("fake: { version: customer_chat/fake/v1 }", "gpt: { version: customer_chat/gpt/v1 }");
     private static final String GPT = "openai/gpt-6-luna";
+    /** jp's fallback for customer chat (M3-12-1). */
+    private static final String GPT_FALLBACK = "openai/gpt-5.6-luna";
     private static final ModelSpec FAKE = new ModelSpec("fake", "fake", "fake", "jp", 0, false, DataClass.SENSITIVE,
+            Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(BigDecimal.ZERO, BigDecimal.ZERO));
+    /** The stand-in's fallback in the dev pack (M3-12-1). */
+    private static final ModelSpec FAKE_BACKUP = new ModelSpec("fake/backup", "fake", "fake", "jp", 0, false, DataClass.SENSITIVE,
             Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(BigDecimal.ZERO, BigDecimal.ZERO));
 
     /**
-     * M3-11-2: the jp pack routes customer chat to OpenAI's model alone, with its contract as decided: processed anywhere,
-     * kept 30 days, never trained on, internal data at most; with no thinking and answers of 1024 tokens at most.
+     * M3-11-2 and M3-12-1: the jp pack routes customer chat to OpenAI's gpt-6-luna, then to gpt-5.6-luna as its fallback,
+     * both with the contract as decided: processed anywhere, kept 30 days, never trained on, internal data at most; with
+     * no thinking and answers of 1024 tokens at most, and the gpt prompt. The fallback costs 0.20 and 1.20 US dollars.
      */
     @Test
-    void theJpPackRoutesCustomerChatToOpenAisModelAlone() throws IOException {
+    void theJpPackRoutesCustomerChatToOpenAisModelThenItsFallback() throws IOException {
         RegionPack jp = RegionPacks.read("jp");
+        Prompt gpt = new Prompt("customer_chat/gpt/v1", Files.readString(PROMPTS.resolve("customer_chat/gpt/v1.txt")));
+        Map<String, Object> options = Map.of("reasoning_effort", "none", "max_completion_tokens", 1024);
 
         assertThat(jp.region()).isEqualTo("jp");
-        assertThat(jp.models()).isEqualTo(Map.of(GPT, new ModelSpec(GPT, "openai", "gpt", "global", 30, false,
-                DataClass.INTERNAL, Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(new BigDecimal("0.1"), new BigDecimal("0.5")))));
-        assertThat(jp.options()).isEqualTo(Map.of(GPT, Map.of("reasoning_effort", "none", "max_completion_tokens", 1024)));
-        assertThat(jp.routes()).isEqualTo(Map.of("customer_chat",
-                new Route(List.of(GPT), Duration.ofSeconds(120), CheckMode.SENTENCE, Map.of(GPT,
-                        new Prompt("customer_chat/gpt/v1", Files.readString(PROMPTS.resolve("customer_chat/gpt/v1.txt")))))));
+        assertThat(jp.models()).isEqualTo(Map.of(
+                GPT, new ModelSpec(GPT, "openai", "gpt", "global", 30, false, DataClass.INTERNAL, Set.of(ModelSpec.Capability.TEXT),
+                        new ModelSpec.Price(new BigDecimal("0.1"), new BigDecimal("0.5"))),
+                GPT_FALLBACK, new ModelSpec(GPT_FALLBACK, "openai", "gpt", "global", 30, false, DataClass.INTERNAL,
+                        Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(new BigDecimal("0.2"), new BigDecimal("1.2")))));
+        assertThat(jp.options()).isEqualTo(Map.of(GPT, options, GPT_FALLBACK, options));
+        assertThat(jp.routes()).isEqualTo(Map.of("customer_chat", new Route(List.of(GPT, GPT_FALLBACK), Duration.ofSeconds(120),
+                CheckMode.SENTENCE, Map.of(GPT, gpt, GPT_FALLBACK, gpt))));
         assertThat(jp.policy()).isEqualTo(new RegionPack.Policy(Set.of("customer_chat"), RegionPack.AiDisclosure.REQUIRED,
                 ZoneId.of("Asia/Tokyo")));
     }
 
     /**
-     * M3-11-2: the dev pack, which tests and the dev server run, is jp's with the stand-in model added and every route on
-     * it, so that what the tests see of the models' contracts, the routes' time limits and checks, and the policy is jp's.
+     * M3-11-2: the dev pack, which tests and the dev server run, is jp's with the stand-in models added and every route on
+     * them, so that what the tests see of the models' contracts, the routes' time limits and checks, and the policy is
+     * jp's. Each route goes to fake first, and to fake/backup as its fallback (M3-12-1).
      */
     @Test
-    void theDevPackIsJpsWithItsRoutesOnTheStandInModel() throws IOException {
+    void theDevPackIsJpsWithItsRoutesOnTheStandInModels() throws IOException {
         RegionPack jp = RegionPacks.read("jp");
         RegionPack dev = RegionPacks.read("dev");
         Map<String, ModelSpec> jpAndFake = new HashMap<>(jp.models());
         jpAndFake.put("fake", FAKE);
+        jpAndFake.put("fake/backup", FAKE_BACKUP);
 
         assertThat(dev.models()).isEqualTo(jpAndFake);
         assertThat(dev.options()).isEqualTo(jp.options());
@@ -118,8 +130,9 @@ class RegionPacksTest {
         assertThat(dev.routes()).containsOnlyKeys(jp.routes().keySet());
         for (Map.Entry<String, Route> route : jp.routes().entrySet()) {
             String task = route.getKey();
-            assertThat(dev.routes().get(task)).isEqualTo(new Route(List.of("fake"), route.getValue().timeout(), route.getValue().checks(),
-                    Map.of("fake", new Prompt(task + "/fake/v1", Files.readString(PROMPTS.resolve(task + "/fake/v1.txt"))))));
+            Prompt fake = new Prompt(task + "/fake/v1", Files.readString(PROMPTS.resolve(task + "/fake/v1.txt")));
+            assertThat(dev.routes().get(task)).isEqualTo(new Route(List.of("fake", "fake/backup"), route.getValue().timeout(),
+                    route.getValue().checks(), Map.of("fake", fake, "fake/backup", fake)));
         }
     }
 
@@ -235,6 +248,8 @@ class RegionPacksTest {
                 arguments(MODELS, ROUTES, "tasks: [customer_chat]\n", policy + " has the unknown field tasks"),
                 arguments(MODELS, ROUTES.replace("[fake]", "[gpt]"), POLICY,
                         routes + ": the route of customer_chat names the model gpt, which models.yaml does not have"),
+                arguments(MODELS, ROUTES.replace("[fake]", "[fake, fake]"), POLICY, routes + ": the route of customer_chat names the"
+                        + " model fake twice, though the models after the first are its fallbacks, each tried once"),
                 arguments(MODELS, ROUTES.replace("    checks: sentence\n", ""), POLICY,
                         routes + ": the route of customer_chat needs the field checks"),
                 arguments(MODELS, ROUTES.replace("checks: sentence", "checks: words"), POLICY,

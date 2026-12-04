@@ -166,7 +166,8 @@ class FakeModelTest {
     @ParameterizedTest
     @ValueSource(strings = {
         "[fake pieces=0]", "[fake pieces=1001]", "[fake pieces=many]", "[fake delay=61s]", "[fake delay=5m]",
-        "[fake colour=red]", "[fake pieces]", "[fake pieces=3] and [fake delay=1s]"})
+        "[fake colour=red]", "[fake pieces]", "[fake pieces=3] and [fake delay=1s]", "[fake down=Fake]", "[fake down=/backup]",
+        "[fake down=fake/backup/2]"})
     void aBracketItCannotReadFailsTheAnswerAndSaysWhy(String said) {
         assertThat(generate(said)).isInstanceOfSatisfying(Failed.class, failed -> {
             assertThat(failed.kind()).isEqualTo(Failed.Kind.REJECTED);
@@ -192,7 +193,8 @@ class FakeModelTest {
     @Test
     void aMistakeInTheRequestIsAnException() {
         Turn hello = new Turn(Role.USER, "Hello");
-        assertThatThrownBy(() -> generate(new Request("other", INSTRUCTIONS, List.of(hello), LONG, NEVER, TRACEPARENT))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> generate(new Request("other", INSTRUCTIONS, List.of(hello), LONG, NEVER, TRACEPARENT)))
+                .isInstanceOf(IllegalArgumentException.class).hasMessage("This fake model is fake, not other");
         assertThatThrownBy(() -> generate(new Request(FakeModel.MODEL, INSTRUCTIONS, List.of(hello), Duration.ZERO, NEVER, TRACEPARENT)))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> generate(new Request(FakeModel.MODEL, INSTRUCTIONS, List.of(hello), LONG, null, TRACEPARENT)))
@@ -202,6 +204,44 @@ class FakeModelTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> generate(new Request(FakeModel.MODEL, null, List.of(hello), LONG, NEVER, TRACEPARENT)))
                 .isInstanceOf(IllegalArgumentException.class).hasMessage("A request needs its instructions, the prompt of the task");
+    }
+
+    /** M3-12-1: a fake model may have another ID of the registry, such as a fallback's, and answers the requests for it alone. */
+    @Test
+    void aFakeModelAnswersForItsOwnIdAlone() {
+        ModelPort backup = new FakeModel("fake/backup", Duration.ofMillis(1));
+        Turn hello = new Turn(Role.USER, "[fake pieces=2] Hello");
+
+        Result result = backup.generate(new Request("fake/backup", INSTRUCTIONS, List.of(hello), LONG, NEVER, TRACEPARENT), pieces::add);
+
+        assertThat(result).isEqualTo(new Completed(new Usage(21, 28)));
+        assertThat(String.join("", pieces)).isEqualTo(numbered(2));
+        assertThatThrownBy(() -> backup.generate(new Request(FakeModel.MODEL, INSTRUCTIONS, List.of(hello), LONG, NEVER, TRACEPARENT),
+                pieces::add)).isInstanceOf(IllegalArgumentException.class).hasMessage("This fake model is fake/backup, not fake");
+        for (String id : new String[] {null, "", "Fake", "fake/", "/backup", "fake/backup/2", "fake backup"}) {
+            assertThatThrownBy(() -> new FakeModel(id)).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("A fake model's ID is one the registry writes, such as fake or fake/backup, not " + id);
+        }
+    }
+
+    /**
+     * M3-12-1: down names the fake model that fails at once, as a model error that used nothing, the way a service that
+     * cannot be reached fails; another fake model reads the same bracket as if down were not there.
+     */
+    @Test
+    void theModelThatIsDownFailsAtOnceAndTheOthersAnswer() {
+        String said = "[fake down=fake pieces=3] Hello";
+
+        assertThat(generate(said)).isEqualTo(new Failed(Failed.Kind.MODEL_ERROR, "The fake model fake was told it is down", 0,
+                new Usage(0, 0)));
+        assertThat(pieces).isEmpty();
+        Result backup = new FakeModel("fake/backup", Duration.ofMillis(1)).generate(
+                new Request("fake/backup", INSTRUCTIONS, List.of(new Turn(Role.USER, said)), LONG, NEVER, TRACEPARENT), pieces::add);
+        assertThat(backup).isInstanceOf(Completed.class);
+        assertThat(String.join("", pieces)).isEqualTo(numbered(3));
+        assertThat(new FakeModel("fake/backup", Duration.ofMillis(1)).generate(new Request("fake/backup", INSTRUCTIONS,
+                List.of(new Turn(Role.USER, "[fake down=fake/backup echo=turns] Hello")), LONG, NEVER, TRACEPARENT), piece -> { }))
+                .isEqualTo(new Failed(Failed.Kind.MODEL_ERROR, "The fake model fake/backup was told it is down", 0, new Usage(0, 0)));
     }
 
     /** M3-2: echo=instructions answers with the prompt the gateway sent, in one piece, so a test can see it arrived. */

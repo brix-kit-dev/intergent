@@ -8,12 +8,15 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * An OpenAI-compatible chat completions API on a local port, for the tests that wire the engine to one (M3-11-2). It
- * answers every request with the same short stream and the usage it counts, and keeps what each request sent. The
- * adapter's own contract tests (A-9) run against a fuller fake in its module.
+ * answers every request with the same short stream and the usage it counts, and keeps what each request sent; or, for a
+ * model it is told is gone, with OpenAI's 404 for a model it does not have (M3-12-1). The adapter's own contract tests
+ * (A-9) run against a fuller fake in its module.
  */
 final class StandInOpenAi implements AutoCloseable {
 
@@ -26,16 +29,34 @@ final class StandInOpenAi implements AutoCloseable {
     record Received(String method, String path, String authorization, String body) {
     }
 
+    /** What OpenAI answers, with 404, for a model it does not have. */
+    private static final String MODEL_NOT_FOUND = "{\"error\":{\"message\":\"The model does not exist or you do not have access to it.\","
+            + "\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"model_not_found\"}}";
+
     private final HttpServer server;
     private final List<Received> received = new CopyOnWriteArrayList<>();
 
+    /** One that has every model. */
     StandInOpenAi() throws IOException {
+        this(Set.of());
+    }
+
+    /** One that answers 404 for the models of these names, as OpenAI does for one it does not have (M3-12-1). */
+    StandInOpenAi(Set<String> gone) throws IOException {
+        JsonMapper json = JsonMapper.builder().build();
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/", exchange -> {
             try (exchange) {
+                String body = new String(exchange.getRequestBody().readAllBytes(), UTF_8);
                 received.add(new Received(exchange.getRequestMethod(), exchange.getRequestURI().getPath(),
-                        exchange.getRequestHeaders().getFirst("Authorization"),
-                        new String(exchange.getRequestBody().readAllBytes(), UTF_8)));
+                        exchange.getRequestHeaders().getFirst("Authorization"), body));
+                if (gone.contains(json.readTree(body).path("model").asString())) {
+                    byte[] error = MODEL_NOT_FOUND.getBytes(UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(404, error.length);
+                    exchange.getResponseBody().write(error);
+                    return;
+                }
                 exchange.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
                 exchange.sendResponseHeaders(200, 0);
                 OutputStream out = exchange.getResponseBody();

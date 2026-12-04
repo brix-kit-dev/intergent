@@ -255,6 +255,10 @@ final class RegionPacks {
                 if (!models.containsKey(name)) {
                     throw new IllegalArgumentException(what + " names the model " + name + ", which " + MODELS + " does not have");
                 }
+                if (names.contains(name)) {
+                    throw new IllegalArgumentException(what + " names the model " + name + " twice, though the models after the"
+                            + " first are its fallbacks, each tried once");
+                }
                 names.add(name);
             }
             Object seconds = route.get("timeout_seconds");

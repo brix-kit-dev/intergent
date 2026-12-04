@@ -13,11 +13,13 @@ import aie.ports.TelemetryPort;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -47,7 +49,10 @@ import org.slf4j.MDC;
  * model call (M3-6-2). Each model call has a span (M3-7-3-2), the child of the span that was current where its text was
  * checked, which is the request's that asked, even though the call runs on the answer's own thread; it holds the call's
  * metadata only (S-6), and the model's request names it as its parent (M3-7-3-3). Each model call also counts in the
- * metrics, by its tenant, task and model (M3-7-4-1). Fallback and retries are not here yet.
+ * metrics, by its tenant, task and model (M3-7-4-1). A call that fails before anything of its answer went out, as a model
+ * error or a request its model would not take, leaves the answer to the next model of the route that takes the class,
+ * within the time the route gives one answer (blueprint 8.6, M3-12-1); each such call is a call of its own, with its own
+ * entries, metering, span and metrics. Retries are not here yet.
  */
 public final class RoutingGateway implements Gateway {
 
@@ -65,6 +70,12 @@ public final class RoutingGateway implements Gateway {
     static final String FIRST_PIECE = "aie.time_to_first_piece_ms";
     /** No piece has come yet: any time since the call started is 0 or more. */
     private static final long NO_PIECE = -1;
+    /**
+     * The failures after which the next model of the route answers instead (M3-12 decision 1): a model error, or a request
+     * the model would not take, which another model may well take.
+     */
+    private static final Set<ModelPort.Failed.Kind> FALLING_BACK =
+            EnumSet.of(ModelPort.Failed.Kind.MODEL_ERROR, ModelPort.Failed.Kind.REJECTED);
 
     private final Map<String, Model> models;
     private final Map<String, Route> routes;
@@ -187,7 +198,8 @@ public final class RoutingGateway implements Gateway {
      * model is asked; the entry at its end comes once the answer has ended, before the result goes back. Once the request
      * is found well formed, the call takes one of its tenant's places (M3-6-3): the one the receipt kept since the check,
      * for its first call, or a free one for a later call, which is refused without one. The place goes back when the call
-     * returns or throws. A request refused before that leaves the receipt's place kept, for its caller to give back.
+     * returns or throws. A request refused before that leaves the receipt's place kept, for its caller to give back. An
+     * answer that goes on to another model (M3-12-1) holds the same place throughout, as its calls come one after another.
      */
     @Override
     public Result answer(Request request, Output output) {
@@ -209,7 +221,69 @@ public final class RoutingGateway implements Gateway {
     }
 
     /**
-     * The call itself, once it holds a place of its tenant: the place goes back when it returns, however it returns. Its
+     * The answer, once it holds a place of its tenant: the place goes back when it returns, however it returns. It goes to
+     * the first model of the route that takes the call's class (M3-3-2), and on to the next one that takes it, in the
+     * route's order, when a call fails before anything of its answer went out ({@link #goesOn}, M3-12-1). The turns are
+     * masked once for all of its calls. The route's time is the whole answer's (M3-12 decision 3): its first call gets all
+     * of it, and each later call what is left. The result is the last call's, with the usage of all of them.
+     */
+    private Result answer(Request request, Output output, Route route, Receipt question) {
+        List<String> candidates = taking(route, request.dataClass());
+        List<ModelPort.Turn> shown = request.turns().stream().map(this::masked).toList();
+        Deadline deadline = new Deadline(route.timeout());
+        Usage spent = new Usage(0, 0);
+        for (int at = 0; ; at++) {
+            String model = candidates.get(at);
+            Call call = call(request, output, route, question, model, shown, deadline);
+            spent = new Usage(spent.inputTokens() + call.result().usage().inputTokens(),
+                    spent.outputTokens() + call.result().usage().outputTokens());
+            if (at + 1 == candidates.size() || !goesOn(request, call, model, route, candidates.get(at + 1), deadline)) {
+                return withUsage(call.result(), spent);
+            }
+        }
+    }
+
+    /**
+     * Whether the answer goes on to the next model of its route after a call (blueprint 8.6, M3-12-1): only after a model
+     * error or a request the model would not take (M3-12 decision 1), and only when nothing of the call's answer went out
+     * to the caller, so the caller never gets two answers. Not after a refusal, which is an answer of its own, nor once the
+     * time ran out, nor after an interrupt. Not while the caller asks the answer to stop, as the instance does too when it
+     * stops, or the thread is interrupted; and not once the time the route gives the answer is up. Going on, and not going
+     * on for one of those two reasons, are logged by the task and the models, never a text.
+     */
+    private static boolean goesOn(Request request, Call call, String model, Route route, String next, Deadline deadline) {
+        if (!(call.result() instanceof Failed) || !(call.outcome() instanceof ModelPort.Failed failed)
+                || !FALLING_BACK.contains(failed.kind()) || call.letOut()) {
+            return false;
+        }
+        if (request.cancellation().requested() || Thread.currentThread().isInterrupted()) {
+            LOG.info("The task {} does not go on to the model {} after the model {}, as the answer is to stop",
+                    request.task(), next, model);
+            return false;
+        }
+        if (deadline.isUp()) {
+            LOG.info("The task {} does not go on to the model {} after the model {}, as the answer's time of {} is up",
+                    request.task(), next, model, route.timeout());
+            return false;
+        }
+        LOG.info("The task {} goes on to the model {} with the prompt {}, as the model {} failed before anything of its answer"
+                + " went out", request.task(), next, route.prompts().get(next).id(), model);
+        return true;
+    }
+
+    /** A result as it was, with the usage of all the answer's calls (M3-12-1). */
+    private static Result withUsage(Result result, Usage usage) {
+        return switch (result) {
+            case Completed done -> new Completed(usage);
+            case Cancelled cancelled -> new Cancelled(usage);
+            case Failed failed -> new Failed(failed.pieces(), usage);
+            case OutputBlocked blocked -> new OutputBlocked(blocked.rule(), usage);
+        };
+    }
+
+    /**
+     * One model call, with its model's prompt and an output check of its own, so that a later call starts its check
+     * afresh, and what a failed call left held never goes out (M3-12-1). Its time is what the answer has left. Its
      * span (M3-7-3-2) starts right before the model is asked and ends once the answer's end is known, so its length is
      * the call's. It holds what the call was and how it went: the task, the model, the prompt's version, the class, the
      * ending, a failure's kind, the tokens, the cost, and how long the first piece took, when one came. A call that
@@ -218,19 +292,19 @@ public final class RoutingGateway implements Gateway {
      * The call counts in the metrics as it ends, by its tenant, task and model (M3-7-4-1); one that throws counts as
      * failed, by the class of what it threw, with no use, as metering records none for it.
      */
-    private Result answer(Request request, Output output, Route route, Receipt question) {
+    private Call call(Request request, Output output, Route route, Receipt question, String model, List<ModelPort.Turn> shown,
+            Deadline deadline) {
         Caller caller = question.caller;
-        String model = firstTaking(route, request.dataClass());
         Prompt prompt = route.prompts().get(model);
         Checks.Output check = checks.output(request.task(), route.checks(), prompt.text());
         AtomicReference<String> stopped = new AtomicReference<>();
         StringBuffer released = new StringBuffer();
-        List<ModelPort.Turn> shown = request.turns().stream().map(this::masked).toList();
         audit.add(entry(caller, request, Audit.Event.MODEL_CALLED, model, prompt, null), new Audit.Content(question.text, null));
         Result result;
+        ModelPort.Result outcome;
         BigDecimal cost;
         try (TelemetryPort.Span span = telemetry.modelCall(model, question.parent)) {
-            ModelPort.Request call = new ModelPort.Request(model, prompt.text(), shown, route.timeout(),
+            ModelPort.Request call = new ModelPort.Request(model, prompt.text(), shown, deadline.nextCall(),
                     () -> stopped.get() != null || request.cancellation().requested(), span.traceparent());
             span.set(TASK, request.task());
             span.set(PROMPT, prompt.id());
@@ -238,7 +312,7 @@ public final class RoutingGateway implements Gateway {
             long started = System.nanoTime();
             AtomicLong firstPiece = new AtomicLong(NO_PIECE);
             try {
-                ModelPort.Result outcome = models.get(model).port().generate(call, piece -> {
+                outcome = models.get(model).port().generate(call, piece -> {
                     firstPiece.compareAndSet(NO_PIECE, System.nanoTime() - started);
                     if (stopped.get() == null) {
                         release(check.piece(piece), output, stopped, released);
@@ -265,7 +339,7 @@ public final class RoutingGateway implements Gateway {
                 result.usage().inputTokens(), result.usage().outputTokens(), cost));
         tell(entry(caller, request, ended(result), model, prompt, result instanceof OutputBlocked blocked ? blocked.rule() : null),
                 new Audit.Content(null, released.toString()));
-        return result;
+        return new Call(result, outcome, released.length() > 0);
     }
 
     /** How the answer ended: blocked once the check stopped it, whatever the model said, or as the model ended it. */
@@ -445,10 +519,13 @@ public final class RoutingGateway implements Gateway {
         return route;
     }
 
-    /** The first model of the route, in its order of preference, that takes this class (blueprint 8.2). */
-    private String firstTaking(Route route, DataClass dataClass) {
-        return route.models().stream().filter(model -> models.get(model).maxDataClass().compareTo(dataClass) >= 0)
-                .findFirst().orElseThrow();
+    /**
+     * The models of the route that take this class, in its order of preference (blueprint 8.2, M3-3-2): the first answers,
+     * and the others are its fallbacks, in that order (M3-12-1). A request's class is never above the task's ceiling, so
+     * there is always one.
+     */
+    private List<String> taking(Route route, DataClass dataClass) {
+        return route.models().stream().filter(model -> models.get(model).maxDataClass().compareTo(dataClass) >= 0).toList();
     }
 
     /**
@@ -531,6 +608,47 @@ public final class RoutingGateway implements Gateway {
             if (kept.compareAndSet(true, false)) {
                 issuer.giveBack(caller.tenantId());
             }
+        }
+    }
+
+    /**
+     * How one model call went: the answer's result as far as this call goes, with its usage alone; the model's own result;
+     * and whether anything of its answer went out to the caller (M3-12-1).
+     */
+    private record Call(Result result, ModelPort.Result outcome, boolean letOut) {
+    }
+
+    /**
+     * The time one answer may take, all its calls together (M3-12 decision 3): the route's, from when its first call starts.
+     * The first call gets all of it, each later call what is left, in whole milliseconds and at least one, so that every
+     * call has a time limit (A-9), even one whose time ran out between the gateway's choosing to make it and its start.
+     * Only the answer's own thread uses it.
+     */
+    private static final class Deadline {
+
+        private final Duration limit;
+        /** When the time is up, by {@link System#nanoTime}, once the first call has started. */
+        private long end;
+        private boolean started;
+
+        Deadline(Duration limit) {
+            this.limit = limit;
+        }
+
+        /** The time of the call that starts now. */
+        Duration nextCall() {
+            long now = System.nanoTime();
+            if (!started) {
+                started = true;
+                end = now + limit.toNanos();
+                return limit;
+            }
+            return Duration.ofMillis(Math.max(1, Math.ceilDiv(end - now, TimeUnit.MILLISECONDS.toNanos(1))));
+        }
+
+        /** Whether the time is up, asked once a call has started. */
+        boolean isUp() {
+            return System.nanoTime() - end >= 0;
         }
     }
 

@@ -283,7 +283,7 @@ class RoutingGatewayTest {
         assertThat(events).containsExactly("model two", "model one");
     }
 
-    /** A-9: no call goes out without a time limit, and the limit is the route's. */
+    /** A-9: no call goes out without a time limit, and an answer's first call gets all of its route's (M3-12-1). */
     @Test
     void everyCallCarriesTheTimeOfItsRoute() {
         Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of(
@@ -1725,6 +1725,331 @@ class RoutingGatewayTest {
             assertThat(call.duration()).isGreaterThanOrEqualTo(Duration.ofMillis(100));
             assertThat(call.firstPiece()).isGreaterThanOrEqualTo(Duration.ofMillis(40)).isLessThan(call.duration().minusMillis(59));
         });
+    }
+
+    /** M3-12-1: the models after the first are the route's fallbacks, each tried once, so a route names each model once. */
+    @Test
+    void aRouteNamesEachModelOnce() {
+        assertThatThrownBy(() -> new Route(List.of("m", "n", "m"), MINUTE, CheckMode.SENTENCE, prompts(List.of("m", "n"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("A route names each of its models once, as the rest are its fallbacks in order, not [m, n, m]");
+    }
+
+    /**
+     * M3-12-1: a call that fails before anything of its answer went out, as a model error, leaves the answer to the next
+     * model of the route, which answers with its own family's prompt and an output check of its own. Each call has its own
+     * audit entries, metering, span and metrics; the result is the last call's, with the usage of both. The log tells the
+     * failure, and where the answer went next with which prompt; the third model is never asked.
+     */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void aCallThatFailsBeforeAnythingWentOutLeavesTheAnswerToTheNextModel(CapturedOutput output) {
+        Prompt theirs = new Prompt("chat/other/v1", "Answer the test your way.");
+        Gateway gateway = new RoutingGateway(Map.of(
+                        "first", model("first", new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "the service broke", 0,
+                                new ModelPort.Usage(7, 0))),
+                        "second", model("second", new ModelPort.Completed(new ModelPort.Usage(9, 2)), "a", "b"),
+                        "third", model("third", DONE, "x")),
+                Map.of("chat", new Route(List.of("first", "second", "third"), MINUTE, CheckMode.SENTENCE,
+                        Map.of("first", PROMPT, "second", theirs, "third", PROMPT))),
+                noting(), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+
+        Result result = answer(gateway, ask(gateway, "chat", "Hello"));
+
+        assertThat(result).isEqualTo(new Completed(new Usage(16, 2)));
+        assertThat(events).containsExactly("input chat Hello", "model first", "model second", "output chat a", "caller A",
+                "output chat b", "caller B");
+        assertThat(calls).extracting(ModelPort.Request::model, ModelPort.Request::instructions)
+                .containsExactly(tuple("first", "Answer the test."), tuple("second", "Answer the test your way."));
+        assertThat(audited).extracting(Audit.Entry::event, Audit.Entry::model, Audit.Entry::prompt).containsExactly(
+                tuple(Audit.Event.MODEL_CALLED, "first", "chat/test/v1"), tuple(Audit.Event.FAILED, "first", "chat/test/v1"),
+                tuple(Audit.Event.MODEL_CALLED, "second", "chat/other/v1"), tuple(Audit.Event.COMPLETED, "second", "chat/other/v1"));
+        assertThat(contents).extracting(Audit.Content::question, Audit.Content::answer).containsExactly(
+                tuple("Hello", null), tuple(null, ""), tuple("Hello", null), tuple(null, "AB"));
+        assertThat(metered).extracting(Metering.Use::model, Metering.Use::inputTokens, Metering.Use::outputTokens)
+                .containsExactly(tuple("first", 7L, 0L), tuple("second", 9L, 2L));
+        assertThat(telemetry.spans).extracting(span -> span.model, span -> span.attributes.get(RoutingGateway.ENDING))
+                .containsExactly(tuple("first", "failed"), tuple("second", "completed"));
+        assertThat(telemetry.counted).extracting(TelemetryPort.ModelCall::model, TelemetryPort.ModelCall::ending,
+                TelemetryPort.ModelCall::errorType).containsExactly(tuple("first", "failed", "model_error"), tuple("second", "completed", null));
+        assertThat(output).contains("The model first failed the task chat with the prompt chat/test/v1 after 0 piece(s): MODEL_ERROR"
+                + " (the service broke)", "The task chat goes on to the model second with the prompt chat/other/v1, as the model"
+                + " first failed before anything of its answer went out").doesNotContain("third");
+    }
+
+    /**
+     * M3-12 decision 1: only a model error and a request the model would not take, such as one for a model its service no
+     * longer has, go to the next model, which may well take it. A refusal is an answer of its own (blueprint 8.6); the
+     * time running out is the whole answer's; an interrupt is this side's. The answer then fails as its model did.
+     */
+    @Test
+    void onlyAModelErrorOrARequestTheModelWouldNotTakeGoesToTheNextModel() {
+        for (ModelPort.Failed.Kind kind : ModelPort.Failed.Kind.values()) {
+            calls.clear();
+            Gateway gateway = new RoutingGateway(Map.of(
+                            "first", model("first", new ModelPort.Failed(kind, "ended as " + kind, 0, new ModelPort.Usage(3, 0))),
+                            "second", model("second", DONE, "a")),
+                    Map.of("chat", route("first", "second")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+
+            Result result = answer(gateway, ask(gateway, "chat", "Hello"));
+
+            if (kind == ModelPort.Failed.Kind.MODEL_ERROR || kind == ModelPort.Failed.Kind.REJECTED) {
+                assertThat(result).as(kind.name()).isEqualTo(new Completed(new Usage(8, 2)));
+                assertThat(calls).as(kind.name()).extracting(ModelPort.Request::model).containsExactly("first", "second");
+            } else {
+                assertThat(result).as(kind.name()).isEqualTo(new Failed(0, new Usage(3, 0)));
+                assertThat(calls).as(kind.name()).extracting(ModelPort.Request::model).containsExactly("first");
+            }
+        }
+    }
+
+    /** M3-12-1 and blueprint 8.6: once anything of a call's answer went out, its failure ends the answer: the caller never gets two. */
+    @Test
+    void aFailureAfterSomethingWentOutEndsTheAnswer() {
+        Gateway gateway = new RoutingGateway(Map.of(
+                        "first", model("first", new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "broke", 1, new ModelPort.Usage(4, 1)), "a"),
+                        "second", model("second", DONE, "x")),
+                Map.of("chat", route("first", "second")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Failed(1, new Usage(4, 1)));
+        assertThat(events).containsExactly("model first", "caller a");
+    }
+
+    /**
+     * M3-12-1: what the output check still held when a call failed never went out, so the next model answers. Its check
+     * starts afresh, and what the failed call left held is dropped, never sent.
+     */
+    @Test
+    void whatTheCheckHeldOfAFailedCallIsDroppedAndTheNextModelAnswers() {
+        List<String> opened = new CopyOnWriteArrayList<>();
+        Gateway gateway = new RoutingGateway(Map.of(
+                        "first", model("first", new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "broke", 2, new ModelPort.Usage(4, 2)), "a", "b"),
+                        "second", model("second", DONE, "x", "y")),
+                Map.of("chat", route("first", "second")), outputs((task, mode, instructions) -> {
+                    opened.add(task);
+                    return holding(new StringBuilder());
+                }), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Completed(new Usage(9, 4)));
+        assertThat(events).containsExactly("model first", "model second", "caller xy");
+        assertThat(opened).containsExactly("chat", "chat");
+        assertThat(contents).extracting(Audit.Content::answer).containsExactly(null, "", null, "xy");
+    }
+
+    /** M3-12-1: an answer the output check stopped is blocked, whatever its model did after, so it goes to no other model. */
+    @Test
+    void aBlockedAnswerGoesToNoOtherModel() {
+        List<String> checked = new CopyOnWriteArrayList<>();
+        Gateway gateway = new RoutingGateway(Map.of(
+                        "first", model("first", new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "broke", 1, new ModelPort.Usage(1, 1)), "bad"),
+                        "second", model("second", DONE, "a")),
+                Map.of("chat", route("first", "second")), outputs((task, mode, instructions) -> stoppingAt("bad", checked)), audit,
+                metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Gateway.OutputBlocked("test_rule", new Usage(1, 1)));
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("first");
+    }
+
+    /** M3-12-1: however the answer ends on its next model, its result carries the usage of every call it took. */
+    @Test
+    void theResultCarriesTheUsageOfEveryCall() {
+        ModelPort.Result broke = new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "broke", 0, new ModelPort.Usage(1, 0));
+        ModelPort.Usage used = new ModelPort.Usage(4, 3);
+        Map<ModelPort.Result, Result> endings = Map.of(
+                new ModelPort.Completed(used), new Completed(new Usage(5, 3)),
+                new ModelPort.Cancelled(used), new Cancelled(new Usage(5, 3)),
+                new ModelPort.Failed(ModelPort.Failed.Kind.REFUSED, "refused", 0, used), new Failed(0, new Usage(5, 3)));
+        for (Map.Entry<ModelPort.Result, Result> ending : endings.entrySet()) {
+            Gateway gateway = new RoutingGateway(Map.of("first", model("first", broke), "second", model("second", ending.getKey())),
+                    Map.of("chat", route("first", "second")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+
+            assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(ending.getValue());
+        }
+        List<String> checked = new CopyOnWriteArrayList<>();
+        Gateway blocking = new RoutingGateway(Map.of("first", model("first", broke), "second", model("second", new ModelPort.Completed(used), "bad")),
+                Map.of("chat", route("first", "second")), outputs((task, mode, instructions) -> stoppingAt("bad", checked)), audit, metering,
+                budgets, telemetry, TENANT_CALLS, OUTSIDE);
+
+        assertThat(answer(blocking, ask(blocking, "chat", "Hello"))).isEqualTo(new Gateway.OutputBlocked("test_rule", new Usage(5, 3)));
+    }
+
+    /**
+     * M3-12-1 and M3-3-2: the next model is the next of the route that takes the call's class; one below it is passed over
+     * here as well, and a call that only the failed model takes goes to no other.
+     */
+    @Test
+    void theNextModelIsTheNextThatTakesTheClass() {
+        ModelPort.Result broke = new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "broke", 0, new ModelPort.Usage(1, 0));
+        Gateway gateway = new RoutingGateway(Map.of(
+                        "top", model("top", DataClass.SENSITIVE, broke),
+                        "low", model("low", DataClass.PUBLIC, DONE),
+                        "mid", model("mid", DataClass.INTERNAL, DONE)),
+                Map.of("chat", route("top", "low", "mid")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+        Checked hello = checked(gateway, "chat", "Hello");
+        Turn turn = new Turn(Role.USER, "Hello");
+
+        answer(gateway, new Request("chat", List.of(turn), NEVER, DataClass.INTERNAL, hello, MESSAGE));
+        answer(gateway, new Request("chat", List.of(turn), NEVER, DataClass.PUBLIC, hello, MESSAGE));
+        Result sensitive = answer(gateway, new Request("chat", List.of(turn), NEVER, DataClass.SENSITIVE, hello, MESSAGE));
+
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("top", "mid", "top", "low", "top");
+        assertThat(sensitive).isEqualTo(new Failed(0, new Usage(1, 0)));
+    }
+
+    /**
+     * M3-12-1: once the caller asks the answer to stop, as the instance does too when it stops, or once the thread is
+     * interrupted, a failed call goes to no other model; the log says why.
+     */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void anAnswerToStopGoesToNoOtherModel(CapturedOutput output) {
+        AtomicBoolean stop = new AtomicBoolean();
+        ModelPort.Result broke = new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "broke", 0, new ModelPort.Usage(1, 0));
+        Gateway gateway = new RoutingGateway(Map.of(
+                        "first", new RoutingGateway.Model((request, out) -> {
+                            calls.add(request);
+                            stop.set(true);
+                            return broke;
+                        }, DataClass.SENSITIVE, PRICE),
+                        "interrupted", new RoutingGateway.Model((request, out) -> {
+                            calls.add(request);
+                            Thread.currentThread().interrupt();
+                            return broke;
+                        }, DataClass.SENSITIVE, PRICE),
+                        "second", model("second", DONE, "a")),
+                Map.of("chat", route("first", "second"), "translate", route("interrupted", "second")), PASSING, audit, metering,
+                budgets, telemetry, TENANT_CALLS, OUTSIDE);
+
+        Result stopped = answer(gateway, new Request("chat", List.of(new Turn(Role.USER, "Hello")), stop::get, DataClass.PUBLIC,
+                checked(gateway, "chat", "Hello"), MESSAGE));
+        Request translate = ask(gateway, "translate", "Hello");
+        Result interrupted;
+        try {
+            interrupted = answer(gateway, translate);
+        } finally {
+            Thread.interrupted();
+        }
+
+        assertThat(stopped).isEqualTo(new Failed(0, new Usage(1, 0)));
+        assertThat(interrupted).isEqualTo(new Failed(0, new Usage(1, 0)));
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("first", "interrupted");
+        assertThat(output).contains("The task chat does not go on to the model second after the model first, as the answer is to stop",
+                "The task translate does not go on to the model second after the model interrupted, as the answer is to stop");
+    }
+
+    /**
+     * M3-12 decision 3: the route's time is the whole answer's. The first call gets all of it; the next gets what is left,
+     * in whole milliseconds, so the answer as a whole keeps to the route's time.
+     */
+    @Test
+    void theRoutesTimeIsTheWholeAnswers() {
+        Gateway gateway = new RoutingGateway(Map.of(
+                        "slow", new RoutingGateway.Model((request, out) -> {
+                            calls.add(request);
+                            pause(Duration.ofMillis(300));
+                            return new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "broke late", 0, new ModelPort.Usage(1, 0));
+                        }, DataClass.SENSITIVE, PRICE),
+                        "next", model("next", DONE, "a")),
+                Map.of("chat", new Route(List.of("slow", "next"), Duration.ofSeconds(5), CheckMode.SENTENCE, prompts(List.of("slow", "next")))),
+                PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Completed(new Usage(6, 2)));
+
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("slow", "next");
+        assertThat(calls.get(0).timeout()).isEqualTo(Duration.ofSeconds(5));
+        Duration left = calls.get(1).timeout();
+        assertThat(left).isLessThanOrEqualTo(Duration.ofMillis(4700)).isGreaterThan(Duration.ofSeconds(2));
+        assertThat(left.toNanos() % 1_000_000).isZero();
+    }
+
+    /** M3-12 decision 3: a call that fails once the answer's time is up goes to no other model; the log says why. */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void noOtherModelOnceTheAnswersTimeIsUp(CapturedOutput output) {
+        Gateway gateway = new RoutingGateway(Map.of(
+                        "slow", new RoutingGateway.Model((request, out) -> {
+                            calls.add(request);
+                            pause(request.timeout().plusMillis(50));
+                            return new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "broke late", 0, new ModelPort.Usage(1, 0));
+                        }, DataClass.SENSITIVE, PRICE),
+                        "next", model("next", DONE, "a")),
+                Map.of("chat", new Route(List.of("slow", "next"), Duration.ofMillis(200), CheckMode.SENTENCE, prompts(List.of("slow", "next")))),
+                PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Failed(0, new Usage(1, 0)));
+
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("slow");
+        assertThat(output).contains("The task chat does not go on to the model next after the model slow, as the answer's time of PT0.2S"
+                + " is up");
+    }
+
+    /**
+     * M3-12 decision 3 and A-9: when the answer's time runs out after the gateway chose to go on, here while the next call's
+     * first entry is written, that call still gets a time of its own, a millisecond, so it ends at once; never no time.
+     */
+    @Test
+    void aCallWhoseTimeRanOutBeforeItStartedStillGetsATime() {
+        AtomicInteger asked = new AtomicInteger();
+        Audit slow = (entry, content) -> {
+            audited.add(entry);
+            if (entry.event() == Audit.Event.MODEL_CALLED && asked.incrementAndGet() == 2) {
+                pause(Duration.ofMillis(300));
+            }
+        };
+        Gateway gateway = new RoutingGateway(Map.of(
+                        "first", model("first", new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "broke", 0, new ModelPort.Usage(1, 0))),
+                        "next", model("next", DONE, "a")),
+                Map.of("chat", new Route(List.of("first", "next"), Duration.ofMillis(200), CheckMode.SENTENCE, prompts(List.of("first", "next")))),
+                PASSING, slow, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Completed(new Usage(6, 2)));
+
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("first", "next");
+        assertThat(calls.get(1).timeout()).isEqualTo(Duration.ofMillis(1));
+    }
+
+    /** M3-12-1: when every model of the route fails, the answer fails as the last one did, with the usage of all of them. */
+    @Test
+    void whenEveryModelFailsTheAnswerFailsAsTheLastDid() {
+        Gateway gateway = new RoutingGateway(Map.of(
+                        "first", model("first", new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "broke", 0, new ModelPort.Usage(1, 0))),
+                        "second", model("second", new ModelPort.Failed(ModelPort.Failed.Kind.REJECTED, "would not take it", 0, new ModelPort.Usage(0, 0))),
+                        "third", model("third", new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "broke too", 0, new ModelPort.Usage(2, 0)))),
+                Map.of("chat", route("first", "second", "third")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Failed(0, new Usage(3, 0)));
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("first", "second", "third");
+        assertThat(audited).extracting(Audit.Entry::event).containsExactly(Audit.Event.MODEL_CALLED, Audit.Event.FAILED,
+                Audit.Event.MODEL_CALLED, Audit.Event.FAILED, Audit.Event.MODEL_CALLED, Audit.Event.FAILED);
+    }
+
+    /** M3-12-1: a model that throws went wrong in a way no other model mends, so the exception reaches the caller as before. */
+    @Test
+    void aModelThatThrowsGoesToNoOtherModel() {
+        Gateway gateway = new RoutingGateway(Map.of(
+                        "first", new RoutingGateway.Model((request, out) -> {
+                            calls.add(request);
+                            throw new IllegalStateException("a mistake");
+                        }, DataClass.SENSITIVE, PRICE),
+                        "second", model("second", DONE, "a")),
+                Map.of("chat", route("first", "second")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+        Request hello = ask(gateway, "chat", "Hello");
+
+        assertThatThrownBy(() -> answer(gateway, hello)).isInstanceOf(IllegalStateException.class).hasMessage("a mistake");
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("first");
+    }
+
+    /** M3-12-1 and M3-6-3: an answer that goes on to another model holds the one place it took, as its calls come one after another. */
+    @Test
+    void anAnswerOnItsNextModelHoldsTheSamePlace() {
+        Gateway gateway = new RoutingGateway(Map.of(
+                        "first", model("first", new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "broke", 0, new ModelPort.Usage(1, 0))),
+                        "second", model("second", DONE, "a")),
+                Map.of("chat", route("first", "second")), PASSING, audit, metering, budgets, telemetry, 1, OUTSIDE);
+
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isInstanceOf(Completed.class);
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("first", "second");
+        assertThat(gateway.checkInput(CALLER, "chat", "Again")).isInstanceOf(Checked.class);
     }
 
     /** Sleeps on a model's thread, as a slow model takes its time. */

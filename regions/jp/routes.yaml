@@ -1,14 +1,16 @@
 # Where each task of the jp region goes (blueprint 8.4). Code names only the task, so changing models changes this
 # file and no code. The engine checks this file before it starts (R-4).
 #
-# models           IDs from models.yaml, first choice first; the rest are fallbacks (M3-12)
-# timeout_seconds  the longest one call may take (A-9)
+# models           IDs from models.yaml, first choice first, each once. The rest are fallbacks, in order: when a call
+#                  fails before anything of its answer went out, as a model error or a request the model would not
+#                  take, the next that takes the call's data class answers instead (M3-12-1)
+# timeout_seconds  the longest one answer may take, all its calls together: a fallback gets what is left (A-9, M3-12-1)
 # checks           how the answer is checked while it streams (blueprint 9.2, A-15): sentence, full or input
 # prompts          for each family of the models, the prompt version it gets: task/family/vN in the repository's
 #                  prompts/ (blueprint 8.7). A canary will go next to the version when canaries come.
 routes:
   customer_chat:
-    models: [openai/gpt-6-luna]
+    models: [openai/gpt-6-luna, openai/gpt-5.6-luna]
     timeout_seconds: 120
     checks: sentence
     prompts:

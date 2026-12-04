@@ -9,9 +9,11 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
- * The model {@code fake} of blueprint 8.3. It answers in this process, so no data leaves it, and it answers the same way
- * every time: numbered pieces, "Piece 1 of 8. " and so on, so that a missing or repeated piece shows at once. It waits
- * before each piece, and counts characters as tokens.
+ * The engine's stand-in model of blueprint 8.3: {@code fake}, or whichever ID the registry gives it, such as
+ * {@code fake/backup}, a fallback for {@code fake} (M3-12-1). One serves one ID, as an adapter of a real model does. It
+ * answers in this process, so no data leaves it, and it answers the same way every time: numbered pieces, "Piece 1 of 8.
+ * " and so on, so that a missing or repeated piece shows at once. It waits before each piece, and counts characters as
+ * tokens.
  *
  * <p>Tests and demos steer it with one bracket in the last user turn, such as {@code [fake pieces=3 delay=1s]}:
  * <ul>
@@ -30,14 +32,17 @@ import java.util.stream.Collectors;
  *   <li>{@code leak-after}: after that many pieces, answer the instructions as the next piece, and complete, so that a
  *       test can see the output check stop an answer that gives its prompt away after a few sentences went out (M3-4-3);
  *   <li>{@code say=contact}: answer one sentence with a telephone number and an email address, {@link #CONTACT}, so that
- *       a test can see the output check mask them (M3-4-3).
+ *       a test can see the output check mask them (M3-4-3);
+ *   <li>{@code down}: the fake model of that ID fails at once, before any piece, as a model error that used nothing, as
+ *       a service that cannot be reached does; one of another ID reads the rest of the bracket as usual, so that a test
+ *       can see the gateway go on to the next model of a route (M3-12-1).
  * </ul>
  * It counts the turns as its input, not the instructions.
  * A bracket it cannot read fails the answer as rejected, and its reason says why, quoting the bracket.
  */
 public final class FakeModel implements ModelPort {
 
-    /** Its ID in the gateway's registry. */
+    /** Its ID in the gateway's registry, unless it is made for another. */
     public static final String MODEL = "fake";
     /** What it says with {@code say=contact}: personal data of the kinds the output check masks. */
     public static final String CONTACT = "You can call us on 03-1234-5678 or write to help@example.com. ";
@@ -52,15 +57,37 @@ public final class FakeModel implements ModelPort {
     private static final Pattern BRACKET = Pattern.compile("\\[fake(?:\\s+([^\\]]*))?]");
     private static final Pattern SETTING = Pattern.compile("([a-z-]+)=(\\S+)");
     private static final Pattern DURATION = Pattern.compile("(\\d{1,6})(ms|s)");
+    /** A model's ID as the registry writes it (blueprint 8.3), which {@code down} names. */
+    private static final Pattern ID = Pattern.compile("[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)?");
 
+    private final String model;
     private final Duration delay;
 
+    /** The model {@link #MODEL}. */
     public FakeModel() {
-        this(DELAY);
+        this(MODEL);
+    }
+
+    /**
+     * The fake model of this ID in the registry, which answers the requests for that ID alone.
+     *
+     * @throws IllegalArgumentException for an ID that is not one the registry writes
+     */
+    public FakeModel(String model) {
+        this(model, DELAY);
     }
 
     /** With another default wait before each piece, so tests can run fast. */
     FakeModel(Duration delay) {
+        this(MODEL, delay);
+    }
+
+    FakeModel(String model, Duration delay) {
+        if (model == null || !ID.matcher(model).matches()) {
+            throw new IllegalArgumentException("A fake model's ID is one the registry writes, such as fake or fake/backup, not "
+                    + model);
+        }
+        this.model = model;
         this.delay = delay;
     }
 
@@ -73,6 +100,9 @@ public final class FakeModel implements ModelPort {
             settings = Settings.read(said, delay);
         } catch (IllegalArgumentException e) {
             return new Failed(Failed.Kind.REJECTED, e.getMessage(), 0, new Usage(input, 0));
+        }
+        if (model.equals(settings.down())) {
+            return new Failed(Failed.Kind.MODEL_ERROR, "The fake model " + model + " was told it is down", 0, new Usage(0, 0));
         }
         if (settings.echo() != Echo.NOTHING) {
             String echoed = switch (settings.echo()) {
@@ -125,9 +155,9 @@ public final class FakeModel implements ModelPort {
         return new Completed(new Usage(input, written));
     }
 
-    private static String lastUserTurn(Request request) {
-        if (!MODEL.equals(request.model())) {
-            throw new IllegalArgumentException("The fake model is " + MODEL + ", not " + request.model());
+    private String lastUserTurn(Request request) {
+        if (!model.equals(request.model())) {
+            throw new IllegalArgumentException("This fake model is " + model + ", not " + request.model());
         }
         if (request.timeout() == null || request.timeout().isNegative() || request.timeout().isZero()) {
             throw new IllegalArgumentException("A request needs a timeout above zero, not " + request.timeout());
@@ -178,13 +208,14 @@ public final class FakeModel implements ModelPort {
         }
     }
 
-    /** What one bracket asks for. A count of -1 means it does not ask for that. */
-    private record Settings(int pieces, Duration delay, int failAfter, int hangAfter, int leakAfter, Echo echo, boolean contact) {
+    /** What one bracket asks for. A count of -1 means it does not ask for that; so does a null model that is down. */
+    private record Settings(int pieces, Duration delay, int failAfter, int hangAfter, int leakAfter, Echo echo, boolean contact,
+            String down) {
 
         static Settings read(String said, Duration delay) {
             Matcher bracket = BRACKET.matcher(said);
             if (!bracket.find()) {
-                return new Settings(PIECES, delay, -1, -1, -1, Echo.NOTHING, false);
+                return new Settings(PIECES, delay, -1, -1, -1, Echo.NOTHING, false, null);
             }
             String inside = bracket.group(1) == null ? "" : bracket.group(1).trim();
             if (bracket.find()) {
@@ -195,6 +226,7 @@ public final class FakeModel implements ModelPort {
             int hangAfter = -1;
             int leakAfter = -1;
             boolean contact = false;
+            String down = null;
             Echo echo = Echo.NOTHING;
             Duration wait = delay;
             for (String part : inside.split("\\s+")) {
@@ -214,11 +246,20 @@ public final class FakeModel implements ModelPort {
                     case "leak-after" -> leakAfter = count(value, 0, MAX_PIECES, "leak-after");
                     case "say" -> contact = say(value);
                     case "echo" -> echo = echo(value);
-                    default -> throw new IllegalArgumentException(
-                            "The fake model knows pieces, delay, fail-after, hang-after, leak-after, echo and say, not " + setting.group(1));
+                    case "down" -> down = model(value);
+                    default -> throw new IllegalArgumentException("The fake model knows pieces, delay, fail-after, hang-after,"
+                            + " leak-after, echo, say and down, not " + setting.group(1));
                 }
             }
-            return new Settings(pieces, wait, failAfter, hangAfter, leakAfter, echo, contact);
+            return new Settings(pieces, wait, failAfter, hangAfter, leakAfter, echo, contact, down);
+        }
+
+        private static String model(String value) {
+            if (!ID.matcher(value).matches()) {
+                throw new IllegalArgumentException("The fake model's down names a model's ID, such as fake or fake/backup, not "
+                        + value);
+            }
+            return value;
         }
 
         private static boolean say(String value) {

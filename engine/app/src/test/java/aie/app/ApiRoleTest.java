@@ -292,7 +292,7 @@ class ApiRoleTest {
 
     /**
      * The port fails as the context starts, after it has made its beans, so the context closes the pool, and the model
-     * adapters too: jp's holds a thread (M3-11-2).
+     * adapters too: each of jp's holds a thread (M3-11-2, M3-12-1).
      */
     @Test
     void anApiThatCannotStartClosesItsPool() throws IOException, InterruptedException {
@@ -312,7 +312,7 @@ class ApiRoleTest {
 
     /**
      * A bad setting fails the context before it has made its beans, so only the role can close the pool, and the model
-     * adapters too: jp's holds a thread (M3-11-2).
+     * adapters too: each of jp's holds a thread (M3-11-2, M3-12-1).
      */
     @Test
     void anApiWithABadSettingClosesItsPool() throws InterruptedException {
@@ -1236,6 +1236,47 @@ class ApiRoleTest {
     }
 
     /**
+     * M3-12-1 on the real api and the dev pack: when the route's first model is down, the answer goes on to its fallback,
+     * and the caller gets that answer as any other. The audit has both calls, each before and at its end, with the
+     * request's ID; the usage report has both models, the one that was down at nothing used; the message's usage is the
+     * fallback's, as the model that was down used nothing. The gateway's lines of the request tell the failure and where
+     * the answer went next.
+     */
+    @Test
+    void anAnswerGoesOnToTheFallbackWhenTheFirstModelIsDown(CapturedOutput output) throws Exception {
+        Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
+        String tenant = provisioning.createTenant("jp1", null);
+        String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "public")).key();
+        String id = JSON.readValue(startConversation(key, "fallback-1", "{\"external_user_id\":\"host-user-1\"}").body(),
+                Conversation.class).getId();
+        String said = "[fake down=fake pieces=2 delay=1ms] Hi";
+
+        HttpResponse<String> answered = sendMessage(key, "fallback-2", id, "{\"text\":\"" + said + "\"}");
+
+        assertThat(answered.statusCode()).as(answered.body()).isEqualTo(200);
+        Message answer = JSON.readValue(answered.body(), Message.class);
+        assertThat(answer.getStatus()).isEqualTo("completed");
+        assertThat(answer.getText()).isEqualTo("Piece 1 of 2. Piece 2 of 2. ");
+        assertThat(answer.getUsage().getInputTokens()).isEqualTo(said.length());
+        assertThat(answer.getUsage().getOutputTokens()).isEqualTo(answer.getText().length());
+        String request = answered.headers().firstValue("Request-Id").orElseThrow();
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT concat_ws(' ', request_id, event, model, prompt) FROM engine.trust_audit_records"
+                + " WHERE conv_id = '" + id + "' ORDER BY created_at")).containsExactly(
+                request + " model_called fake customer_chat/fake/v1", request + " failed fake customer_chat/fake/v1",
+                request + " model_called fake/backup customer_chat/fake/v1", request + " completed fake/backup customer_chat/fake/v1");
+        assertThat(JSON.readValue(usageOf(key, "").body(), UsageReport.class).getByModel())
+                .extracting(use -> use.getModel() + " " + use.getInputTokens() + " " + use.getOutputTokens())
+                .containsExactly("fake 0 0", "fake/backup " + said.length() + " " + answer.getText().length());
+        List<String> lines = output.getAll().lines().filter(line -> line.contains("] [" + request + "] ")).toList();
+        assertThat(lines).filteredOn(line -> line.contains("The model fake failed")).singleElement().asString().contains(" WARN ",
+                "The model fake failed the task customer_chat with the prompt customer_chat/fake/v1 after 0 piece(s): MODEL_ERROR"
+                        + " (The fake model fake was told it is down)");
+        assertThat(lines).filteredOn(line -> line.contains("goes on to")).singleElement().asString().contains(" INFO ",
+                "The task customer_chat goes on to the model fake/backup with the prompt customer_chat/fake/v1, as the model fake"
+                        + " failed before anything of its answer went out");
+    }
+
+    /**
      * M3-6-1 on the real database and the role's own gateway: an answer is metered once, with the Request-Id its response
      * gave and the answer's message, at the price jp's registry gives the fake model: nothing, written to six places, as
      * a cost per million tokens divided down to one token is.
@@ -2156,11 +2197,12 @@ class ApiRoleTest {
     /**
      * M3-11-2: the adapters of the models the pack's routes use are made before the pool opens, so with a wrong password
      * too, the api names the variable of a setting that is missing or wrong, and never its value. jp routes to OpenAI's
-     * model, whose address and key come from the settings of its deployment.
+     * models, whose address and key come from the settings of their deployment; the first made, and so the one named, is
+     * the fallback (M3-12-1), as the adapters are made in the order of their IDs.
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
-            ''                                       | ENGINE_MODEL_OPENAI_BASE_URL is required for the model openai/gpt-6-luna
+            ''                                       | ENGINE_MODEL_OPENAI_BASE_URL is required for the model openai/gpt-5.6-luna
             http://127.0.0.1/v1?key=sk-secret-value  | ENGINE_MODEL_OPENAI_BASE_URL must be the address of the API up to its version
             """)
     void aSettingOfARoutedModelThatIsMissingOrWrongIsRefusedBeforeTheDatabase(String openAiAddress, String reason,
@@ -2192,8 +2234,8 @@ class ApiRoleTest {
     }
 
     /**
-     * M3-11-2: an api of the jp pack makes the adapter of OpenAI's model, and closes it as it closes, after its answers
-     * have ended, so the thread that the adapter holds ends with the api.
+     * M3-11-2: an api of the jp pack makes the adapters of OpenAI's models, its route's first and its fallback (M3-12-1),
+     * and closes them as it closes, after its answers have ended, so the thread that each adapter holds ends with the api.
      */
     @Test
     void theApiClosesItsModelAdaptersAsItCloses() throws InterruptedException {
@@ -2207,9 +2249,10 @@ class ApiRoleTest {
             made = new HashSet<>(TestApi.openAiTimers());
             made.removeAll(before);
 
-            assertThat(jp.getBean(Models.Adapters.class).byModel()).containsOnlyKeys("openai/gpt-6-luna");
-            assertThat(jp.getBean(Models.Adapters.class).byModel().get("openai/gpt-6-luna")).isInstanceOf(OpenAiModel.class);
-            assertThat(made).hasSize(1);
+            assertThat(jp.getBean(Models.Adapters.class).byModel()).containsOnlyKeys("openai/gpt-6-luna", "openai/gpt-5.6-luna");
+            assertThat(jp.getBean(Models.Adapters.class).byModel().values()).allSatisfy(adapter -> assertThat(adapter)
+                    .isInstanceOf(OpenAiModel.class));
+            assertThat(made).hasSize(2);
         } finally {
             jp.close();
         }

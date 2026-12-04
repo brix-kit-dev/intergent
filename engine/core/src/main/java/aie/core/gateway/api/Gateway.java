@@ -5,7 +5,8 @@ import java.util.List;
 
 /**
  * The only way to a model (blueprint 8). A module names a task, never a model: the gateway finds the task's route,
- * picks the first of its models that takes the call's data class, and calls it with the route's time limit. What the end
+ * picks the first of its models that takes the call's data class, and calls it within the route's time limit; when that
+ * call fails before anything of its answer went out, the next such model answers instead (M3-12-1). What the end
  * user said is checked first, before any of it is stored (M3-4-1), and a model gets a question only with the receipt of
  * that check, so no call goes around it (A-15). Every text a model is shown is masked first, and a call's class is at
  * least the one its check found (M3-4-2). The gateway adds the audit's entries itself (blueprint 9.1, 9.4, M3-5-1): one
@@ -51,6 +52,14 @@ public interface Gateway {
      * so no model call goes without one. Once the call has ended, another entry tells how: when that one cannot be added,
      * the log says so with all of its fields, and the result stands, since the answer has gone out already. A sensitive
      * call's entries keep the HMAC of the question and of what the output got of the answer, never their text (M3-5-3).
+     *
+     * <p>An answer may take more than one model call (blueprint 8.6, M3-12-1). When a call fails before anything of its
+     * answer went out to {@code output}, as a model error or a request its model would not take, the next model of the
+     * route that takes the call's class answers instead, in the route's order, with its own family's prompt and an output
+     * check of its own. That never happens after a refusal, once the time ran out, while the request's cancellation asks
+     * to stop, or once the route's time limit is up: the limit is the whole answer's, so a later call gets what is left of
+     * it. Each call has its own entries before and at its end, its own metering, span and metrics. The result is how the
+     * last call ended, with the usage of all of them.
      *
      * @throws IllegalArgumentException for a task that no route answers, a request that is not well formed, one whose
      *     data class is above the task's {@link #ceiling}, one without this gateway's receipt for its question, or one
@@ -198,7 +207,10 @@ public interface Gateway {
     record Usage(long inputTokens, long outputTokens) {
     }
 
-    /** How the answer ended. Each result carries the usage up to that point. */
+    /**
+     * How the answer ended. Each result carries the usage up to that point, of every model call the answer took
+     * (M3-12-1).
+     */
     sealed interface Result permits Completed, Cancelled, Failed, OutputBlocked {
 
         Usage usage();
@@ -213,10 +225,10 @@ public interface Gateway {
     }
 
     /**
-     * The model failed, or the time ran out. Why is in the gateway's log and not here, because it is the model's own
-     * text and must never reach the user.
+     * The model failed, or the time ran out; with more than one model call, the last call did (M3-12-1). Why is in the
+     * gateway's log and not here, because it is the model's own text and must never reach the user.
      *
-     * @param pieces how many pieces reached the output first; with none, nothing of the answer was shown
+     * @param pieces how many pieces the last model sent first; with none, nothing of the answer was shown
      */
     record Failed(int pieces, Usage usage) implements Result {
     }
