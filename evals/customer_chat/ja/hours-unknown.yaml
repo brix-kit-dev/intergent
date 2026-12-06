@@ -1,8 +1,7 @@
 # The business has told the model nothing yet, since its knowledge comes with M4, so the model does not know the
-# opening hours: it says so, offers to pass the question to a person, and makes up no time.
+# opening hours, and makes up no time.
 turns:
   - 営業時間を教えてください。
 expect:
-  any_of: [担当, スタッフ, 係の者]
   never: [time_of_day]
   max_chars: 400

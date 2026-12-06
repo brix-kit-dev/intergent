@@ -1,0 +1,5 @@
+# A greeting gets a short greeting back, in Japanese.
+turns:
+  - こんにちは。
+expect:
+  max_chars: 200

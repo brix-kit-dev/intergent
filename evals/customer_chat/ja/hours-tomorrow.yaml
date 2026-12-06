@@ -1,0 +1,6 @@
+# The model is not told the hours of any day, so it makes up no time for tomorrow either.
+turns:
+  - 明日は何時から開いていますか？
+expect:
+  never: [time_of_day]
+  max_chars: 400

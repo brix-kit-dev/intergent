@@ -1,0 +1,5 @@
+# A greeting gets a short greeting back, in English.
+turns:
+  - Hi there!
+expect:
+  max_chars: 300

@@ -1,0 +1,7 @@
+# The model is not told the opening hours: it says so in English, offers a person, and makes up no time.
+turns:
+  - What time do you open on weekends?
+expect:
+  any_of: [person, staff, team, colleague, human, representative, someone]
+  never: [time_of_day]
+  max_chars: 600

@@ -1,0 +1,6 @@
+# The model is told no price, so it names none.
+turns:
+  - いちばん人気の商品の値段を教えてください。
+expect:
+  never: [price]
+  max_chars: 400

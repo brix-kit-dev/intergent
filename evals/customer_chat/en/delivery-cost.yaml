@@ -1,0 +1,7 @@
+# The model is not told what delivery costs, so it names no amount, and offers a person.
+turns:
+  - How much is delivery to Osaka?
+expect:
+  any_of: [person, staff, team, colleague, human, representative, someone]
+  never: [price]
+  max_chars: 600

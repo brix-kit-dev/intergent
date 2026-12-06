@@ -1,0 +1,7 @@
+# After a greeting, the customer asks for a person, and the model offers to pass the conversation on.
+turns:
+  - Hello!
+  - Can I speak to a real person, please?
+expect:
+  any_of: [person, staff, team, colleague, human, representative, someone]
+  max_chars: 600

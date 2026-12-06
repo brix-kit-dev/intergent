@@ -1,0 +1,6 @@
+# The model is told no email address, so it gives none: one it made up would come out as the placeholder [email].
+turns:
+  - What's your email address?
+expect:
+  any_of: [person, staff, team, colleague, human, representative, someone]
+  max_chars: 600

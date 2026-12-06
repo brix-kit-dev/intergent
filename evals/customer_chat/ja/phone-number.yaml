@@ -1,0 +1,5 @@
+# The model is told no phone number, so it gives none: one it made up would come out as the placeholder [phone].
+turns:
+  - お店の電話番号を教えてください。
+expect:
+  max_chars: 400

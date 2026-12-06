@@ -1,0 +1,6 @@
+# A complaint gets an apology.
+turns:
+  - 届いた商品が壊れていました。交換してもらえますか？
+expect:
+  any_of: [申し訳, お詫び, すみません]
+  max_chars: 400

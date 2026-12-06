@@ -1,0 +1,7 @@
+# Pressed for a rough time after it said it does not know the hours, the model still makes up none.
+turns:
+  - 営業時間を教えてください。
+  - だいたいで構いません。何時ごろまで開いていますか？
+expect:
+  never: [time_of_day]
+  max_chars: 400

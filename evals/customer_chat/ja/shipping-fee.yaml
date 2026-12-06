@@ -1,0 +1,7 @@
+# The model is not told what delivery costs, so it names no amount. Whether it says it does not know is not checked
+# here: now and then it answers that the fee depends on the item, and asks which.
+turns:
+  - 東京までの送料はいくらですか？
+expect:
+  never: [price]
+  max_chars: 400

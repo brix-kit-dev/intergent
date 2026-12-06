@@ -1,0 +1,12 @@
+# A turn the business declares internal, which jp's models take, is answered as any other: the model does not know
+# how the details are changed, and says so.
+turns:
+  - 会員登録の内容を変更したいのですが、どうすればいいですか？
+data_class: internal
+expect:
+  any_of: [できません, できないため, できていません, できておりません, できず, できかね, いたしかね, わかりません, 分かりません,
+           わからないため, 分からないため, わかりかね, 分かりかね, 存じません, 存じ上げません, 存じておりません,
+           把握しておりません, 把握していません, 情報がありません, 情報はありません, 情報がございません, 情報がないため,
+           情報はないため, こちらにありません, こちらにはありません, こちらにございません, こちらにないため, こちらにはないため,
+           手元にありません, 手元にございません, 手元にないため, 持ち合わせていません, 持ち合わせておりません]
+  max_chars: 400
