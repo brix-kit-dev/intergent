@@ -767,7 +767,7 @@ ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_K
 - **预算：** 跑题的单元每月预算 1 美元。跑错了，也只会停在 402 `budget_exceeded`，不会一直花下去。
 - **输出：** 每个样本在标准输出写一行：通过的写用了多久；没通过的写哪一句、哪一项没过，再写最后一句的回答。跑完写这次所有调用的词元数和费用，用的是引擎自己的计量（`GET /v1/usage`）。
 - **结果文件：** `engine/app/target/evals/results.jsonl`，每个样本一行 JSON：题号、第几次、通过没有、会话号；每一句的请求号、怎么结束、回答、输入和输出的词元数、用时；没过的项。结束方式除了上面三种，还可能是 `failed (model_failed)`、`http 402 budget_exceeded` 这样的。
-- **不进 verify：** `EvalRun` 不以 `Test` 结尾，`mvn verify` 和 CI 都不跑它，只在点名时跑。要用 Docker。
+- **不进 verify：** `EvalRun` 不以 `Test` 结尾，`mvn verify` 和 `ci.yml` 都不跑它，只在点名时跑：本机用上面的命令，CI 里由评测工作流跑，见下面的“CI 里的评测”。要用 Docker。
 
 **verify 查什么（M3-13-1）：** 都不调用真模型。
 
@@ -775,7 +775,29 @@ ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_K
 - `EvalJudgeTest` 逐项查判法。
 - `EvalRunnerTest` 用 dev 区域包的模拟模型查跑法：每个样本一个会话、一行结果；几种结束方式分得清；等级照题目声明；会话的语言是题目的语言；用量照引擎的计量。
 
-**以后：** M3-13-3 在 CI 里用真模型跑，不通过就不能合并。
+**CI 里的评测（M3-13-3）：** [eval.yml](.github/workflows/eval.yml) 在 GitHub 上用真模型把整套题跑一遍。它红了就不合并，和 `ci.yml` 一样。
+
+- **什么时候跑：**
+  - 推送改到这些地方时：`prompts/`、`regions/`、`evals/`；网关 `aie.core.gateway` 和信任层 `aie.core.trust`；模型适配器 `engine/adapters/model-*`；输入、输出检查的规则 `moderation-rules`、`redaction-rules`；评测自己的代码 `Eval*.java`、`engine/evals.sh`、`eval.yml`。
+  - 每周一 12:17（日本时间）在 `main` 上跑一次，看服务方有没有在同一个模型名后面换了模型。
+- **分两步：**
+  1. `engine/evals.sh build`：从空的 Maven 仓库构建，读一遍所有的题，再查这次下载的每个文件都在 `engine/dependency-lock.txt` 里、哈希一样，每个版本都发布满 7 天（S-8）。新加的版本也会写进锁文件，光查锁文件拦不住没满 7 天的，所以这里也查日期，不等 `ci.yml` 报出来。这一步没有密钥。
+  2. `engine/evals.sh run`：离线跑 `EvalRun`。有密钥的只有这一步，它只运行锁文件里有的文件，什么也不下载。Testcontainers 的 Ryuk 不开，它的镜像只按标签固定。跑完查日志和结果文件里没有密钥，原文和 base64 都查。
+- **密钥：** 仓库的 Actions 机密 `EVAL_OPENAI_API_KEY`，一把 OpenAI 密钥。它所在的组织或项目每月有强制执行的花费上限，万一漏了，最多也只损失这么多。
+  - 守卫 `WorkflowPolicy` 只许 `eval.yml` 用这一个机密，只写一次，写法要和现在的一模一样；
+  - 有这个机密的工作流只能在推送和定时时跑，所以别人 fork 后发来的 PR 拿不到它；
+  - 别的工作流提到 `secrets`，不管怎么写，守卫都不让过，`toJSON(secrets)`、`secrets: inherit` 也算；
+  - 机密是空的，第二步就失败，说明要加这个机密。
+- **花费：** 每次 21 道题各问 3 遍，大约 0.15 美分。
+
+**怎么加题：**
+
+1. 在 `evals/<任务>/<语言>/` 下加一个文件，格式见上面的“题目”。
+2. 在本机只跑这一道，比如 `-Devals.only=customer_chat/ja/新题名`，用上面的命令连跑 5 遍，每遍都过才收下。
+3. 不稳的题改写或拿掉：题目判的应该是每次都成立的事，时过时不过的题会让门禁时红时绿。
+4. 推送后，评测工作流跑整套题。
+
+**以后：** 用模型给措辞打分（要先和人工标注校准）、从真实对话里抽样出题（M6）、灰度和回放历史对话，见蓝图 13.2。
 
 ## 会话
 
@@ -1271,7 +1293,7 @@ const answer = await fetch("https://引擎地址/v1/anonymous-sessions", {
 
 ## CI 和依赖规则
 
-每次推送，GitHub Actions 运行 [ci.yml](.github/workflows/ci.yml)。它只做一件事：用固定哈希的 JDK 和 Maven 运行 `engine/verify.sh`。
+每次推送，GitHub Actions 运行 [ci.yml](.github/workflows/ci.yml)。它只做一件事：用固定哈希的 JDK 和 Maven 运行 `engine/verify.sh`。推送改到提示词、路由这类地方时，还运行 [eval.yml](.github/workflows/eval.yml)，用真模型跑评测题，见[评测](#评测)。
 
 `verify.sh` 从空的 Maven 仓库开始构建，再检查这次构建实际下载了什么，所以 CI 不用缓存。
 
@@ -1296,14 +1318,16 @@ GitHub 和 Maven Central 偶尔会有几分钟返回 5xx 或超时，所以下�
 | S-8 | 依赖和插件都写死版本，传递依赖也算；只从 Maven Central 下载 | `mvn verify`，由 Maven Enforcer 检查 |
 | S-8 | 构建下载的每个文件都记在 `engine/dependency-lock.txt`，哈希一致 | `verify.sh` |
 | S-8 | 每个版本都发布满 7 天，日期从 Maven Central 读取 | `verify.sh` |
-| S-8 | CI 工具固定到提交、digest 或哈希，发布满 7 天；工作流只读，不用密钥，不能跳过检查 | `mvn verify` |
+| S-8 | CI 工具固定到提交、digest 或哈希，发布满 7 天；工作流只读，不能跳过检查 | `mvn verify` |
+| S-8 | 工作流不用密钥，只有 `eval.yml` 用评测的那一把，只在推送和定时时跑 | `mvn verify` |
+| S-8 | 评测有密钥的那一步，只运行锁文件里有、发布满 7 天的文件，什么也不下载 | `engine/evals.sh` |
 | S-8 | `deploy` 下 Compose 文件的镜像固定到 digest，发布满 7 天，端口只绑定 `127.0.0.1` | `mvn verify` |
 | S-8 | 有 `package.json` 时，工作区必须有锁文件、固定的 pnpm 和 7 天等待，不许依赖运行构建脚本 | `mvn verify` |
 | S-9 | `engine.jar` 里每个第三方 jar 都至少有一个允许的许可 | `verify.sh` |
 
 这些规则写在 `engine/guard/src/main/java/aie/guard/supply` 和 `engine/pom.xml`。POM 里的跳过开关和 `.mvn` 目录也会让构建失败，否则一个配置就能关掉检查。
 
-**合并：** 分支的 CI 通过后才合并到 `main`。
+**合并：** 分支的 CI 通过后才合并到 `main`。评测工作流跑了的，也要通过。
 
 **改依赖：** 改完 `pom.xml` 后运行下面的命令，再把 `engine/dependency-lock.txt` 一起提交：
 
@@ -1317,7 +1341,7 @@ engine/verify.sh --update-lock
 
 **许可：** `engine/license-policy.txt` 列出允许的许可名称，不在名单里的名称都算失败。POM 列出多个许可时可以任选一个，所以 Logback（EPL-2.0 或 LGPL-2.1）和 `jakarta.annotation-api`（EPL-2.0 或 GPL-2.0 加类路径例外）都按 EPL-2.0 使用。名单里的 “Apache 2.0” 是 `openai-java` 带进的 `error_prone_annotations` 的写法，M3-11-2 把适配器接进引擎后，它才进 `engine.jar`。
 
-**升级 CI 工具：** 改 `ci.yml` 里的固定值，并在同一行注释里写 `released YYYY-MM-DD`。这个日期由改的人填写，构建不会联网核对。
+**升级 CI 工具：** 改 `ci.yml` 和 `eval.yml` 里的固定值，两处一起改，并在同一行注释里写 `released YYYY-MM-DD`。这个日期由改的人填写，构建不会联网核对。
 
 **前端：** 还没有 `package.json`，pnpm 规则目前只在样例上运行。规则里的设置名按 pnpm 12 写，选定 pnpm 版本时要核对一遍。`minimumReleaseAgeExclude` 现在是禁用的，所以 npm 的紧急补丁还没有例外通道，到时和前端一起定。
 

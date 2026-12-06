@@ -38,8 +38,28 @@ class WorkflowPolicyTest {
                   - run: engine/verify.sh
             """.formatted(DIGEST, HASH, COMMIT);
 
+    /** The eval gate's workflow as M3-13-3 writes it: on push and schedule, with the eval key handed to one step. */
+    private static final String EVAL = LEGAL.replace("on:\n  push:\n", """
+            on:
+              push:
+                branches: ["**"]
+                paths:
+                  - prompts/**
+              schedule:
+                - cron: "17 3 * * 1"
+            """) + """
+                  - name: Ask the cases
+                    env:
+                      %s
+                    run: engine/evals.sh run "$RUNNER_TEMP/evals-repository"
+            """.formatted(WorkflowPolicy.EVAL_KEY_LINE);
+
     private static List<String> violations(String text) {
         return WorkflowPolicy.violations("ci.yml", text, TODAY);
+    }
+
+    private static List<String> evalViolations(String text) {
+        return WorkflowPolicy.violations("eval.yml", text, TODAY);
     }
 
     private static String replaced(String from, String to) {
@@ -245,5 +265,97 @@ class WorkflowPolicyTest {
     void aDownloadWithWgetFails() {
         assertThat(violations(replaced("curl -fSL --no-progress-meter --retry 20 --retry-delay 30 -o", "wget -O")))
                 .singleElement().asString().contains("CI", "ci.yml:18", "download with curl");
+    }
+
+    @Test
+    void theEvalWorkflowMayHoldTheEvalKey() {
+        assertThat(EVAL).isNotEqualTo(LEGAL).contains("\n  schedule:\n", "\n          " + WorkflowPolicy.EVAL_KEY_LINE + "\n");
+        assertThat(evalViolations(EVAL)).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ci.yml", "evals.yml", "eval.yaml", "Eval.yml", "release.yml"})
+    void noOtherWorkflowMayHoldIt(String name) {
+        assertThat(WorkflowPolicy.violations(name, EVAL, TODAY))
+                .singleElement().asString().contains("S-8", name + ":28", "CI holds no secrets but the eval key");
+    }
+
+    /** Every other way to name a secret fails, also in eval.yml, which already holds the key once. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "          OTHER: ${{ secrets.OTHER }}",
+        "          OPENAI_API_KEY: ${{ secrets.EVAL_OPENAI_API_KEY }}",
+        "          EVAL_OPENAI_API_KEY: ${{ secrets.OTHER }}",
+        "          EVAL_OPENAI_API_KEY: ${{secrets.EVAL_OPENAI_API_KEY}}",
+        "          EVAL_OPENAI_API_KEY: ${{ secrets.EVAL_OPENAI_API_KEY }} # the eval key",
+        "          EVAL_OPENAI_API_KEY: ${{ SECRETS.EVAL_OPENAI_API_KEY }}",
+        "          KEY: ${{ secrets['EVAL_OPENAI_API_KEY'] }}",
+        "          ALL: ${{ toJSON(secrets) }}",
+        "    secrets: inherit",
+        "      - run: echo \"${{ Secrets.EVAL_OPENAI_API_KEY }}\" | base64"
+    })
+    void aSecretNamedAnyOtherWayFails(String line) {
+        assertThat(evalViolations(EVAL + line + "\n"))
+                .singleElement().asString().contains("S-8", "eval.yml:30", "CI holds no secrets but the eval key");
+    }
+
+    @Test
+    void theEvalKeyIsNamedOnce() {
+        assertThat(evalViolations(EVAL + "      - run: engine/evals.sh run\n        env:\n          " + WorkflowPolicy.EVAL_KEY_LINE + "\n"))
+                .singleElement().asString().contains("S-8", "eval.yml", "named once");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"pull_request:", "workflow_dispatch:", "workflow_run:", "issue_comment:", "release:", "- push",
+        "push: {}", "\"schedule\":"})
+    void theEvalKeyRunsOnlyOnPushAndSchedule(String event) {
+        assertThat(evalViolations(EVAL.replace("on:\n", "on:\n  " + event + "\n")))
+                .singleElement().asString().contains("S-8", "eval.yml:3", "only on push and schedule: " + event);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"on: [push, schedule]\n", "on: push\n", "on: # events\n  push:\n", "\"on\":\n  push:\n", "true:\n  push:\n"})
+    void theEvalKeysOnIsABlock(String on) {
+        String text = EVAL.replace("on:\n  push:\n", on);
+
+        assertThat(text).isNotEqualTo(EVAL);
+        assertThat(evalViolations(text)).isNotEmpty().allSatisfy(problem -> assertThat(problem).contains("S-8", "write on:"));
+    }
+
+    /** A spelling of on the trigger pattern does not know leaves the events unchecked, so it fails too. */
+    @ParameterizedTest
+    @ValueSource(strings = {"\"o\\u006e\":\n", "? on\n:\n", "name2: x\n"})
+    void theEvalKeyNeedsAPlainOn(String on) {
+        String text = EVAL.replace("on:\n", on);
+
+        assertThat(text).isNotEqualTo(EVAL);
+        assertThat(evalViolations(text)).singleElement().asString().contains("S-8", "eval.yml", "write on: as a block");
+    }
+
+    /** A second on: in any spelling might be the one GitHub reads, so it fails before its events are read. */
+    @ParameterizedTest
+    @ValueSource(strings = {"on:", "\"on\":", "'on':", "true:", "on :"})
+    void theEvalKeysOnIsWrittenOnce(String on) {
+        assertThat(evalViolations(EVAL + on + "\n  pull_request:\n"))
+                .singleElement().asString().contains("S-8", "eval.yml:30", "write on: once");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"    pull_request:", "   pull_request:", " pull_request:"})
+    void anEventIndentedOtherwiseFails(String event) {
+        assertThat(evalViolations(EVAL.replace("on:\n", "on:\n" + event + "\n")))
+                .singleElement().asString().contains("S-8", "eval.yml:3", "indent each event");
+    }
+
+    @Test
+    void commentsAndBlankLinesUnderOnAreNoEvents() {
+        assertThat(evalViolations(EVAL.replace("on:\n", "on:\n  # pull_request: not now\n\n# the events\n"))).isEmpty();
+    }
+
+    /** The events are checked where the key is: a workflow without it may run on others, as the other rules allow. */
+    @Test
+    void aWorkflowWithoutTheKeyMayRunOnOtherEvents() {
+        assertThat(violations(replaced("  push:\n", "  push:\n  pull_request:\n  workflow_dispatch:\n"))).isEmpty();
+        assertThat(evalViolations(replaced("on:\n  push:\n", "on: [push, pull_request]\n"))).isEmpty();
     }
 }

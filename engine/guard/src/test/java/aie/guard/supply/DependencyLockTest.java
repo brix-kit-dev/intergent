@@ -77,4 +77,17 @@ class DependencyLockTest {
                 "S-8: hash differs from the lock: changed.jar",
                 "S-8: in the lock but not downloaded: gone.jar");
     }
+
+    /** The eval gate's build downloads part of the lock (M3-13-3): only what it adds or changes is named. */
+    @Test
+    void aSmallerBuildIsHeldOnlyToWhatItDownloaded() {
+        List<Entry> locked = List.of(new Entry(HASH_A, "same.jar"), new Entry(HASH_A, "changed.jar"), new Entry(HASH_A, "gone.jar"));
+
+        assertThat(DependencyLock.unlocked(locked, List.of(new Entry(HASH_A, "same.jar")))).isEmpty();
+        assertThat(DependencyLock.unlocked(locked, List.of())).isEmpty();
+        assertThat(DependencyLock.unlocked(locked, List.of(new Entry(HASH_A, "same.jar"), new Entry(HASH_B, "changed.jar"),
+                new Entry(HASH_A, "new.jar")))).containsExactly(
+                "S-8: downloaded but not in the lock: new.jar",
+                "S-8: hash differs from the lock: changed.jar");
+    }
 }

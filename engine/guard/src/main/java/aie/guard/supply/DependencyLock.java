@@ -71,19 +71,29 @@ public final class DependencyLock {
 
     /** Empty when the build downloaded exactly what the lock records. */
     public static List<String> differences(List<Entry> locked, List<Entry> downloaded) {
-        Map<String, String> expected = byPath(locked);
         Map<String, String> actual = byPath(downloaded);
+        List<String> problems = new ArrayList<>(unlocked(locked, downloaded));
+        byPath(locked).keySet().stream()
+                .filter(path -> !actual.containsKey(path))
+                .forEach(path -> problems.add("S-8: in the lock but not downloaded: " + path));
+        problems.sort(Comparator.naturalOrder());
+        return problems;
+    }
+
+    /**
+     * Empty when every file the build downloaded is in the lock with the same hash. A smaller build than verify.sh's, like
+     * the eval gate's (M3-13-3), downloads only part of what the lock records, so what it left out is no problem here.
+     */
+    public static List<String> unlocked(List<Entry> locked, List<Entry> downloaded) {
+        Map<String, String> expected = byPath(locked);
         List<String> problems = new ArrayList<>();
-        actual.forEach((path, sha256) -> {
+        byPath(downloaded).forEach((path, sha256) -> {
             if (!expected.containsKey(path)) {
                 problems.add("S-8: downloaded but not in the lock: " + path);
             } else if (!expected.get(path).equals(sha256)) {
                 problems.add("S-8: hash differs from the lock: " + path);
             }
         });
-        expected.keySet().stream()
-                .filter(path -> !actual.containsKey(path))
-                .forEach(path -> problems.add("S-8: in the lock but not downloaded: " + path));
         problems.sort(Comparator.naturalOrder());
         return problems;
     }

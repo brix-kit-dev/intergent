@@ -77,6 +77,60 @@ class RepositoryFilesTest {
                 .contains("set -euo pipefail\n");
     }
 
+    /**
+     * M3-13-3: the eval key reaches only the step that asks the cases, once the build's downloads matched the lock, and
+     * that step downloads nothing. WorkflowPolicy lets eval.yml name the key once, so no other step can hold it.
+     */
+    @Test
+    void theEvalKeyRunsBesideCheckedFilesOnly() throws IOException {
+        assertThat(Files.readString(repository.resolve(".github/workflows/eval.yml"))).contains("""
+                      - name: Build and check the downloads
+                        run: engine/evals.sh build "$RUNNER_TEMP/evals-repository"
+
+                      - name: Ask the cases
+                        env:
+                          %s
+                        run: engine/evals.sh run "$RUNNER_TEMP/evals-repository"
+                """.formatted(WorkflowPolicy.EVAL_KEY_LINE));
+        assertThat(Files.readString(engine.resolve("evals.sh")))
+                .contains("set -euo pipefail\n")
+                .contains("""
+                          mvn -B -ntp "${retries[@]}" -Dmaven.repo.local="$repository" -pl app,guard -am test \\
+                            -Dtest=EvalCaseTest -Dsurefire.failIfNoSpecifiedTests=false
+                          java -cp guard/target/classes aie.guard.supply.SupplyCheck check-downloads . "$repository"
+                          exit 0
+                        fi
+                        """)
+                .contains("""
+                        plain=$(printf %s "${EVAL_OPENAI_API_KEY:-}" | tr -d '\\r\\n')
+                        export -n EVAL_OPENAI_API_KEY
+                        if [ -z "$plain" ]; then
+                        """)
+                .contains("""
+                        key=$(printf %s "$plain" | base64 -w0)
+                        # GitHub masks the secret in the log, but not its base64 form until it is asked to.
+                        if [ "${GITHUB_ACTIONS:-}" = true ]; then
+                          echo "::add-mask::$key"
+                        fi
+                        """)
+                .contains("""
+                        ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_KEY=$key TESTCONTAINERS_RYUK_DISABLED=true \\
+                        """)
+                .contains("""
+                        leaks=$(cat "$run_log" app/target/evals/results.jsonl 2>/dev/null \\
+                          | LC_ALL=C grep -acF -f <(printf '%s\\n%s\\n' "$plain" "$key") || true)
+                        if [ "$leaks" != 0 ]; then
+                        """)
+                .contains("""
+                          exit 1
+                        fi
+                        exit "$status"
+                        """)
+                .contains("""
+                          mvn -o -B -ntp -Dmaven.repo.local="$repository" -pl app -am test \\
+                        """);
+    }
+
     /** Maven 3.8.7 gives up on the first 503 from Maven Central unless the build sets these (code point 18). */
     @Test
     void theBuildRetriesMavenCentral() throws IOException {

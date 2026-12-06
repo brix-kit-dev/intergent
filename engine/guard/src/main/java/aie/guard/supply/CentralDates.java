@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 final class CentralDates {
 
-    private static final String CENTRAL = "https://repo1.maven.org/maven2/";
+    static final String CENTRAL = "https://repo1.maven.org/maven2/";
     static final int PARALLEL_REQUESTS = 16;
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
 

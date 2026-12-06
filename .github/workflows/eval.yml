@@ -1,0 +1,77 @@
+# The eval gate (M3-13-3, A-12): the cases under evals/, asked of jp's real model. A red run blocks the merge, as
+# ci.yml's does. It runs when a push changes what the answers rest on, and every Monday, since a provider can change
+# the model behind a name. Every tool is pinned to exact content (S-8), as in ci.yml. Change a pin only to a release
+# at least 7 days old.
+#
+# Its one secret is EVAL_OPENAI_API_KEY: an OpenAI key whose organization or project enforces a monthly spend limit.
+# The guard lets no other workflow name a secret, and this one runs only on push and schedule, so a pull request from
+# a fork never gets it. Only the step that asks the cases holds it, once the build's downloads matched the lock.
+name: Evals
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - prompts/**
+      - regions/**
+      - evals/**
+      - engine/core/src/main/java/aie/core/gateway/**
+      - engine/core/src/main/java/aie/core/trust/**
+      - engine/adapters/model-*/**
+      - engine/adapters/moderation-rules/**
+      - engine/adapters/redaction-rules/**
+      - engine/app/src/test/java/aie/app/Eval*.java
+      - engine/evals.sh
+      - .github/workflows/eval.yml
+  schedule:
+    - cron: "17 3 * * 1" # Mondays at 12:17 in Japan
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evals-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  evals:
+    name: Evals
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      JDK_SHA256: ce79869e1307ed8ee1e2baa86a412b1eb5b75d10a01006d788a6f968bcfaee94 # Temurin 21.0.12.1, released 2026-08-19
+      MAVEN_VERSION: 3.8.7
+      MAVEN_SHA256: 628b49352130d1d25d5519b1c724f0efe58b86bad55f37a694ca8f73f11e3604 # Maven 3.8.7, released 2022-12-24
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, released 2026-07-17
+        with:
+          persist-credentials: false
+
+      # As in ci.yml: a download retries every 30 seconds for up to 10 minutes, and one try takes at most 5 minutes.
+      - name: Install JDK
+        run: |
+          curl -fSL --no-progress-meter --retry 20 --retry-delay 30 --retry-max-time 600 --retry-all-errors \
+            --connect-timeout 20 --max-time 300 -o "$RUNNER_TEMP/jdk.tar.gz" \
+            "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12.1%2B1/OpenJDK21U-jdk_x64_linux_hotspot_21.0.12.1_1.tar.gz"
+          echo "${JDK_SHA256}  $RUNNER_TEMP/jdk.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/jdk.tar.gz" -C "$RUNNER_TEMP"
+          echo "JAVA_HOME=$RUNNER_TEMP/jdk-21.0.12.1+1" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/jdk-21.0.12.1+1/bin" >> "$GITHUB_PATH"
+
+      - name: Install Maven
+        run: |
+          curl -fSL --no-progress-meter --retry 20 --retry-delay 30 --retry-max-time 600 --retry-all-errors \
+            --connect-timeout 20 --max-time 300 -o "$RUNNER_TEMP/maven.tar.gz" \
+            "https://repo1.maven.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
+          echo "${MAVEN_SHA256}  $RUNNER_TEMP/maven.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/maven.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/apache-maven-${MAVEN_VERSION}/bin" >> "$GITHUB_PATH"
+
+      - name: Build and check the downloads
+        run: engine/evals.sh build "$RUNNER_TEMP/evals-repository"
+
+      - name: Ask the cases
+        env:
+          EVAL_OPENAI_API_KEY: ${{ secrets.EVAL_OPENAI_API_KEY }}
+        run: engine/evals.sh run "$RUNNER_TEMP/evals-repository"

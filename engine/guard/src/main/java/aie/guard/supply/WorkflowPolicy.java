@@ -12,6 +12,10 @@ import java.util.regex.Pattern;
  * S-8 for CI tools: every tool in a workflow is pinned to exact content and has waited seven days, and the workflow
  * holds no write access, no secrets and no way to skip a check.
  *
+ * <p>The one secret CI holds is the eval key (M3-13-3, A-12): eval.yml may name it once, in {@link #EVAL_KEY_LINE}, and
+ * then runs only on push and schedule. Pull requests from forks never get it, and no workflow can read it any other way:
+ * a line that names {@code secrets} in any form fails, so {@code toJSON(secrets)} and {@code secrets: inherit} do too.
+ *
  * <p>The release date comes from the comment on the pin. Whoever bumps a pin writes it, so it is not checked online.
  *
  * <p>Every download also retries, so a brief outage of GitHub or Maven Central does not fail the run (code point 18).
@@ -33,10 +37,17 @@ public final class WorkflowPolicy {
     private static final Pattern WGET = Pattern.compile("\\bwget\\b");
     private static final Pattern RETRIES = Pattern.compile("(^|\\s)--retry\\s+[1-9]\\d*(\\s|$)");
     private static final Pattern COMMAND_SEPARATOR = Pattern.compile("&&|\\|\\||[;|]");
+    private static final Pattern SECRETS = Pattern.compile("(?i)\\bsecrets\\b");
+    private static final Pattern TRIGGERS = Pattern.compile("^(on|\"on\"|'on'|true)\\s*:.*$");
+    private static final Pattern KEY_TRIGGER = Pattern.compile("(push|schedule):");
+
+    /** The workflow that may hold the eval key. */
+    public static final String EVAL_WORKFLOW = "eval.yml";
+    /** The one line that may name a secret: the eval key, handed to one step as an environment variable. */
+    public static final String EVAL_KEY_LINE = "EVAL_OPENAI_API_KEY: ${{ secrets.EVAL_OPENAI_API_KEY }}";
 
     private static final Map<Pattern, String> FORBIDDEN = Map.ofEntries(
             Map.entry(Pattern.compile("pull_request_target"), "pull_request_target runs with write access"),
-            Map.entry(Pattern.compile("secrets\\."), "CI holds no secrets"),
             Map.entry(Pattern.compile(":\\s*write\\b|write-all"), "CI holds no write access"),
             Map.entry(Pattern.compile("continue-on-error"), "a failed step must fail the run"),
             Map.entry(Pattern.compile("\\|\\|\\s*true"), "a failed step must fail the run"),
@@ -53,11 +64,19 @@ public final class WorkflowPolicy {
     public static List<String> violations(String name, String text, LocalDate today) {
         List<String> problems = new ArrayList<>();
         String[] lines = text.split("\n");
+        int evalKeys = 0;
         for (int number = 0; number < lines.length; number++) {
             String line = lines[number];
             String where = name + ":" + (number + 1);
             if (line.strip().startsWith("#")) {
                 continue;
+            }
+            if (SECRETS.matcher(line).find()) {
+                if (name.equals(EVAL_WORKFLOW) && line.strip().equals(EVAL_KEY_LINE)) {
+                    evalKeys++;
+                } else {
+                    problems.add("S-8: " + where + ": CI holds no secrets but the eval key, named as eval.yml names it");
+                }
             }
             checkPin(USES, COMMIT_PIN, "a commit", line, where, today, problems);
             checkPin(IMAGE, DIGEST_PIN, "a digest", line, where, today, problems);
@@ -78,7 +97,55 @@ public final class WorkflowPolicy {
             problems.add("S-8: " + name + ": a download must be checked with sha256sum -c");
         }
         checkRetries(name, lines, problems);
+        if (evalKeys > 1) {
+            problems.add("S-8: " + name + ": the eval key is named once, for the one step that asks the cases");
+        }
+        if (evalKeys > 0) {
+            checkKeyTriggers(name, lines, problems);
+        }
         return problems;
+    }
+
+    /**
+     * A workflow that holds the eval key runs only on push and schedule: the events of those who can push, and of the
+     * repository's own timer. Its {@code on:} is a block whose events are indented by two spaces, one per line, so that
+     * this check sees each of them; what is indented further belongs to an event, like its paths or its cron.
+     */
+    private static void checkKeyTriggers(String name, String[] lines, List<String> problems) {
+        boolean found = false;
+        for (int number = 0; number < lines.length; number++) {
+            String line = lines[number].stripTrailing();
+            if (!TRIGGERS.matcher(line).matches()) {
+                continue;
+            }
+            if (found || !line.equals("on:")) {
+                String where = name + ":" + (number + 1);
+                problems.add("S-8: " + where + ": write on: once, as a block, so its events are checked");
+                continue;
+            }
+            found = true;
+            boolean inEvent = false;
+            for (int next = number + 1; next < lines.length; next++) {
+                String event = lines[next].stripTrailing();
+                int indent = event.length() - event.stripLeading().length();
+                if (event.isEmpty() || event.strip().startsWith("#")) {
+                    continue;
+                }
+                if (indent == 0) {
+                    break;
+                }
+                String where = name + ":" + (next + 1);
+                if (indent == 2 && !KEY_TRIGGER.matcher(event.strip()).matches()) {
+                    problems.add("S-8: " + where + ": the eval key runs only on push and schedule: " + event.strip());
+                } else if (indent != 2 && !(indent > 2 && inEvent)) {
+                    problems.add("S-8: " + where + ": indent each event under on: by two spaces, so it is checked");
+                }
+                inEvent = indent == 2 || inEvent;
+            }
+        }
+        if (!found) {
+            problems.add("S-8: " + name + ": write on: as a block, so its events are checked");
+        }
     }
 
     /** Each command that runs curl needs {@code --retry} with a count of at least 1; wget is not used. */
