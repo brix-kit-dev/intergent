@@ -15,6 +15,7 @@
 
     <modules>
         <module>store-postgres</module>
+        <module>model-anthropic</module>
         <module>model-fake</module>
         <module>model-openai</module>
         <module>moderation-rules</module>

@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>aie</groupId>
+        <artifactId>engine-adapters</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>engine-adapter-model-anthropic</artifactId>
+    <name>Adapter: Claude through Anthropic's API</name>
+
+    <dependencies>
+        <!-- Anthropic's own library, not Spring AI: verification V-4 (docs/verification/V-4.md). -->
+        <dependency>
+            <groupId>com.anthropic</groupId>
+            <artifactId>anthropic-java</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <!-- Each test class in a JVM of its own, so that WarmUpTest sees the library cold. -->
+                    <reuseForks>false</reuseForks>
+                    <!--
+                        What the library reads from the environment when asked to, made up, so that no test sees what
+                        this machine has. AnthropicModelTest checks the adapter takes none of it: ANTHROPIC_LOG would print
+                        every request and answer to stderr, and the others would send them elsewhere, or with another key.
+                    -->
+                    <environmentVariables>
+                        <ANTHROPIC_LOG>debug</ANTHROPIC_LOG>
+                        <ANTHROPIC_BASE_URL>http://127.0.0.1:9/from-the-environment</ANTHROPIC_BASE_URL>
+                        <ANTHROPIC_API_KEY>key-from-the-environment</ANTHROPIC_API_KEY>
+                        <ANTHROPIC_AUTH_TOKEN>token-from-the-environment</ANTHROPIC_AUTH_TOKEN>
+                        <ANTHROPIC_CUSTOM_HEADERS>X-From-The-Environment: yes</ANTHROPIC_CUSTOM_HEADERS>
+                    </environmentVariables>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

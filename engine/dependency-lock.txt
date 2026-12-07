@@ -5,6 +5,12 @@ afb439c61fa287c9e1925523b13baab03617e724406a389d48b61c2c3e46b700  ch/qos/logback
 a855a0fc97b1d06f4efb1c3bba5ebd0eb508d8b58e68e89e4bbc23a85135c883  ch/qos/logback/logback-core/1.5.38/logback-core-1.5.38.jar
 dba1707f025202fe344052163c3419a0f03d056777ac5c346175e5523c937d60  ch/qos/logback/logback-core/1.5.38/logback-core-1.5.38.pom
 2bce3a61a6449adb9a0722e1c0c1e391533880ba02916d3df83208999aea6c66  ch/qos/logback/logback-parent/1.5.38/logback-parent-1.5.38.pom
+e4500935a39f1136ef86719fce5a152826f48579f2cad85a66523ff29e4536f2  com/anthropic/anthropic-java-client-okhttp/3.14.0/anthropic-java-client-okhttp-3.14.0.jar
+a341335d45323186c764301cd17a9d537573530ca063275dbc77b659304e6de7  com/anthropic/anthropic-java-client-okhttp/3.14.0/anthropic-java-client-okhttp-3.14.0.pom
+d2630b09aee088e104902238d1c0a708611a01184f1f29ce65d5b0ff86449c1c  com/anthropic/anthropic-java-core/3.14.0/anthropic-java-core-3.14.0.jar
+19eae790db9b960126fc1b53c2bf641f006a9aea71488576eb8974ef5f1c3297  com/anthropic/anthropic-java-core/3.14.0/anthropic-java-core-3.14.0.pom
+b2184e8b71ac4c3532efa4719268d9d7960d16427a6708bf735647c8609864f0  com/anthropic/anthropic-java/3.14.0/anthropic-java-3.14.0.jar
+c4a3e3e3222ee31b6d8e3d3e91d56d5f0b6fd0968dd6e5c19701fcf232aa0ea2  com/anthropic/anthropic-java/3.14.0/anthropic-java-3.14.0.pom
 75fbda45456f123fb6e2028a6189442d8d0730b357adce4c0a6d7e789f70669b  com/fasterxml/classmate/1.7.3/classmate-1.7.3.jar
 ba4b3c0bbc05e9069fca3469750d0e222a56c487be715af2edb43218faefdb70  com/fasterxml/classmate/1.7.3/classmate-1.7.3.pom
 c050143721729e8a9d062fb4d6559a43daca41abb19dc62824afaf2e835af1a1  com/fasterxml/jackson/core/jackson-annotations/2.11.0/jackson-annotations-2.11.0.pom
@@ -153,12 +159,15 @@ f598880feefaea9d674dc41db13ab37004bf03776b5bb21c04dede8e920c1f12  com/google/err
 d9f3af3974fa64cd0f0f34238f40d9898abf7df19ca15849e1978f5beb818cb6  com/google/errorprone/error_prone_annotations/2.33.0/error_prone_annotations-2.33.0.jar
 3bd6f95c10abdbeae0b6257bfa5aa60e2de98401df313ce79cfd01850fa97710  com/google/errorprone/error_prone_annotations/2.33.0/error_prone_annotations-2.33.0.pom
 4f6b8889afa8debdbe1e3fe2a5f8e66e2216ca0b563f26b4e54138730eecdc80  com/google/errorprone/error_prone_annotations/2.43.0/error_prone_annotations-2.43.0.pom
+4667724877f1d37a689202da191e23efa7657c62eef93ccdac406eccfe5cdd0a  com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.jar
+71a0680d277324bab46bec4b00f6f111c1b794a931d0d8cda79bcb9246982f92  com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.pom
 d52a2616a1389fce951de0e97a780b88f1bdf0c947b315a76fd47cd6bbfb239b  com/google/errorprone/error_prone_parent/2.1.3/error_prone_parent-2.1.3.pom
 32bb0b5ff241fd6ba1feea448aebb9cedef1699be73cb6f319365387b82bf92c  com/google/errorprone/error_prone_parent/2.21.1/error_prone_parent-2.21.1.pom
 8d3b5b9fa211979e9c425e989825c07743d2eb4dc8c20ec61de0f5b3dc1a6333  com/google/errorprone/error_prone_parent/2.3.2/error_prone_parent-2.3.2.pom
 40495b437a60d2398f0fdfc054b89d9c394a82347a274a0721c2e950a4302186  com/google/errorprone/error_prone_parent/2.3.4/error_prone_parent-2.3.4.pom
 f8134d8850e8adaee5afedd1a90c09b0d61ff6f51277857ccbc0f7e4fbce3bd3  com/google/errorprone/error_prone_parent/2.33.0/error_prone_parent-2.33.0.pom
 bb92c4584d0211bd59beca4fb276170f5dc50fe346146e93578d2dab26033e10  com/google/errorprone/error_prone_parent/2.43.0/error_prone_parent-2.43.0.pom
+abf45a019db125b50ff55134ec2af94ae3519761038adf0a60b9bd7b4b8b6254  com/google/errorprone/error_prone_parent/2.50.0/error_prone_parent-2.50.0.pom
 a171ee4c734dd2da837e4b16be9df4661afab72a41adaf31eb84dfdaf936ca26  com/google/guava/failureaccess/1.0.1/failureaccess-1.0.1.jar
 e96042ce78fecba0da2be964522947c87b40a291b5fd3cd672a434924103c4b9  com/google/guava/failureaccess/1.0.1/failureaccess-1.0.1.pom
 c0d16762dc9bfc77ecc598b8e65907d85b345508a5f7f9556df943c2c47f968e  com/google/guava/guava-parent/25.1-jre/guava-parent-25.1-jre.pom
@@ -202,6 +211,8 @@ b1050081b14bb7a3a7e55a4d3ef01b5dcfabc453b4573a4fc019767191d5f4e0  com/squareup/o
 61b4d7c515a0894ffad925fd7052620c1425a86433fd35113b5fab0de890a57f  com/squareup/okio/okio-jvm/3.6.0/okio-jvm-3.6.0.pom
 8e63292e5c53bb93c4a6b0c213e79f15990fed250c1340f1c343880e1c9c39b5  com/squareup/okio/okio/3.6.0/okio-3.6.0.jar
 aeb3b70a24c103ed0c54541f35f5c511d27ce60cae376a596d7d653697f8cc95  com/squareup/okio/okio/3.6.0/okio-3.6.0.pom
+ba63bc64feb5866750ca72770108fbcbbed28862bc1cc577db7bd3ef9d2d007b  com/standardwebhooks/standardwebhooks/1.2.0/standardwebhooks-1.2.0.jar
+59198077405ae8d90682b9609c8262d2e011b490f6e657087c44fdb9c28ae888  com/standardwebhooks/standardwebhooks/1.2.0/standardwebhooks-1.2.0.pom
 1973d499cc2c1264aff2d6d052a1c716ae613d018ae1c2f610dd6a4d1c24578e  com/sun/activation/all/1.2.2/all-1.2.2.pom
 ff70c10165714fe9546c418a65d74ecd5d57623ba408cecde9428f0a609b5d1c  com/thoughtworks/qdox/qdox/2.0.3/qdox-2.0.3.jar
 e7ebaead3c95e74934451fc5b5ae9d02066303db67430f59fe219714efcf3bf3  com/thoughtworks/qdox/qdox/2.0.3/qdox-2.0.3.pom
@@ -295,6 +306,8 @@ af441d3295de11a70e35febeb3d919ba2ed17552753163325b954d53594d55c3  io/prometheus/
 0a4e1375cc8c14ecfe31221940681798ef8a7b8af6e8968e363f15c0ed478c3f  io/rsocket/rsocket-bom/1.1.5/rsocket-bom-1.1.5.pom
 8cb2155211480e5fbd24388a6dc81baeea6dd50f8fcc6504cf4f39e4e3acf96c  io/swagger/core/v3/swagger-annotations/2.2.31/swagger-annotations-2.2.31.jar
 b2db23ac2c2d632adcc7947a09dedba3b296a5b5a6de0932b726112045144c42  io/swagger/core/v3/swagger-annotations/2.2.31/swagger-annotations-2.2.31.pom
+66e571d19a2ac61842007194f7dad221f6a130671c0d99bf854279ef6458a16b  io/swagger/core/v3/swagger-annotations/2.2.50/swagger-annotations-2.2.50.jar
+f9249b960d350c2096995e2525df83dbca62b35d883e3f006a0f1d192bd0bad6  io/swagger/core/v3/swagger-annotations/2.2.50/swagger-annotations-2.2.50.pom
 f086c5ca01eb0a2f8b6709d892203629a0fcff6d21701fc2f900f288d12e9c43  io/swagger/core/v3/swagger-annotations/2.2.52/swagger-annotations-2.2.52.jar
 ee1d09f6e3c9a83f61f0ad4b21baddedb3b776ff18a3f14ceb92083fc9d2e1a0  io/swagger/core/v3/swagger-annotations/2.2.52/swagger-annotations-2.2.52.pom
 d237cbbb5bca76c28ec4159556eb02727bc0112dc9c9f75f651409e7790c1a14  io/swagger/core/v3/swagger-core/2.2.52/swagger-core-2.2.52.jar
@@ -302,6 +315,7 @@ d237cbbb5bca76c28ec4159556eb02727bc0112dc9c9f75f651409e7790c1a14  io/swagger/cor
 045f1f074e2e697451872a0b401e6b230fe8ed2487bb0473072da36bdd82d233  io/swagger/core/v3/swagger-models/2.2.52/swagger-models-2.2.52.jar
 68371a5a96c306773f93e34c7493e6e92ab7cb13d5e546d49589d80ec86167e1  io/swagger/core/v3/swagger-models/2.2.52/swagger-models-2.2.52.pom
 f84f8088b39ae537f0d3cedb4178de4245e7f80f06c7051d3eaeae4ab9d6e682  io/swagger/core/v3/swagger-project/2.2.31/swagger-project-2.2.31.pom
+2500db1ad1d2e33c75df40a7fc2b52aea82ce72025274441aa69b0647a4b937e  io/swagger/core/v3/swagger-project/2.2.50/swagger-project-2.2.50.pom
 584a69b1faa53cb8ed909ff867e9657fbbcfea2422426aa8b7fa6d8af086e666  io/swagger/core/v3/swagger-project/2.2.52/swagger-project-2.2.52.pom
 814e36c5bad1657044660786a7534b03a213373e46b5e1d6798aeadda0a56ce9  io/swagger/parser/v3/swagger-parser-core/2.1.47/swagger-parser-core-2.1.47.jar
 e4015e34698742e3e1987d495089f7405ccbe5beaa7bd491bd2159b1302ba5bd  io/swagger/parser/v3/swagger-parser-core/2.1.47/swagger-parser-core-2.1.47.pom

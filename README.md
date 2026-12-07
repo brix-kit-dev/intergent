@@ -351,7 +351,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 | `engine/core` | 平台核心（L2） | `ports` |
 | `engine/modules` | 能力模块（L3） | `core`、`ports` |
 | `engine/http` | 接口层（L4） | `modules`、`core` |
-| `engine/adapters` | 适配器（L0），每个适配器是它的子模块。现有 `store-postgres`、`model-fake`、`model-openai`、`moderation-rules`、`redaction-rules`、`secrets-env` 和 `telemetry-otel` | `ports` |
+| `engine/adapters` | 适配器（L0），每个适配器是它的子模块。现有 `store-postgres`、`model-fake`、`model-openai`、`model-anthropic`、`moderation-rules`、`redaction-rules`、`secrets-env` 和 `telemetry-otel` | `ports` |
 | `engine/app` | 启动入口 | 引擎内所有层 |
 | `engine/guard` | 架构守卫、依赖检查和契约检查，只在构建时运行 | 不进运行时 |
 
@@ -463,6 +463,47 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
   - `WarmUpTest` 在单独的 JVM 里测热身，所以这个模块的每个测试类各用一个 JVM。
 
 **已知限制：** 收到写着 `Retry-After: 0` 的 503 时，库底下的 OkHttp 会马上再发一次，外面关不掉，所以这样的 503 会多一个请求。网关重试时每次调用都可能这样，所以一个回答在同一个模型上最多发 6 个请求（M3-12-2）。`OpenAiModelTest` 记着这一点，OkHttp 哪天改了，测试会提醒。
+
+**Anthropic 的适配器（M3-9-2）：** `engine/adapters/model-anthropic` 里的 `AnthropicModel`，经 `anthropic-java` 3.14.0 调 Anthropic 的 Messages 接口。引擎还没用它，M3-9-3 才接进去。库带进的包里，引擎已经有的照引擎的版本（V-4 i）。和 OpenAI 的适配器一样的地方，下面只简单说。
+
+- **一个适配器管一个型号：** 型号号写成“部署/型号”，发给接口的是第一个斜杠后面的部分。构造时给接口地址（到主机为止，如 `https://api.anthropic.com`）、密钥和型号参数。地址的要求和 OpenAI 的一样。参数有两个：
+  - `max_tokens`：必须给，因为接口要求每个请求都带。
+  - `thinking`：只认不用预算的三种：`adaptive`、`disabled`、`between_tools`。不给就不发，由型号自己定。写错的在建参数时就拒绝。
+- **只发要发的：** 请求体里只有型号、`max_tokens`、系统提示词、对话和 `stream`，给了 `thinking` 再加上它。不发 `temperature`、`top_p`、`top_k`：库定的 API 版本收到这三个就回 400（V-4）。密钥照库的做法放在 `Authorization` 里。
+- **流式：** 文本块的文字一到就交给输出。思考的内容和签名不算回答。
+- **停下：** 看守线程每 10 毫秒看一次，读回答的线程在每段之间也看。
+  - 回答还没开始时，取消这次请求，靠 `StoppableHttpClient` 那一层。
+  - 回答开始以后，关掉回答的流。Anthropic 先发回答的开头（`message_start`），模型再思考，所以模型思考时停下，也是关流。
+- **时限、重试：** 整个调用以请求的超时为限，库里也设同样的时限。库一次最多 64 个请求在等，排队的调用也从开始算时间。关掉库的重试：它默认会再试 2 次，429 还照 `retry-after` 等（V-4）。
+- **不跟转向：** 每次调用都关掉转向（`followRedirects(false)`），因为转向会把整段对话发到另一个地址。收到 3xx 就算失败，请求哪儿也不去。
+- **失败的类别：**
+
+  | 情况 | 类别 |
+  | --- | --- |
+  | 400、401、402、403、404、413 等 4xx；429 里的每月花费上限（错误代码 `enforced_spend_limit_reached`，恢复之前请求都会失败）；3xx 转向 | `REJECTED` |
+  | 模型拒答（结束原因 `refusal`） | `REFUSED` |
+  | 429 里的限流、408、5xx、529（过载）；连不上；半路断开；流里夹着错误事件；读不懂的事件；没说怎么结束就结束了；没要过的结束原因（`stop_sequence`、`tool_use`、`pause_turn`）和不认识的 | `MODEL_ERROR` |
+  | 到了时限还没回答完 | `TIMED_OUT` |
+  | 这边的线程被打断 | `INTERRUPTED` |
+
+  结束原因是 `max_tokens` 或 `model_context_window_exceeded`（到了型号的上下文上限）时，回答算完成，和 OpenAI 的 `length` 一样。原因只写状态码、错误类型和错误代码、异常的类名；拒答只写类别，不写模型的说明。服务回的消息不写，因为它可能引用请求的内容。类型和代码的截法和 OpenAI 的一样。
+- **用量：**
+  - 输入用回答开头 `message_start` 里服务数的。它在文字之前就到，所以取消、超时、半路出错时，输入也是准的。写入和读取缓存的词元也算输入。
+  - 输出用最后 `message_delta` 里的。没到最后时估算，宁多不少：收到的段数和开头数的输出，取大的。
+  - 最后的数是整个调用的总数，给了哪个就替换开头的哪个。
+  - 回答还没开始就停了的，输入照 OpenAI 的办法估算。服务用状态码拒绝的、根本没连上的，输入记 0。
+- **不取环境里的东西：** 地址和密钥只从构造参数来，不调 `fromEnv()`。所以不读 `ANTHROPIC_BASE_URL`、`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`，也不去配置文件找登录凭据。
+  - 关掉库的日志：`ANTHROPIC_LOG` 会让它把请求和回答写到 stderr。
+  - 关掉库自己的 OpenTelemetry span，调用由引擎自己记。
+- **不透露本机：** 库没有关掉 `x-stainless-*` 头的开关，所以把写着操作系统、内核、CPU、Java 和 Kotlin 版本的五个头改成 `unknown`。剩下的 `x-stainless-*` 头写的是库的语言、版本和运行时的种类（`java`、`3.14.0`、`JRE`），以及这次的时限和重试次数。
+- **先热一下：** 构造时先读一组样例事件，不调模型。
+- **线程：** 库发请求用的线程叫 `anthropic-call-N`，是守护线程。`close()` 关掉连接和线程。关掉以后再调用算写错了，抛 `IllegalStateException`：库自己会把这样的调用当成超时。
+- **契约测试（`A-9`）：** `AnthropicModelTest` 对着测试里的假 Anthropic（`FakeAnthropic`）测，假服务和 `FakeOpenAi` 一样直接用 socket 写。
+  - 流式；只交文字；请求头和请求体；六种取消（段与段之间、已经收到的段、回答卡住、回答开始后模型在思考、回答开始之前、调用之前）；四种超时（没有响应头、回答开始后模型在思考、回答卡住、太慢）和排队的调用；只试一次；状态码和转向；各种失败；拒答；用量；日志；环境变量。
+  - 这个模块的 Surefire 给测试一组假的 `ANTHROPIC_*` 变量：地址、密钥、令牌、自定义请求头，还有 `ANTHROPIC_LOG=debug`。测试查请求还是照构造参数发，标准错误一行也没有。所以测试也不受跑它的机器上的变量影响。
+  - `WarmUpTest` 在单独的 JVM 里测热身。
+
+**已知限制：** 底下也是 OkHttp，所以收到写着 `Retry-After: 0` 的 503 时，一样多发一个请求。`AnthropicModelTest` 也记着这一点。
 
 模拟模型是适配器 `engine/adapters/model-fake`，模型号 `fake`，也可以是 `fake/backup` 这样的 `fake/名字`（M3-12-1）。一个模型号一个适配器，只回答发给自己的请求。它在进程里回答，数据不出进程，每次回答都一样：
 

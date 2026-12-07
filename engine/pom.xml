@@ -29,6 +29,7 @@
         <archunit.version>1.5.1</archunit.version>
         <nimbus-jose-jwt.version>10.10</nimbus-jose-jwt.version>
         <openai-java.version>4.113.0</openai-java.version>
+        <anthropic-java.version>3.14.0</anthropic-java.version>
 
         <maven-clean-plugin.version>3.5.0</maven-clean-plugin.version>
         <maven-resources-plugin.version>3.5.0</maven-resources-plugin.version>
@@ -60,6 +61,11 @@
                 <groupId>com.openai</groupId>
                 <artifactId>openai-java</artifactId>
                 <version>${openai-java.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.anthropic</groupId>
+                <artifactId>anthropic-java</artifactId>
+                <version>${anthropic-java.version}</version>
             </dependency>
             <dependency>
                 <groupId>aie</groupId>
@@ -100,6 +106,11 @@
             <dependency>
                 <groupId>aie</groupId>
                 <artifactId>engine-adapter-model-openai</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>aie</groupId>
+                <artifactId>engine-adapter-model-anthropic</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
