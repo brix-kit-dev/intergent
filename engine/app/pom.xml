@@ -44,6 +44,10 @@
         </dependency>
         <dependency>
             <groupId>aie</groupId>
+            <artifactId>engine-adapter-model-anthropic</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>aie</groupId>
             <artifactId>engine-adapter-moderation-rules</artifactId>
         </dependency>
         <dependency>

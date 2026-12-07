@@ -97,8 +97,8 @@ class PackagedJarIT {
 
     /**
      * The api role passes its self-check, answers on its port, refuses a call without a key, and stops on SIGTERM. It runs
-     * the jp pack, so the jar makes the adapter of OpenAI's model with the library and what it brings, Kotlin among them
-     * (M3-11-2); nothing listens at the model's address, and nothing calls it.
+     * the jp pack, so the jar makes the adapters of OpenAI's models and of Claude, each with its library and what that
+     * brings, Kotlin among them (M3-11-2, M3-9-3); nothing listens at the models' addresses, and nothing calls them.
      */
     @Test
     void theJarServesTheApiAndStopsOnSigterm() throws IOException, InterruptedException {
@@ -115,6 +115,8 @@ class PackagedJarIT {
                 "DEPLOY_REGION", "jp",
                 "ENGINE_MODEL_OPENAI_BASE_URL", "http://127.0.0.1:9/v1",
                 "ENGINE_MODEL_OPENAI_API_KEY", Base64.getEncoder().encodeToString("sk-test-key".getBytes(StandardCharsets.UTF_8)),
+                "ENGINE_MODEL_ANTHROPIC_BASE_URL", "http://127.0.0.1:9",
+                "ENGINE_MODEL_ANTHROPIC_API_KEY", Base64.getEncoder().encodeToString("sk-ant-test-key".getBytes(StandardCharsets.UTF_8)),
                 "SERVER_PORT", Integer.toString(port)), "--role=api");
         HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
         try {

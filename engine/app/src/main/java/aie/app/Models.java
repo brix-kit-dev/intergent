@@ -1,5 +1,6 @@
 package aie.app;
 
+import aie.adapters.modelanthropic.AnthropicModel;
 import aie.adapters.modelfake.FakeModel;
 import aie.adapters.modelopenai.OpenAiModel;
 import aie.adapters.moderationrules.RuleModeration;
@@ -39,7 +40,8 @@ import java.util.regex.Pattern;
 final class Models {
 
     /** The adapters by the name a region pack's models give. */
-    static final Map<String, Adapter> ADAPTERS = Map.of("fake", new Fake(), "openai", new OpenAi());
+    static final Map<String, Adapter> ADAPTERS = Map.of("fake", new Fake(), "openai", new OpenAi(), "anthropic",
+            new Anthropic());
     /** The tasks the engine asks the gateway for, so a region pack must route each of them. */
     static final Set<String> TASKS = Set.of(Answers.TASK);
 
@@ -75,7 +77,7 @@ final class Models {
 
     /**
      * The adapters of the models that a pack's routes use, by model ID. The role closes them as it stops, since one may
-     * hold connections and threads, as one behind OpenAI's library does from the moment it is made.
+     * hold connections and threads, as one behind OpenAI's or Anthropic's library does from the moment it is made.
      *
      * @param byModel each routed model's adapter
      */
@@ -207,31 +209,43 @@ final class Models {
     }
 
     /**
-     * Models behind an OpenAI-compatible API (M3-11). A model's ID is deployment/model, and its deployment names its
-     * settings: for openai, the address ENGINE_MODEL_OPENAI_BASE_URL and the key ENGINE_MODEL_OPENAI_API_KEY, in base64
-     * through {@link SecretPort}; a - of the deployment is a _ there. So the deployment is lower-case letters, digits and -,
-     * which keeps two deployments from sharing their settings. Its options are max_completion_tokens and
-     * reasoning_effort, as the adapter sends them.
+     * An adapter of models behind a provider's API, which it reaches over HTTP at an address and with a key (M3-11-2). A
+     * model's ID is deployment/model, and its deployment names its settings: the address ENGINE_MODEL_<DEPLOYMENT>_BASE_URL
+     * and the key ENGINE_MODEL_<DEPLOYMENT>_API_KEY, in base64 through {@link SecretPort}; a - of the deployment is a _
+     * there. So the deployment is lower-case letters, digits and -, which keeps two deployments from sharing their
+     * settings.
+     *
+     * @param <O> the options of the adapter's model, as it takes them
      */
-    private static final class OpenAi implements Adapter {
+    private abstract static class OverHttp<O> implements Adapter {
 
         private static final Pattern ID = Pattern.compile("([a-z0-9][a-z0-9-]*)/.+");
-        private static final String MAX_COMPLETION_TOKENS = "max_completion_tokens";
-        private static final String REASONING_EFFORT = "reasoning_effort";
-        private static final Set<String> OPTIONS = Set.of(MAX_COMPLETION_TOKENS, REASONING_EFFORT);
         /** What a key may hold: printable ASCII, without spaces. */
         private static final Pattern KEY = Pattern.compile("[\\x21-\\x7e]+");
-        private static final String ADDRESS_RULE =
-                "must be the address of the API up to its version, http(s)://host[:port]/path, with no user, query or fragment";
+
+        private final String name;
+        private final String example;
+        private final String addressRule;
+
+        /**
+         * @param name the adapter's name, as a region pack's models give it
+         * @param example the address of the provider's own API, which a missing address is told with
+         * @param addressRule what the address must be, which a wrong one is told with
+         */
+        OverHttp(String name, String example, String addressRule) {
+            this.name = name;
+            this.example = example;
+            this.addressRule = addressRule;
+        }
 
         @Override
-        public void check(String id, Map<String, Object> options) {
+        public final void check(String id, Map<String, Object> options) {
             deployment(id);
             options(options);
         }
 
         @Override
-        public ModelPort make(String id, Map<String, Object> options, Function<String, Optional<String>> settings,
+        public final ModelPort make(String id, Map<String, Object> options, Function<String, Optional<String>> settings,
                 SecretPort secrets) {
             String deployment = deployment(id).replace('-', '_');
             String addressSetting = "engine.model." + deployment + ".base.url";
@@ -239,8 +253,7 @@ final class Models {
             String addressVariable = RoleSettings.variable(addressSetting);
             String keyVariable = EnvironmentSecrets.variable(keySetting);
             String address = settings.apply(addressSetting).orElseThrow(() -> new IllegalArgumentException(
-                    addressVariable + " is required for the model " + id + ": the address of its API, such as"
-                            + " https://api.openai.com/v1"));
+                    addressVariable + " is required for the model " + id + ": the address of its API, such as " + example));
             byte[] key = secrets.secret(keySetting).orElseThrow(() -> new IllegalArgumentException(
                     keyVariable + " is required for the model " + id + ": the key of its API, in base64"));
             String text = new String(key, StandardCharsets.ISO_8859_1).strip();
@@ -253,52 +266,140 @@ final class Models {
                 baseUrl = new URI(address.strip());
             } catch (URISyntaxException notAnAddress) {
                 // Its message quotes the address, whose user or query may hold a key.
-                throw new IllegalArgumentException(addressVariable + " " + ADDRESS_RULE);
+                throw new IllegalArgumentException(addressVariable + " " + addressRule);
             }
-            OpenAiModel.Options checked = options(options);
+            O checked = options(options);
             try {
-                return new OpenAiModel(id, baseUrl, text, checked);
+                return model(id, baseUrl, text, checked);
             } catch (IllegalArgumentException e) {
                 // The ID, the key and the options passed above, so the address is what the adapter refused, as its own
                 // message says without quoting it.
-                throw new IllegalArgumentException(addressVariable + " " + ADDRESS_RULE, e);
+                throw new IllegalArgumentException(addressVariable + " " + addressRule, e);
             }
         }
 
+        /**
+         * A model's options, checked.
+         *
+         * @throws IllegalArgumentException for an option the adapter does not take or a value it cannot send, naming it
+         */
+        abstract O options(Map<String, Object> options);
+
+        /**
+         * A new adapter for the model.
+         *
+         * @throws IllegalArgumentException for an address the adapter cannot call, without quoting it
+         */
+        abstract ModelPort model(String id, URI address, String key, O options);
+
         /** The deployment of a model's ID, which names its settings. */
-        private static String deployment(String id) {
+        private String deployment(String id) {
             Matcher matcher = ID.matcher(id);
             if (!matcher.matches()) {
-                throw new IllegalArgumentException("the adapter openai calls a model whose id is a deployment and a model,"
+                throw new IllegalArgumentException("the adapter " + name + " calls a model whose id is a deployment and a model,"
                         + " the deployment in lower-case letters, digits and -, since its settings are named after it, not "
                         + id);
             }
             return matcher.group(1);
         }
 
-        private static OpenAiModel.Options options(Map<String, Object> options) {
+        /** A whole number that an option holds. */
+        static long wholeNumber(String option, Object value) {
+            if (!(value instanceof Integer || value instanceof Long)) {
+                throw new IllegalArgumentException(option + " must be a whole number, not " + value);
+            }
+            return ((Number) value).longValue();
+        }
+
+        /** The text that an option holds. */
+        static String text(String option, Object value) {
+            if (!(value instanceof String given)) {
+                throw new IllegalArgumentException(option + " must be text, not " + value);
+            }
+            return given;
+        }
+    }
+
+    /**
+     * Models behind an OpenAI-compatible API (M3-11), whose deployment openai names the settings
+     * ENGINE_MODEL_OPENAI_BASE_URL and ENGINE_MODEL_OPENAI_API_KEY. The address goes up to the API's version, such as
+     * https://api.openai.com/v1. Its options are max_completion_tokens and reasoning_effort, as the adapter sends them.
+     */
+    private static final class OpenAi extends OverHttp<OpenAiModel.Options> {
+
+        private static final String MAX_COMPLETION_TOKENS = "max_completion_tokens";
+        private static final String REASONING_EFFORT = "reasoning_effort";
+        private static final Set<String> OPTIONS = Set.of(MAX_COMPLETION_TOKENS, REASONING_EFFORT);
+
+        OpenAi() {
+            super("openai", "https://api.openai.com/v1",
+                    "must be the address of the API up to its version, http(s)://host[:port]/path, with no user, query or fragment");
+        }
+
+        @Override
+        OpenAiModel.Options options(Map<String, Object> options) {
             for (String name : new TreeSet<>(options.keySet())) {
                 if (!OPTIONS.contains(name)) {
                     throw new IllegalArgumentException("the adapter openai takes the options " + MAX_COMPLETION_TOKENS
                             + " and " + REASONING_EFFORT + ", not " + name);
                 }
             }
-            Long tokens = null;
-            if (options.containsKey(MAX_COMPLETION_TOKENS)) {
-                Object value = options.get(MAX_COMPLETION_TOKENS);
-                if (!(value instanceof Integer || value instanceof Long)) {
-                    throw new IllegalArgumentException(MAX_COMPLETION_TOKENS + " must be a whole number, not " + value);
-                }
-                tokens = ((Number) value).longValue();
-            }
-            String effort = null;
-            if (options.containsKey(REASONING_EFFORT)) {
-                if (!(options.get(REASONING_EFFORT) instanceof String value)) {
-                    throw new IllegalArgumentException(REASONING_EFFORT + " must be text, not " + options.get(REASONING_EFFORT));
-                }
-                effort = value;
-            }
+            Long tokens = options.containsKey(MAX_COMPLETION_TOKENS)
+                    ? wholeNumber(MAX_COMPLETION_TOKENS, options.get(MAX_COMPLETION_TOKENS)) : null;
+            String effort = options.containsKey(REASONING_EFFORT) ? text(REASONING_EFFORT, options.get(REASONING_EFFORT)) : null;
             return new OpenAiModel.Options(tokens, effort);
+        }
+
+        @Override
+        ModelPort model(String id, URI address, String key, OpenAiModel.Options options) {
+            return new OpenAiModel(id, address, key, options);
+        }
+    }
+
+    /**
+     * Claude, behind Anthropic's own API (M3-9-3), whose deployment anthropic names the settings
+     * ENGINE_MODEL_ANTHROPIC_BASE_URL and ENGINE_MODEL_ANTHROPIC_API_KEY. The address stops before the API's version, such
+     * as https://api.anthropic.com, as Anthropic's library adds /v1/messages itself; one that ends in a version would
+     * have every call answered 404, so it is refused. Its options are max_tokens, which every request to the API gives,
+     * and thinking, as the adapter sends them.
+     */
+    private static final class Anthropic extends OverHttp<AnthropicModel.Options> {
+
+        private static final String MAX_TOKENS = "max_tokens";
+        private static final String THINKING = "thinking";
+        private static final Set<String> OPTIONS = Set.of(MAX_TOKENS, THINKING);
+        /** The path of an address that ends in a version of the API, such as /v1. */
+        private static final Pattern VERSIONED = Pattern.compile(".*/v[0-9]+/?");
+
+        Anthropic() {
+            super("anthropic", "https://api.anthropic.com",
+                    "must be the address of the API without its version, http(s)://host[:port][/path], with no user, query or"
+                            + " fragment");
+        }
+
+        @Override
+        AnthropicModel.Options options(Map<String, Object> options) {
+            for (String name : new TreeSet<>(options.keySet())) {
+                if (!OPTIONS.contains(name)) {
+                    throw new IllegalArgumentException("the adapter anthropic takes the options " + MAX_TOKENS + " and "
+                            + THINKING + ", not " + name);
+                }
+            }
+            if (!options.containsKey(MAX_TOKENS)) {
+                throw new IllegalArgumentException("the adapter anthropic needs the option " + MAX_TOKENS
+                        + ", the longest answer, which every request to the API gives");
+            }
+            long tokens = wholeNumber(MAX_TOKENS, options.get(MAX_TOKENS));
+            String thinking = options.containsKey(THINKING) ? text(THINKING, options.get(THINKING)) : null;
+            return new AnthropicModel.Options(tokens, thinking);
+        }
+
+        @Override
+        ModelPort model(String id, URI address, String key, AnthropicModel.Options options) {
+            if (address.getRawPath() != null && VERSIONED.matcher(address.getRawPath()).matches()) {
+                throw new IllegalArgumentException("The API's address ends in a version, which the library adds itself");
+            }
+            return new AnthropicModel(id, address, key, options);
         }
     }
 }

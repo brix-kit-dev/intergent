@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 
+import aie.adapters.modelanthropic.AnthropicModel;
 import aie.adapters.modelfake.FakeModel;
 import aie.adapters.modelopenai.OpenAiModel;
 import aie.adapters.moderationrules.RuleModeration;
@@ -66,8 +67,14 @@ class ModelsTest {
     private static final RegionPack DEV = RegionPacks.read(TestApi.REGION);
     /** The key the tests give the jp pack's OpenAI deployment. */
     private static final String KEY = "sk-test-" + "0123456789".repeat(4);
+    /** The key the tests give the jp pack's Anthropic deployment (M3-9-3). */
+    private static final String CLAUDE_KEY = "sk-ant-test-" + "0123456789".repeat(4);
+    /** Where nothing listens, for a deployment that a test does not call. */
+    private static final String NOWHERE = "http://127.0.0.1:9";
     private static final String GPT = "openai/gpt-6-luna";
-    /** jp's fallback for customer chat (M3-12-1). */
+    /** jp's first fallback for customer chat, behind Anthropic's API (M3-9-3). */
+    private static final String CLAUDE = "anthropic/claude-haiku-5-5";
+    /** jp's second fallback for customer chat (M3-12-1). */
     private static final String GPT_FALLBACK = "openai/gpt-5.6-luna";
     /** The dev pack's fallback for the stand-in (M3-12-1). */
     private static final String FAKE_BACKUP = "fake/backup";
@@ -76,7 +83,7 @@ class ModelsTest {
     @Test
     void theEngineAsksForTheTaskTheConversationModuleNames() {
         assertThat(Models.TASKS).containsExactly(Answers.TASK);
-        assertThat(Models.ADAPTERS).containsOnlyKeys("fake", "openai");
+        assertThat(Models.ADAPTERS).containsOnlyKeys("fake", "openai", "anthropic");
         assertThat(Models.ADAPTERS.get("fake").make("fake", Map.of(), TestApi.NO_SETTINGS, TestApi.NO_SECRETS))
                 .isInstanceOf(FakeModel.class);
     }
@@ -94,15 +101,15 @@ class ModelsTest {
     }
 
     /**
-     * M3-11-2: only a model that a route uses gets an adapter, so the dev pack, which has jp's OpenAI models but routes
-     * nothing to them, needs neither their address nor their key. Its stand-in and the stand-in's fallback each get one of
-     * their own (M3-12-1).
+     * M3-11-2: only a model that a route uses gets an adapter, so the dev pack, which has jp's OpenAI models and Claude
+     * (M3-9-3) but routes nothing to them, needs neither their addresses nor their keys. Its stand-in and the stand-in's
+     * fallback each get one of their own (M3-12-1).
      */
     @Test
     void onlyTheModelsThatTheRoutesUseGetAnAdapter() {
         Models.Adapters adapters = Models.adapters(DEV, TestApi.NO_SETTINGS, TestApi.NO_SECRETS);
 
-        assertThat(DEV.models()).containsKeys(FakeModel.MODEL, FAKE_BACKUP, GPT, GPT_FALLBACK);
+        assertThat(DEV.models()).containsKeys(FakeModel.MODEL, FAKE_BACKUP, GPT, CLAUDE, GPT_FALLBACK);
         assertThat(adapters.byModel()).containsOnlyKeys(FakeModel.MODEL, FAKE_BACKUP);
         assertThat(adapters.byModel().values()).hasOnlyElementsOfType(FakeModel.class).doesNotHaveDuplicates();
     }
@@ -186,14 +193,17 @@ class ModelsTest {
      * M3-11-2: the jp pack answers customer chat through OpenAI's API, at the address and with the key that the settings
      * of the model's deployment give, the address even with spaces around it and the key in base64 even with the line
      * break that echo adds. The request carries the pack's options and the gpt prompt, and the call is metered by the
-     * pack's price. The task's ceiling is the model's internal.
+     * pack's price. The task's ceiling is the model's internal. Its fallbacks have adapters too, Claude's behind
+     * Anthropic's library (M3-9-3), and are not asked.
      */
     @Test
     void theJpPackAnswersThroughTheApiOfItsDeploymentsSettings() throws IOException {
         RegionPack jp = RegionPacks.read("jp");
         List<Metering.Use> metered = new ArrayList<>();
         try (StandInOpenAi api = new StandInOpenAi();
-                Models.Adapters adapters = adapters(jp, " " + api.baseUrl() + "\n", base64(KEY + "\n"))) {
+                StandInAnthropic claude = new StandInAnthropic();
+                Models.Adapters adapters = adapters(jp, settings(" " + api.baseUrl() + "\n", base64(KEY + "\n"), claude.baseUrl(),
+                        base64(CLAUDE_KEY)))) {
             Gateway gateway = Models.gateway(jp, adapters, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
                     TestApi.TENANT_CALLS, () -> false);
             List<String> pieces = new ArrayList<>();
@@ -201,8 +211,11 @@ class ModelsTest {
             Result result = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, "Hello")), () -> false,
                     DataClass.PUBLIC, hello(gateway), "msg_1"), pieces::add);
 
-            assertThat(adapters.byModel()).containsOnlyKeys(GPT, GPT_FALLBACK);
-            assertThat(adapters.byModel().values()).hasOnlyElementsOfType(OpenAiModel.class).doesNotHaveDuplicates();
+            assertThat(adapters.byModel()).containsOnlyKeys(GPT, CLAUDE, GPT_FALLBACK);
+            assertThat(adapters.byModel().get(GPT)).isInstanceOf(OpenAiModel.class);
+            assertThat(adapters.byModel().get(CLAUDE)).isInstanceOf(AnthropicModel.class);
+            assertThat(adapters.byModel().get(GPT_FALLBACK)).isInstanceOf(OpenAiModel.class);
+            assertThat(adapters.byModel().values()).doesNotHaveDuplicates();
             assertThat(result).isEqualTo(new Completed(new Usage(StandInOpenAi.INPUT_TOKENS, StandInOpenAi.OUTPUT_TOKENS)));
             assertThat(String.join("", pieces)).isEqualTo(String.join("", StandInOpenAi.PIECES));
             assertThat(gateway.ceiling(Answers.TASK)).isEqualTo(DataClass.INTERNAL);
@@ -225,21 +238,96 @@ class ModelsTest {
                 assertThat(use.model()).isEqualTo(GPT);
                 assertThat(use.cost()).isEqualByComparingTo("0.0000075");
             });
+            assertThat(claude.received()).isEmpty();
         }
     }
 
     /**
-     * M3-12-1: the jp pack goes on to gpt-5.6-luna when its service answers 404 for gpt-6-luna, as for a model it no longer
-     * has. The second request is the first's but for the model, with the same options and prompt; each call is metered by
-     * its own price, the refused one at nothing, since it used nothing.
+     * M3-9-3: the jp pack goes on to Claude when OpenAI's service answers 404 for gpt-6-luna, as for a model it no longer
+     * has. Claude is asked through Anthropic's API, at the address and with the key that the settings of its deployment
+     * give, the key as Anthropic's library sends it; with the pack's options, no thinking and 1024 tokens at most, the
+     * claude prompt as the system prompt, and the conversation. Each call is metered by its own price, the refused one at
+     * nothing, since it used nothing.
      */
     @Test
-    void theJpPackGoesOnToItsFallbackWhenItsFirstModelIsGone() throws IOException {
+    void theJpPackGoesOnToClaudeWhenItsFirstModelIsGone() throws IOException {
         RegionPack jp = RegionPacks.read("jp");
         JsonMapper json = JsonMapper.builder().build();
         List<Metering.Use> metered = new ArrayList<>();
         try (StandInOpenAi api = new StandInOpenAi(Set.of("gpt-6-luna"));
-                Models.Adapters adapters = adapters(jp, api.baseUrl(), base64(KEY))) {
+                StandInAnthropic claude = new StandInAnthropic();
+                Models.Adapters adapters = adapters(jp, settings(api.baseUrl(), base64(KEY), " " + claude.baseUrl() + "\n",
+                        base64(CLAUDE_KEY + "\n")))) {
+            Gateway gateway = Models.gateway(jp, adapters, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
+                    TestApi.TENANT_CALLS, () -> false);
+            List<String> pieces = new ArrayList<>();
+
+            Result result = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, "Hello")), () -> false,
+                    DataClass.PUBLIC, hello(gateway), "msg_1"), pieces::add);
+
+            assertThat(result).isEqualTo(new Completed(new Usage(StandInAnthropic.INPUT_TOKENS, StandInAnthropic.OUTPUT_TOKENS)));
+            assertThat(String.join("", pieces)).isEqualTo(String.join("", StandInAnthropic.PIECES));
+            assertThat(api.received()).extracting(request -> json.readTree(request.body()).get("model").asString())
+                    .containsExactly("gpt-6-luna");
+            assertThat(claude.received()).singleElement().satisfies(request -> {
+                assertThat(request.method()).isEqualTo("POST");
+                assertThat(request.path()).isEqualTo("/v1/messages");
+                assertThat(request.authorization()).isEqualTo("Bearer " + CLAUDE_KEY);
+                assertThat(request.apiKey()).isNull();
+                assertThat(request.version()).isNotBlank();
+                JsonNode body = json.readTree(request.body());
+                assertThat(body.get("model").asString()).isEqualTo("claude-haiku-5-5");
+                assertThat(body.get("max_tokens").asLong()).isEqualTo(1024);
+                assertThat(body.get("thinking")).isEqualTo(json.readTree("{\"type\":\"disabled\"}"));
+                assertThat(body.get("stream").asBoolean()).isTrue();
+                assertThat(body.get("system").asString())
+                        .isEqualTo(Files.readString(Path.of("../../prompts/customer_chat/claude/v1.txt")));
+                assertThat(body.get("messages")).isEqualTo(json.readTree("[{\"role\":\"user\",\"content\":\"Hello\"}]"));
+            });
+            assertThat(metered).extracting(Metering.Use::model, Metering.Use::inputTokens, Metering.Use::outputTokens)
+                    .containsExactly(tuple(GPT, 0L, 0L), tuple(CLAUDE, StandInAnthropic.INPUT_TOKENS, StandInAnthropic.OUTPUT_TOKENS));
+            assertThat(metered.get(0).cost()).isEqualByComparingTo("0");
+            assertThat(metered.get(1).cost()).isEqualByComparingTo("0.000009");
+        }
+    }
+
+    /**
+     * M3-9-3: Claude answers when OpenAI's API as a whole is down, which is what a fallback of another provider is for:
+     * gpt-6-luna cannot be reached, is tried again (M3-12-2) and fails each time, and Claude answers.
+     */
+    @Test
+    void claudeAnswersWhenOpenAisApiIsDown() throws IOException {
+        RegionPack jp = RegionPacks.read("jp");
+        List<Metering.Use> metered = new ArrayList<>();
+        try (StandInAnthropic claude = new StandInAnthropic();
+                Models.Adapters adapters = adapters(jp, settings(NOWHERE + "/v1", base64(KEY), claude.baseUrl(), base64(CLAUDE_KEY)))) {
+            Gateway gateway = Models.gateway(jp, adapters, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
+                    TestApi.TENANT_CALLS, () -> false);
+            List<String> pieces = new ArrayList<>();
+
+            Result result = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, "Hello")), () -> false,
+                    DataClass.PUBLIC, hello(gateway), "msg_1"), pieces::add);
+
+            assertThat(result).isEqualTo(new Completed(new Usage(StandInAnthropic.INPUT_TOKENS, StandInAnthropic.OUTPUT_TOKENS)));
+            assertThat(String.join("", pieces)).isEqualTo(String.join("", StandInAnthropic.PIECES));
+            assertThat(claude.received()).hasSize(1);
+            assertThat(metered).extracting(Metering.Use::model).containsExactly(GPT, GPT, GPT, CLAUDE);
+        }
+    }
+
+    /**
+     * M3-9-3: the jp pack goes on to gpt-5.6-luna, its second fallback, when gpt-6-luna is gone and so is Claude, which
+     * Anthropic's API answers 404 for. The last request is the first's but for the model, with the same options and
+     * prompt; each call is metered by its own price, the refused ones at nothing, since they used nothing.
+     */
+    @Test
+    void theJpPackGoesOnToItsSecondFallbackWhenClaudeIsGoneToo() throws IOException {
+        RegionPack jp = RegionPacks.read("jp");
+        JsonMapper json = JsonMapper.builder().build();
+        List<Metering.Use> metered = new ArrayList<>();
+        try (StandInOpenAi api = new StandInOpenAi(Set.of("gpt-6-luna"));
+                StandInAnthropic claude = new StandInAnthropic(Set.of("claude-haiku-5-5"));
+                Models.Adapters adapters = adapters(jp, settings(api.baseUrl(), base64(KEY), claude.baseUrl(), base64(CLAUDE_KEY)))) {
             Gateway gateway = Models.gateway(jp, adapters, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
                     TestApi.TENANT_CALLS, () -> false);
             List<String> pieces = new ArrayList<>();
@@ -249,15 +337,44 @@ class ModelsTest {
 
             assertThat(result).isEqualTo(new Completed(new Usage(StandInOpenAi.INPUT_TOKENS, StandInOpenAi.OUTPUT_TOKENS)));
             assertThat(String.join("", pieces)).isEqualTo(String.join("", StandInOpenAi.PIECES));
+            assertThat(claude.received()).hasSize(1);
             List<JsonNode> bodies = api.received().stream().map(request -> json.readTree(request.body())).toList();
             assertThat(bodies).extracting(body -> body.get("model").asString()).containsExactly("gpt-6-luna", "gpt-5.6-luna");
             assertThat(bodies.get(1).get("messages")).isEqualTo(bodies.get(0).get("messages"));
             assertThat(bodies.get(1).get("reasoning_effort").asString()).isEqualTo("none");
             assertThat(bodies.get(1).get("max_completion_tokens").asLong()).isEqualTo(1024);
             assertThat(metered).extracting(Metering.Use::model, Metering.Use::inputTokens, Metering.Use::outputTokens)
-                    .containsExactly(tuple(GPT, 0L, 0L), tuple(GPT_FALLBACK, StandInOpenAi.INPUT_TOKENS, StandInOpenAi.OUTPUT_TOKENS));
-            assertThat(metered.get(0).cost()).isEqualByComparingTo("0");
-            assertThat(metered.get(1).cost()).isEqualByComparingTo("0.0000156");
+                    .containsExactly(tuple(GPT, 0L, 0L), tuple(CLAUDE, 0L, 0L),
+                            tuple(GPT_FALLBACK, StandInOpenAi.INPUT_TOKENS, StandInOpenAi.OUTPUT_TOKENS));
+            assertThat(metered.get(1).cost()).isEqualByComparingTo("0");
+            assertThat(metered.get(2).cost()).isEqualByComparingTo("0.0000156");
+        }
+    }
+
+    /**
+     * M3-9-3: the address of Anthropic's API may have a path before the version, as a gateway in front of it has, and a
+     * / at its end; the library adds /v1/messages to it.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            ''          | /v1/messages
+            /           | /v1/messages
+            /gateway    | /gateway/v1/messages
+            /gateway/   | /gateway/v1/messages
+            """)
+    void claudesAddressMayHaveAPathBeforeTheVersion(String path, String requested) throws IOException {
+        RegionPack pack = pack("anthropic", "claude", Map.of("max_tokens", 16), "anthropic/claude-haiku-5-5");
+        try (StandInAnthropic claude = new StandInAnthropic();
+                Models.Adapters adapters = adapters(pack, Map.of("engine.model.anthropic.base.url", claude.baseUrl() + path,
+                        "engine.model.anthropic.api.key", base64(CLAUDE_KEY)))) {
+            Gateway gateway = Models.gateway(pack, adapters, NO_AUDIT, NO_METERING, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
+                    TestApi.TENANT_CALLS, () -> false);
+
+            Result result = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, "Hello")), () -> false,
+                    DataClass.PUBLIC, hello(gateway), "msg_1"), piece -> { });
+
+            assertThat(result).isInstanceOf(Completed.class);
+            assertThat(claude.received()).extracting(StandInAnthropic.Received::path).containsExactly(requested);
         }
     }
 
@@ -272,7 +389,7 @@ class ModelsTest {
         JsonMapper json = JsonMapper.builder().build();
         List<Metering.Use> metered = new ArrayList<>();
         try (StandInOpenAi api = new StandInOpenAi(Set.of(), Map.of("gpt-6-luna", 2));
-                Models.Adapters adapters = adapters(jp, api.baseUrl(), base64(KEY))) {
+                Models.Adapters adapters = adapters(jp, settings(api.baseUrl(), base64(KEY), NOWHERE, base64(CLAUDE_KEY)))) {
             Gateway gateway = Models.gateway(jp, adapters, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
                     TestApi.TENANT_CALLS, () -> false);
             List<String> pieces = new ArrayList<>();
@@ -292,54 +409,84 @@ class ModelsTest {
     }
 
     /**
-     * M3-11-2: a routed model's setting that is missing or wrong stops the role by its variable, and its value, which may
-     * hold the key, is never shown.
+     * M3-11-2, M3-9-3: a routed model's setting that is missing or wrong stops the role by its variable, and its value,
+     * which may hold the key, is never shown. jp's adapters are made in the order of their IDs, Claude's first, so the
+     * model named is the first of its deployment; an adapter made before the one that failed is closed, and its thread
+     * ends. An address of Anthropic's API that ends in a version is refused too, since the library adds /v1 itself and
+     * every call would then be answered 404.
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', nullValues = "-", textBlock = """
-            -                                        | sk-secret-key    | ENGINE_MODEL_OPENAI_BASE_URL is required for the model openai/gpt-5.6-luna: the address of its API, such as https://api.openai.com/v1
-            http://127.0.0.1:9/v1                    | -                | ENGINE_MODEL_OPENAI_API_KEY is required for the model openai/gpt-5.6-luna: the key of its API, in base64
-            http://127.0.0.1:9/v1                    | !not base64!     | ENGINE_MODEL_OPENAI_API_KEY is not base64
-            http://127.0.0.1:9/v1                    | sk secret key    | ENGINE_MODEL_OPENAI_API_KEY must hold the key of the API in base64, which is printable characters without spaces
-            http://127.0.0.1:9/v1                    | sk-sécret-key    | ENGINE_MODEL_OPENAI_API_KEY must hold the key of the API in base64, which is printable characters without spaces
-            http://127.0.0.1:9/v1?key=sk-secret-key  | sk-secret-key    | ENGINE_MODEL_OPENAI_BASE_URL must be the address of the API up to its version, http(s)://host[:port]/path, with no user, query or fragment
-            https://sk-secret-key@127.0.0.1/v1       | sk-secret-key    | ENGINE_MODEL_OPENAI_BASE_URL must be the address of the API up to its version, http(s)://host[:port]/path, with no user, query or fragment
-            http://127.0.0.1/v1 sk-secret-key        | sk-secret-key    | ENGINE_MODEL_OPENAI_BASE_URL must be the address of the API up to its version, http(s)://host[:port]/path, with no user, query or fragment
-            ftp://127.0.0.1/v1                       | sk-secret-key    | ENGINE_MODEL_OPENAI_BASE_URL must be the address of the API up to its version, http(s)://host[:port]/path, with no user, query or fragment
+            engine.model.openai.base.url     | -                                       | ENGINE_MODEL_OPENAI_BASE_URL is required for the model openai/gpt-5.6-luna: the address of its API, such as https://api.openai.com/v1
+            engine.model.openai.api.key      | -                                       | ENGINE_MODEL_OPENAI_API_KEY is required for the model openai/gpt-5.6-luna: the key of its API, in base64
+            engine.model.openai.api.key      | !not base64!                            | ENGINE_MODEL_OPENAI_API_KEY is not base64
+            engine.model.openai.api.key      | sk secret key                           | ENGINE_MODEL_OPENAI_API_KEY must hold the key of the API in base64, which is printable characters without spaces
+            engine.model.openai.api.key      | sk-sécret-key                           | ENGINE_MODEL_OPENAI_API_KEY must hold the key of the API in base64, which is printable characters without spaces
+            engine.model.openai.base.url     | http://127.0.0.1:9/v1?key=sk-secret-key | ENGINE_MODEL_OPENAI_BASE_URL must be the address of the API up to its version, http(s)://host[:port]/path, with no user, query or fragment
+            engine.model.openai.base.url     | https://sk-secret-key@127.0.0.1/v1      | ENGINE_MODEL_OPENAI_BASE_URL must be the address of the API up to its version, http(s)://host[:port]/path, with no user, query or fragment
+            engine.model.openai.base.url     | http://127.0.0.1/v1 sk-secret-key       | ENGINE_MODEL_OPENAI_BASE_URL must be the address of the API up to its version, http(s)://host[:port]/path, with no user, query or fragment
+            engine.model.openai.base.url     | ftp://127.0.0.1/v1                      | ENGINE_MODEL_OPENAI_BASE_URL must be the address of the API up to its version, http(s)://host[:port]/path, with no user, query or fragment
+            engine.model.anthropic.base.url  | -                                       | ENGINE_MODEL_ANTHROPIC_BASE_URL is required for the model anthropic/claude-haiku-5-5: the address of its API, such as https://api.anthropic.com
+            engine.model.anthropic.api.key   | -                                       | ENGINE_MODEL_ANTHROPIC_API_KEY is required for the model anthropic/claude-haiku-5-5: the key of its API, in base64
+            engine.model.anthropic.api.key   | !not base64!                            | ENGINE_MODEL_ANTHROPIC_API_KEY is not base64
+            engine.model.anthropic.api.key   | sk ant secret key                       | ENGINE_MODEL_ANTHROPIC_API_KEY must hold the key of the API in base64, which is printable characters without spaces
+            engine.model.anthropic.api.key   | sk-ant-sécret-key                       | ENGINE_MODEL_ANTHROPIC_API_KEY must hold the key of the API in base64, which is printable characters without spaces
+            engine.model.anthropic.base.url  | http://127.0.0.1:9?key=sk-secret-key    | ENGINE_MODEL_ANTHROPIC_BASE_URL must be the address of the API without its version, http(s)://host[:port][/path], with no user, query or fragment
+            engine.model.anthropic.base.url  | https://sk-secret-key@127.0.0.1         | ENGINE_MODEL_ANTHROPIC_BASE_URL must be the address of the API without its version, http(s)://host[:port][/path], with no user, query or fragment
+            engine.model.anthropic.base.url  | http://127.0.0.1 sk-secret-key          | ENGINE_MODEL_ANTHROPIC_BASE_URL must be the address of the API without its version, http(s)://host[:port][/path], with no user, query or fragment
+            engine.model.anthropic.base.url  | ftp://127.0.0.1                         | ENGINE_MODEL_ANTHROPIC_BASE_URL must be the address of the API without its version, http(s)://host[:port][/path], with no user, query or fragment
+            engine.model.anthropic.base.url  | https://api.anthropic.com/v1            | ENGINE_MODEL_ANTHROPIC_BASE_URL must be the address of the API without its version, http(s)://host[:port][/path], with no user, query or fragment
+            engine.model.anthropic.base.url  | https://api.anthropic.com/v1/           | ENGINE_MODEL_ANTHROPIC_BASE_URL must be the address of the API without its version, http(s)://host[:port][/path], with no user, query or fragment
+            engine.model.anthropic.base.url  | https://gateway.example/anthropic/v2    | ENGINE_MODEL_ANTHROPIC_BASE_URL must be the address of the API without its version, http(s)://host[:port][/path], with no user, query or fragment
             """)
-    void aSettingOfARoutedModelThatIsMissingOrWrongIsNamedWithoutItsValue(String address, String key, String reason) {
+    void aSettingOfARoutedModelThatIsMissingOrWrongIsNamedWithoutItsValue(String setting, String value, String reason)
+            throws InterruptedException {
         RegionPack jp = RegionPacks.read("jp");
-        Set<Thread> before = TestApi.openAiTimers();
-        String encoded = key == null ? null : key.startsWith("!") ? key : base64(key);
+        Map<String, String> settings = settings(NOWHERE + "/v1", base64(KEY), NOWHERE, base64(CLAUDE_KEY));
+        String given = value == null || value.startsWith("!") || !setting.endsWith(".api.key") ? value : base64(value);
+        if (given == null) {
+            settings.remove(setting);
+        } else {
+            settings.put(setting, given);
+        }
+        Set<Thread> before = TestApi.libraryTimers();
 
-        assertThatThrownBy(() -> adapters(jp, address, encoded))
+        assertThatThrownBy(() -> adapters(jp, settings))
                 .isInstanceOf(IllegalArgumentException.class).hasMessage(reason)
                 .message().doesNotContain("secret");
-        assertThat(TestApi.openAiTimers()).isSubsetOf(before);
+        Set<Thread> left = new HashSet<>(TestApi.libraryTimers());
+        left.removeAll(before);
+        assertThat(TestApi.allEnd(left)).isTrue();
     }
 
-    /** M3-11-2: a - of a deployment is a _ in the names of its settings. */
+    /** M3-11-2, M3-9-3: a - of a deployment is a _ in the names of its settings, whichever its adapter. */
     @Test
     void theSettingsOfADeploymentWithADashHaveAnUnderscore() {
         RegionPack pack = openAiPack("azure-jp/test-model");
+        RegionPack claude = pack("anthropic", "claude", Map.of("max_tokens", 16), "anthropic-eu/claude-test");
 
         assertThatThrownBy(() -> Models.adapters(pack, TestApi.NO_SETTINGS, TestApi.NO_SECRETS))
                 .hasMessage("ENGINE_MODEL_AZURE_JP_BASE_URL is required for the model azure-jp/test-model: the address of its API,"
                         + " such as https://api.openai.com/v1");
+        assertThatThrownBy(() -> Models.adapters(claude, TestApi.NO_SETTINGS, TestApi.NO_SECRETS))
+                .hasMessage("ENGINE_MODEL_ANTHROPIC_EU_BASE_URL is required for the model anthropic-eu/claude-test: the address of"
+                        + " its API, such as https://api.anthropic.com");
     }
 
     /**
-     * M3-11-2: an adapter behind OpenAI's library holds a timer thread from the moment it is made, which closing the
-     * adapters ends; and when a model cannot be made, the adapters made before it are closed.
+     * M3-11-2: an adapter behind OpenAI's library holds a timer thread from the moment it is made, and so does one behind
+     * Anthropic's (M3-9-3), which closing the adapters ends; and when a model cannot be made, the adapters made before it
+     * are closed.
      */
     @Test
     void theAdaptersCloseTheirThreadsAndAFailedMakingClosesThoseMadeBeforeIt() throws InterruptedException {
-        Set<Thread> before = TestApi.openAiTimers();
-        Models.Adapters adapters = adapters(RegionPacks.read("jp"), "http://127.0.0.1:9/v1", base64(KEY));
-        Set<Thread> made = new HashSet<>(TestApi.openAiTimers());
+        Set<Thread> before = TestApi.libraryTimers();
+        Models.Adapters adapters = adapters(RegionPacks.read("jp"), settings(NOWHERE + "/v1", base64(KEY), NOWHERE,
+                base64(CLAUDE_KEY)));
+        Set<Thread> made = new HashSet<>(TestApi.libraryTimers());
         made.removeAll(before);
 
-        assertThat(made).hasSize(2);
+        assertThat(made).hasSize(3);
         adapters.close();
         assertThat(TestApi.allEnd(made)).isTrue();
 
@@ -348,11 +495,11 @@ class ModelsTest {
                 "engine.model.first.api.key", base64(KEY), "engine.model.second.base.url", "ftp://127.0.0.1/v1",
                 "engine.model.second.api.key", base64(KEY));
         Function<String, Optional<String>> given = name -> Optional.ofNullable(settings.get(name));
-        Set<Thread> beforeTwo = TestApi.openAiTimers();
+        Set<Thread> beforeTwo = TestApi.libraryTimers();
 
         assertThatThrownBy(() -> Models.adapters(two, given, new EnvironmentSecrets(given)))
                 .hasMessageStartingWith("ENGINE_MODEL_SECOND_BASE_URL must be");
-        Set<Thread> left = new HashSet<>(TestApi.openAiTimers());
+        Set<Thread> left = new HashSet<>(TestApi.libraryTimers());
         left.removeAll(beforeTwo);
         assertThat(TestApi.allEnd(left)).isTrue();
     }
@@ -520,10 +667,10 @@ class ModelsTest {
     /** RegionPacks refuses such a pack too; this is the role's own guard for a pack made any other way. */
     @Test
     void aModelWhoseAdapterTheEngineDoesNotHaveIsRefused() {
-        ModelSpec claude = new ModelSpec("bedrock-jp/claude-sonnet-5-5", "anthropic", "claude", "jp", 0, false,
+        ModelSpec gemini = new ModelSpec("vertex-jp/gemini-test", "vertex", "gemini", "jp", 0, false,
                 DataClass.PERSONAL, Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(BigDecimal.ONE, BigDecimal.TEN));
-        RegionPack pack = new RegionPack("jp", Map.of(claude.id(), claude), Map.of(),
-                Map.of(Answers.TASK, new Route(List.of(claude.id()), Duration.ofMinutes(2), CheckMode.SENTENCE, TestApi.prompts(List.of(claude.id())))),
+        RegionPack pack = new RegionPack("jp", Map.of(gemini.id(), gemini), Map.of(),
+                Map.of(Answers.TASK, new Route(List.of(gemini.id()), Duration.ofMinutes(2), CheckMode.SENTENCE, TestApi.prompts(List.of(gemini.id())))),
                 CHAT);
         RegionPack ghost = new RegionPack("jp", Map.of(), Map.of(),
                 Map.of(Answers.TASK, new Route(List.of("ghost"), Duration.ofMinutes(2), CheckMode.SENTENCE, TestApi.prompts(List.of("ghost")))),
@@ -531,7 +678,7 @@ class ModelsTest {
 
         assertThatThrownBy(() -> Models.adapters(pack, TestApi.NO_SETTINGS, TestApi.NO_SECRETS))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("The model bedrock-jp/claude-sonnet-5-5 needs the adapter anthropic, which this engine does not have");
+                .hasMessage("The model vertex-jp/gemini-test needs the adapter vertex, which this engine does not have");
         assertThatThrownBy(() -> Models.adapters(ghost, TestApi.NO_SETTINGS, TestApi.NO_SECRETS))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("A route names the model ghost, which is not among the models");
@@ -564,18 +711,15 @@ class ModelsTest {
         return (Checked) gateway.checkInput(TestApi.CALLER, Answers.TASK, "Hello");
     }
 
-    /**
-     * The adapters of a pack made with these settings of the openai deployment, as the role reads them, the key through
-     * the environment's SecretPort: either may be left out with null.
-     */
-    private static Models.Adapters adapters(RegionPack pack, String address, String base64Key) {
-        Map<String, String> settings = new HashMap<>();
-        if (address != null) {
-            settings.put("engine.model.openai.base.url", address);
-        }
-        if (base64Key != null) {
-            settings.put("engine.model.openai.api.key", base64Key);
-        }
+    /** The settings of jp's deployments, openai's and anthropic's, each its address and its key in base64. */
+    private static Map<String, String> settings(String openAiAddress, String openAiKey, String anthropicAddress,
+            String anthropicKey) {
+        return new HashMap<>(Map.of("engine.model.openai.base.url", openAiAddress, "engine.model.openai.api.key", openAiKey,
+                "engine.model.anthropic.base.url", anthropicAddress, "engine.model.anthropic.api.key", anthropicKey));
+    }
+
+    /** The adapters of a pack made with these settings, as the role reads them, the keys through the environment's SecretPort. */
+    private static Models.Adapters adapters(RegionPack pack, Map<String, String> settings) {
         Function<String, Optional<String>> given = name -> Optional.ofNullable(settings.get(name));
         return Models.adapters(pack, given, new EnvironmentSecrets(given));
     }
@@ -586,12 +730,21 @@ class ModelsTest {
 
     /** A pack whose one route goes to these models of the adapter openai, in this order. */
     private static RegionPack openAiPack(String... ids) {
+        return pack("openai", "gpt", Map.of(), ids);
+    }
+
+    /** A pack whose one route goes to these models of an adapter, in this order, each with these options. */
+    private static RegionPack pack(String adapter, String family, Map<String, Object> options, String... ids) {
         Map<String, ModelSpec> models = new HashMap<>();
+        Map<String, Map<String, Object>> optionsByModel = new HashMap<>();
         for (String id : ids) {
-            models.put(id, new ModelSpec(id, "openai", "gpt", "global", 30, false, DataClass.INTERNAL,
+            models.put(id, new ModelSpec(id, adapter, family, "global", 30, false, DataClass.INTERNAL,
                     Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(BigDecimal.ONE, BigDecimal.TEN)));
+            if (!options.isEmpty()) {
+                optionsByModel.put(id, options);
+            }
         }
-        return new RegionPack("test", models, Map.of(), Map.of(Answers.TASK, new Route(List.of(ids), Duration.ofMinutes(2),
+        return new RegionPack("test", models, optionsByModel, Map.of(Answers.TASK, new Route(List.of(ids), Duration.ofMinutes(2),
                 CheckMode.SENTENCE, TestApi.prompts(List.of(ids)))), CHAT);
     }
 

@@ -78,8 +78,26 @@ class RegionPacksTest {
             """;
     private static final String OPENAI_ROUTES = ROUTES.replace("[fake]", "[openai/test-model]")
             .replace("fake: { version: customer_chat/fake/v1 }", "gpt: { version: customer_chat/gpt/v1 }");
+    /** A model behind Anthropic's API (M3-9-3), with both of its options. */
+    private static final String ANTHROPIC = """
+            models:
+              - id: anthropic/claude-test
+                adapter: anthropic
+                family: claude
+                processing_region: global
+                retention: 30d
+                training: no
+                max_data_class: internal
+                capabilities: [text]
+                price: { input: 0.10, output: 0.50 }
+                options: { max_tokens: 1024, thinking: disabled }
+            """;
+    private static final String ANTHROPIC_ROUTES = ROUTES.replace("[fake]", "[anthropic/claude-test]")
+            .replace("fake: { version: customer_chat/fake/v1 }", "claude: { version: customer_chat/claude/v1 }");
     private static final String GPT = "openai/gpt-6-luna";
-    /** jp's fallback for customer chat (M3-12-1). */
+    /** jp's first fallback for customer chat (M3-9-3). */
+    private static final String CLAUDE = "anthropic/claude-haiku-5-5";
+    /** jp's second fallback for customer chat (M3-12-1). */
     private static final String GPT_FALLBACK = "openai/gpt-5.6-luna";
     private static final ModelSpec FAKE = new ModelSpec("fake", "fake", "fake", "jp", 0, false, DataClass.SENSITIVE,
             Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(BigDecimal.ZERO, BigDecimal.ZERO));
@@ -88,25 +106,31 @@ class RegionPacksTest {
             Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(BigDecimal.ZERO, BigDecimal.ZERO));
 
     /**
-     * M3-11-2 and M3-12-1: the jp pack routes customer chat to OpenAI's gpt-6-luna, then to gpt-5.6-luna as its fallback,
-     * both with the contract as decided: processed anywhere, kept 30 days, never trained on, internal data at most; with
-     * no thinking and answers of 1024 tokens at most, and the gpt prompt. The fallback costs 0.20 and 1.20 US dollars.
+     * M3-11-2, M3-12-1 and M3-9-3: the jp pack routes customer chat to OpenAI's gpt-6-luna, then to Claude behind
+     * Anthropic's API as its first fallback, then to gpt-5.6-luna, all three with the contract as decided: processed
+     * anywhere, kept 30 days, never trained on, internal data at most; with no thinking and answers of 1024 tokens at
+     * most; with the gpt prompt, and Claude with the claude prompt. Claude costs what gpt-6-luna does, 0.10 and 0.50 US
+     * dollars, and gpt-5.6-luna 0.20 and 1.20.
      */
     @Test
-    void theJpPackRoutesCustomerChatToOpenAisModelThenItsFallback() throws IOException {
+    void theJpPackRoutesCustomerChatToOpenAisModelThenToClaudeThenToOpenAisFallback() throws IOException {
         RegionPack jp = RegionPacks.read("jp");
         Prompt gpt = new Prompt("customer_chat/gpt/v1", Files.readString(PROMPTS.resolve("customer_chat/gpt/v1.txt")));
+        Prompt claude = new Prompt("customer_chat/claude/v1", Files.readString(PROMPTS.resolve("customer_chat/claude/v1.txt")));
         Map<String, Object> options = Map.of("reasoning_effort", "none", "max_completion_tokens", 1024);
 
         assertThat(jp.region()).isEqualTo("jp");
         assertThat(jp.models()).isEqualTo(Map.of(
                 GPT, new ModelSpec(GPT, "openai", "gpt", "global", 30, false, DataClass.INTERNAL, Set.of(ModelSpec.Capability.TEXT),
                         new ModelSpec.Price(new BigDecimal("0.1"), new BigDecimal("0.5"))),
+                CLAUDE, new ModelSpec(CLAUDE, "anthropic", "claude", "global", 30, false, DataClass.INTERNAL,
+                        Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(new BigDecimal("0.1"), new BigDecimal("0.5"))),
                 GPT_FALLBACK, new ModelSpec(GPT_FALLBACK, "openai", "gpt", "global", 30, false, DataClass.INTERNAL,
                         Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(new BigDecimal("0.2"), new BigDecimal("1.2")))));
-        assertThat(jp.options()).isEqualTo(Map.of(GPT, options, GPT_FALLBACK, options));
-        assertThat(jp.routes()).isEqualTo(Map.of("customer_chat", new Route(List.of(GPT, GPT_FALLBACK), Duration.ofSeconds(120),
-                CheckMode.SENTENCE, Map.of(GPT, gpt, GPT_FALLBACK, gpt))));
+        assertThat(jp.options()).isEqualTo(Map.of(GPT, options, CLAUDE, Map.of("max_tokens", 1024, "thinking", "disabled"),
+                GPT_FALLBACK, options));
+        assertThat(jp.routes()).isEqualTo(Map.of("customer_chat", new Route(List.of(GPT, CLAUDE, GPT_FALLBACK),
+                Duration.ofSeconds(120), CheckMode.SENTENCE, Map.of(GPT, gpt, CLAUDE, claude, GPT_FALLBACK, gpt))));
         assertThat(jp.policy()).isEqualTo(new RegionPack.Policy(Set.of("customer_chat"), RegionPack.AiDisclosure.REQUIRED,
                 ZoneId.of("Asia/Tokyo")));
     }
@@ -136,10 +160,22 @@ class RegionPacksTest {
         }
     }
 
-    /** M3-11-2: a model's options are its adapter's, kept by model; one may set none, and the stand-in takes none. */
+    /**
+     * M3-11-2: a model's options are its adapter's, kept by model; one may set none, and the stand-in takes none. Claude's
+     * adapter takes max_tokens and thinking, and may leave thinking to the model (M3-9-3).
+     */
     @Test
     void aModelsOptionsAreKeptForItsAdapter() {
         RegionPack pack = RegionPacks.parse("test", OPENAI, OPENAI_ROUTES, POLICY);
+        RegionPack claude = RegionPacks.parse("test", ANTHROPIC, ANTHROPIC_ROUTES, POLICY);
+
+        assertThat(claude.options()).isEqualTo(Map.of("anthropic/claude-test", Map.of("max_tokens", 1024, "thinking", "disabled")));
+        assertThat(RegionPacks.parse("test", ANTHROPIC.replace(", thinking: disabled", ""), ANTHROPIC_ROUTES, POLICY).options())
+                .isEqualTo(Map.of("anthropic/claude-test", Map.of("max_tokens", 1024)));
+        for (String thinking : List.of("adaptive", "between_tools")) {
+            assertThat(RegionPacks.parse("test", ANTHROPIC.replace("disabled", thinking), ANTHROPIC_ROUTES, POLICY).options())
+                    .isEqualTo(Map.of("anthropic/claude-test", Map.of("max_tokens", 1024, "thinking", thinking)));
+        }
 
         assertThat(pack.options()).isEqualTo(Map.of("openai/test-model", Map.of("reasoning_effort", "none", "max_completion_tokens", 1024)));
         assertThat(RegionPacks.parse("test", OPENAI.replace("    options: { reasoning_effort: none, max_completion_tokens: 1024 }\n", ""),
@@ -271,8 +307,8 @@ class RegionPacksTest {
                         models + ": The model fake takes sensitive data, so its contract must keep nothing (blueprint 7.3)"),
                 arguments(MODELS.replace("max_data_class: sensitive", "max_data_class: personal").replace("training: no", "training: yes"),
                         ROUTES, POLICY, models + ": The model fake takes personal data, so its provider may not train on it (blueprint 7.3)"),
-                arguments(MODELS.replace("adapter: fake", "adapter: anthropic"), ROUTES, POLICY,
-                        models + ": the model fake needs the adapter anthropic, which this engine does not have"),
+                arguments(MODELS.replace("adapter: fake", "adapter: vertex"), ROUTES, POLICY,
+                        models + ": the model fake needs the adapter vertex, which this engine does not have"),
                 arguments(MODELS + MODELS.replace("models:\n", ""), ROUTES, POLICY, models + " has the model fake twice"),
                 arguments(MODELS.replace("capabilities: [text]", "capabilities: [text, telepathy]"), ROUTES, POLICY,
                         models + ": the model fake has the unknown capability telepathy"),
@@ -332,7 +368,38 @@ class RegionPacksTest {
                 arguments(OPENAI.replace("id: openai/test-model", "id: open.ai/test-model"),
                         OPENAI_ROUTES.replace("openai/test-model", "open.ai/test-model"), POLICY, models + ": the model open.ai/test-model:"
                         + " the adapter openai calls a model whose id is a deployment and a model, the deployment in lower-case letters,"
-                        + " digits and -, since its settings are named after it, not open.ai/test-model"));
+                        + " digits and -, since its settings are named after it, not open.ai/test-model"),
+                arguments(ANTHROPIC.replace("thinking: disabled", "temperature: 0"), ANTHROPIC_ROUTES, POLICY, models + ": the model"
+                        + " anthropic/claude-test: the adapter anthropic takes the options max_tokens and thinking, not temperature"),
+                arguments(ANTHROPIC.replace("max_tokens: 1024, ", ""), ANTHROPIC_ROUTES, POLICY, models + ": the model"
+                        + " anthropic/claude-test: the adapter anthropic needs the option max_tokens, the longest answer, which every"
+                        + " request to the API gives"),
+                arguments(ANTHROPIC.replace("    options: { max_tokens: 1024, thinking: disabled }\n", ""), ANTHROPIC_ROUTES, POLICY,
+                        models + ": the model anthropic/claude-test: the adapter anthropic needs the option max_tokens, the longest"
+                        + " answer, which every request to the API gives"),
+                arguments(ANTHROPIC.replace("max_tokens: 1024", "max_tokens: 0"), ANTHROPIC_ROUTES, POLICY,
+                        models + ": the model anthropic/claude-test: max_tokens is at least 1, and every request gives it, not 0"),
+                arguments(ANTHROPIC.replace("max_tokens: 1024", "max_tokens: 1.5"), ANTHROPIC_ROUTES, POLICY,
+                        models + ": the model anthropic/claude-test: max_tokens must be a whole number, not 1.5"),
+                arguments(ANTHROPIC.replace("max_tokens: 1024", "max_tokens: many"), ANTHROPIC_ROUTES, POLICY,
+                        models + ": the model anthropic/claude-test: max_tokens must be a whole number, not many"),
+                arguments(ANTHROPIC.replace("thinking: disabled", "thinking: enabled"), ANTHROPIC_ROUTES, POLICY, models + ": the model"
+                        + " anthropic/claude-test: thinking is adaptive, disabled or between_tools, not enabled"),
+                arguments(ANTHROPIC.replace("thinking: disabled", "thinking: 3"), ANTHROPIC_ROUTES, POLICY,
+                        models + ": the model anthropic/claude-test: thinking must be text, not 3"),
+                arguments(ANTHROPIC.replace("thinking: disabled", "thinking: ~"), ANTHROPIC_ROUTES, POLICY,
+                        models + ": the model anthropic/claude-test: thinking must be text, not null"),
+                arguments(ANTHROPIC.replace("{ max_tokens: 1024, thinking: disabled }", "[1024]"), ANTHROPIC_ROUTES, POLICY,
+                        models + ": the model anthropic/claude-test: options must be a map of names to values"),
+                arguments(ANTHROPIC.replace("id: anthropic/claude-test", "id: claude-test"),
+                        ANTHROPIC_ROUTES.replace("anthropic/claude-test", "claude-test"), POLICY, models + ": the model claude-test:"
+                        + " the adapter anthropic calls a model whose id is a deployment and a model, the deployment in lower-case"
+                        + " letters, digits and -, since its settings are named after it, not claude-test"),
+                arguments(ANTHROPIC.replace("id: anthropic/claude-test", "id: anthropic_jp/claude-test"),
+                        ANTHROPIC_ROUTES.replace("anthropic/claude-test", "anthropic_jp/claude-test"), POLICY, models + ": the model"
+                        + " anthropic_jp/claude-test: the adapter anthropic calls a model whose id is a deployment and a model, the"
+                        + " deployment in lower-case letters, digits and -, since its settings are named after it, not"
+                        + " anthropic_jp/claude-test"));
     }
 
     @ParameterizedTest

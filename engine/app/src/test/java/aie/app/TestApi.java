@@ -160,10 +160,11 @@ final class TestApi {
     }
 
     /**
-     * The timer threads of the OpenAI library that are alive now: each adapter behind it has one from the moment it is
-     * made until it is closed (M3-11-2), so a test can tell whether the adapters it made were closed.
+     * The timer threads of the models' libraries that are alive now: each adapter behind OpenAI's library or Anthropic's
+     * has one from the moment it is made until it is closed (M3-11-2, M3-9-3), so a test can tell whether the adapters it
+     * made were closed.
      */
-    static Set<Thread> openAiTimers() {
+    static Set<Thread> libraryTimers() {
         Set<Thread> timers = new HashSet<>();
         Thread.getAllStackTraces().keySet().stream()
                 .filter(thread -> thread.isAlive() && thread.getName().equals("DefaultSleeper"))

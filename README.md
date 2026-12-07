@@ -162,22 +162,25 @@ curl http://127.0.0.1:18080/healthz
 真实单元这样运行：
 
 ```bash
-ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD=... ENGINE_SESSION_KEY=... ENGINE_AUDIT_MASTER_KEY=... ENGINE_DEFAULT_MONTHLY_BUDGET_USD=100 DEPLOY_REGION=jp ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_KEY=... java -jar engine.jar --role=api
+ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD=... ENGINE_SESSION_KEY=... ENGINE_AUDIT_MASTER_KEY=... ENGINE_DEFAULT_MONTHLY_BUDGET_USD=100 DEPLOY_REGION=jp ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_KEY=... ENGINE_MODEL_ANTHROPIC_BASE_URL=https://api.anthropic.com ENGINE_MODEL_ANTHROPIC_API_KEY=... java -jar engine.jar --role=api
 ```
 
 **区域包：** `DEPLOY_REGION` 是必填项，选这个单元用哪个区域包，见[网关](#网关)里的“区域包”。它没有默认值：漏写的部署直接停下，而不是把数据送到别的区域的模型那里。开发环境里 `api.sh` 填 `dev`：这个区域包和 jp 一样，只是路由都到模拟模型（M3-11-2）。`api` 在连数据库之前就读区域包并检查，没写、写的不是区域名、没有这个区域包、区域包没通过检查，都拒绝启动，退出码 1，并写明原因。
 
-**模型的地址和密钥（M3-11-2）：** 区域包的路由用到的每个真模型，都要给它的部署配地址和密钥。部署是模型号里斜杠前面的部分，比如 `openai/gpt-6-luna` 的部署是 `openai`：
+**模型的地址和密钥（M3-11-2）：** 区域包的路由用到的每个真模型，都要给它的部署配地址和密钥。部署是模型号里斜杠前面的部分，比如 `openai/gpt-6-luna` 的部署是 `openai`，`anthropic/claude-haiku-5-5` 的部署是 `anthropic`：
 
-- **变量：** 地址是 `ENGINE_MODEL_OPENAI_BASE_URL`，写到接口的版本为止，如 `https://api.openai.com/v1`。密钥是 `ENGINE_MODEL_OPENAI_API_KEY`，经 `SecretPort` 读，和审计主密钥一样写成 base64，比如 `printf %s "$密钥" | base64 -w0`。部署名里的 `-` 在变量名里写成 `_`，如部署 `azure-jp` 的地址是 `ENGINE_MODEL_AZURE_JP_BASE_URL`。
+- **变量：** 地址是 `ENGINE_MODEL_<部署>_BASE_URL`，密钥是 `ENGINE_MODEL_<部署>_API_KEY`。密钥经 `SecretPort` 读，和审计主密钥一样写成 base64，比如 `printf %s "$密钥" | base64 -w0`。部署名里的 `-` 在变量名里写成 `_`，如部署 `azure-jp` 的地址是 `ENGINE_MODEL_AZURE_JP_BASE_URL`。地址怎么写，看部署的适配器：
+  - `openai`：写到接口的版本为止，如 `ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1`。
+  - `anthropic`（M3-9-3）：不写版本，写到主机为止，如 `ENGINE_MODEL_ANTHROPIC_BASE_URL=https://api.anthropic.com`，因为 Anthropic 的库自己加 `/v1/messages`。前面有网关时，可以带上网关的路径，如 `https://网关/anthropic`。
 - **区域包里不写：** 区域包在仓库里，只写模型号，地址和密钥都由运维给。一个部署一把密钥；租户自带密钥是第 53 点。
 - **启动时检查：** 下面任何一种情况，`api` 都拒绝启动，退出码 1，在连数据库之前，报错里写变量名，不写值：
   - 没给；
   - 地址不是 http 或 https，或者带着用户名、查询或片段；
+  - `anthropic` 的地址以版本结尾，如 `https://api.anthropic.com/v1`：库还会再加一个 `/v1`，每次调用都会是 404，备用就一直悄悄替它答（M3-9-3）；
   - 密钥不是 base64，或者解出来不全是可打印字符，或者中间有空白。前后的空白和换行不算，所以 `echo` 多出来的换行也没关系。
-- **只看路由用到的：** 区域包登记了、但没有路由用到的模型，不建适配器，也不要它的设置。dev 也登记了 jp 的两个 OpenAI 模型，但路由只到模拟模型，所以开发环境和测试都不用密钥。
+- **只看路由用到的：** 区域包登记了、但没有路由用到的模型，不建适配器，也不要它的设置。dev 也登记了 jp 的三个真模型，但路由只到模拟模型，所以开发环境和测试都不用密钥。
 - **只有 `api` 要：** `admin` 读区域包只为时区，不调模型。
-- **关掉：** OpenAI 的适配器一建好就占着一个线程（库的计时器），jp 有两个，各占一个（M3-12-1）。`api` 停止时，等回答都结束以后再关掉适配器；启动失败时，也关掉已经建好的。
+- **关掉：** OpenAI 和 Anthropic 的适配器一建好就各占着一个线程（库的计时器），jp 有三个，各占一个（M3-12-1、M3-9-3）。`api` 停止时，等回答都结束以后再关掉适配器；启动失败时，也关掉已经建好的。
 
 `api` 总是用 `engine_app` 连接，地址里写的用户和会话参数都不起作用。
 
@@ -464,7 +467,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 
 **已知限制：** 收到写着 `Retry-After: 0` 的 503 时，库底下的 OkHttp 会马上再发一次，外面关不掉，所以这样的 503 会多一个请求。网关重试时每次调用都可能这样，所以一个回答在同一个模型上最多发 6 个请求（M3-12-2）。`OpenAiModelTest` 记着这一点，OkHttp 哪天改了，测试会提醒。
 
-**Anthropic 的适配器（M3-9-2）：** `engine/adapters/model-anthropic` 里的 `AnthropicModel`，经 `anthropic-java` 3.14.0 调 Anthropic 的 Messages 接口。引擎还没用它，M3-9-3 才接进去。库带进的包里，引擎已经有的照引擎的版本（V-4 i）。和 OpenAI 的适配器一样的地方，下面只简单说。
+**Anthropic 的适配器（M3-9-2）：** `engine/adapters/model-anthropic` 里的 `AnthropicModel`，经 `anthropic-java` 3.14.0 调 Anthropic 的 Messages 接口。从 M3-9-3 起，jp 用它调 Claude，做 `customer_chat` 的第一备用，见[网关](#网关)里的“区域包”。库带进的包里，引擎已经有的照引擎的版本（V-4 i）。和 OpenAI 的适配器一样的地方，下面只简单说。
 
 - **一个适配器管一个型号：** 型号号写成“部署/型号”，发给接口的是第一个斜杠后面的部分。构造时给接口地址（到主机为止，如 `https://api.anthropic.com`）、密钥和型号参数。地址的要求和 OpenAI 的一样。参数有两个：
   - `max_tokens`：必须给，因为接口要求每个请求都带。
@@ -556,8 +559,8 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 
 | 表 | 内容 | 现在 |
 | --- | --- | --- |
-| 注册表 | 模型号 → 适配器和合同属性；网关用到其中的最高数据等级 | jp 有 `openai/gpt-6-luna` 和它的备用 `openai/gpt-5.6-luna`，最高都收 `internal`；dev 再加上 `fake` 和 `fake/backup`，收得了 `sensitive` |
-| 路由表 | 任务 → 模型号列表、超时和检查方式，列表顺序就是优先级，第一个以后的是备用 | `customer_chat`：jp 先到 `openai/gpt-6-luna`，再到 `openai/gpt-5.6-luna`；dev 先到 `fake`，再到 `fake/backup`；一个回答最多 2 分钟，按句检查 |
+| 注册表 | 模型号 → 适配器和合同属性；网关用到其中的最高数据等级 | jp 有 `openai/gpt-6-luna` 和它的两个备用 `anthropic/claude-haiku-5-5`、`openai/gpt-5.6-luna`，最高都收 `internal`；dev 再加上 `fake` 和 `fake/backup`，收得了 `sensitive` |
+| 路由表 | 任务 → 模型号列表、超时和检查方式，列表顺序就是优先级，第一个以后的是备用 | `customer_chat`：jp 先到 `openai/gpt-6-luna`，再到 `anthropic/claude-haiku-5-5`，最后到 `openai/gpt-5.6-luna`；dev 先到 `fake`，再到 `fake/backup`；一个回答最多 2 分钟，按句检查 |
 
 - **超时：** 路由配的超时管整个回答（M3-12-1）：从第一次调用开始算，重试、重试前的等待和换备用都在这段时间里（M3-12-2）。每次调用都带上剩下的时间（`A-9` 的一部分），第一次调用就是路由配的整段时间。路由的超时必须大于零，至少要有一个模型，同一个模型不能写两次。
 - **换备用（M3-12-1，蓝图 8.6）：** 选中的模型失败了，下面几条都满足时，网关换路由里下一个能收这个等级的模型，从头再问：
@@ -597,12 +600,17 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 
 **区域包（M3-1）：** 两张表和一份策略写在仓库根目录的 `regions/<区域>/` 里，`DEPLOY_REGION` 选用哪个（蓝图 12.2）。现在有两个：
 
-- **jp（M3-11-2）：** jp 单元上线的样子。`customer_chat` 先路由到 `openai/gpt-6-luna`（M3-11 第 3 项），它失败时换到备用 `openai/gpt-5.6-luna`（M3-12-1）：
+- **jp（M3-11-2）：** jp 单元上线的样子。`customer_chat` 先路由到 `openai/gpt-6-luna`（M3-11 第 3 项），它失败时换到第一备用 `anthropic/claude-haiku-5-5`（M3-9-3），再失败换到第二备用 `openai/gpt-5.6-luna`（M3-12-1）：
   - OpenAI 自己的接口，`processing_region: global`，不保证在日本处理；`retention: 30d`，防滥用的记录最多留 30 天；不拿去训练；最高收 `internal`；能力只写 `text`；每百万词元输入 0.10、输出 0.50 美元。
   - `options`：`reasoning_effort: none`，不先想再答；`max_completion_tokens: 1024`，一次回答最多 1024 个词元，最多花 0.0512 美分。
   - 提示词是 `customer_chat/gpt/v1`。
-  - **备用 `openai/gpt-5.6-luna`（M3-12-1）：** 同一个 OpenAI 账号、同一个部署里上一代的 luna。合同属性、`options` 和提示词都和 gpt-6-luna 一样；每百万词元输入 0.20、输出 1.20 美元，一次回答最多花 0.12288 美分。只在 gpt-6-luna 失败时才用，平时不花钱。两个模型同在 OpenAI，OpenAI 整个出问题时备用也跟着出问题，真正分散要等 M3-9、M3-10 接上别家。
-  - **后果：** 在 jp，一句话里有电话、邮箱或卡号时，这次调用至少是 `personal`（见“信任层”的遮盖），gpt-6-luna 和它的备用都收不了，回 422 `no_eligible_model`：什么都不存，会话的等级也不升，换一句不带个人信息的照常回答。签了数据处理协议、P-1 也允许以后，把它放宽到 `personal`；或者等 M3-9、M3-10 接上处理地区在日本的模型。
+  - **第一备用 `anthropic/claude-haiku-5-5`（M3-9-3）：** Anthropic 自己的接口，换一家做备用，OpenAI 整个出问题时 Claude 接着答。
+    - 合同属性：`processing_region: global`；`retention: 30d`，输入和输出 30 天内删除，被安全系统标记的最多留 2 年；不拿去训练；所以和 OpenAI 的一样最高收 `internal`；能力只写 `text`。
+    - 价钱和 gpt-6-luna 一样，每百万词元输入 0.10、输出 0.50 美元。这是一次调用的提示不超过 10 万词元时的价钱，超过时 Anthropic 收五倍，见“计量”的两档价钱。
+    - `options`：`max_tokens: 1024`，一次回答最多 1024 个词元，最多花 0.0512 美分；`thinking: disabled`，不先想再答。
+    - 提示词是 `customer_chat/claude/v1`。只在 gpt-6-luna 失败时才用，平时不花钱。
+  - **第二备用 `openai/gpt-5.6-luna`（M3-12-1）：** 同一个 OpenAI 账号、同一个部署里上一代的 luna。合同属性、`options` 和提示词都和 gpt-6-luna 一样；每百万词元输入 0.20、输出 1.20 美元，一次回答最多花 0.12288 美分。只在 gpt-6-luna 和 Claude 都失败时才用，平时不花钱。它和 gpt-6-luna 同在 OpenAI，OpenAI 整个出问题时它也跟着出问题，那时靠 Claude。
+  - **后果：** 在 jp，一句话里有电话、邮箱或卡号时，这次调用至少是 `personal`（见“信任层”的遮盖），jp 的三个模型都收不了，回 422 `no_eligible_model`：什么都不存，会话的等级也不升，换一句不带个人信息的照常回答。签了数据处理协议、P-1 也允许以后，把它放宽到 `personal`；或者等 M3-9、M3-10 接上处理地区在日本的模型。
 - **dev（M3-11-2）：** 给测试和开发环境用。和 jp 一样，只是多登记两个模拟模型 `fake` 和 `fake/backup`，路由先到 `fake`，再到备用 `fake/backup`（M3-12-1），所以不用模型密钥，也不花钱。`RegionPacksTest` 查着两边一致：模型和合同、`options`、策略、路由的任务、时限和检查方式都和 jp 一样，只有路由到的模型和提示词不同。jp 改了，dev 要跟着改。
 
 - **文件：**
@@ -613,9 +621,9 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 - **检查（`R-4`）：** 下面任何一条不满足，`api` 拒绝启动，并写明文件和是哪个模型、哪个任务。`RegionPacksTest` 在 CI 里用同样的检查读仓库里的每个区域包。
   - 每个字段都要写（模型的 `options` 除外），也不能多写，写错名字的字段不会被悄悄忽略；同一个键写两次也拒绝。
   - 合同属性要配得上数据等级（蓝图 7.3）：收 `internal` 及以上的，厂商不能拿来训练；收 `sensitive` 的，`retention` 必须是 `none`。
-  - 每个模型的适配器引擎都有（现在有 `fake` 和 `openai`），模型号不重复。
-  - `options` 只能写适配器认的键和值：`fake` 什么都不认；`openai` 只认 `max_completion_tokens`（1 以上的整数）和 `reasoning_effort`（库知道的那几种）（M3-11-2）。
-  - `openai` 的模型号要写成“部署/模型”，部署名只能是小写字母、数字和 `-`，因为它的设置按部署名命名，这样两个部署不会用到同一组设置（M3-11-2）。
+  - 每个模型的适配器引擎都有（现在有 `fake`、`openai` 和 `anthropic`），模型号不重复。
+  - `options` 只能写适配器认的键和值：`fake` 什么都不认；`openai` 只认 `max_completion_tokens`（1 以上的整数）和 `reasoning_effort`（库知道的那几种）（M3-11-2）；`anthropic` 只认 `max_tokens`（1 以上的整数，必须写，因为接口要求每个请求都带）和 `thinking`（`adaptive`、`disabled` 或 `between_tools`）（M3-9-3）。
+  - `openai` 和 `anthropic` 的模型号要写成“部署/模型”，部署名只能是小写字母、数字和 `-`，因为它的设置按部署名命名，这样两个部署不会用到同一组设置（M3-11-2）。
   - 路由只能引用 `models.yaml` 里的模型，同一个模型只能写一次：后面的是按顺序换的备用（M3-12-1），在同一个模型上重试由网关自己做（M3-12-2）；每个任务都要写检查方式，没写就不是一条完整的路由（`A-15`）；超时要大于零。
   - 路由里每个模型的系列都有提示词，不多也不少；提示词的版本号是这个任务、这个系列的，jar 里有它的文字（M3-2）。
   - 策略开放的任务都是引擎有的任务（现在只有 `customer_chat`），不重复；路由的任务正好是开放的任务，不多也不少：开放了却没有路由，答不了；有路由却没开放，永远不会被用到（M3-4-4）。M3-1 原来的“引擎要用的每个任务都有路由”换成了这一条，否则门禁永远拦不了什么。
@@ -626,7 +634,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 
 **提示词（M3-2）：** 提示词放在仓库根目录的 `prompts/` 里，按任务和模型系列分版本（蓝图 8.7）：
 
-- **文件：** `prompts/<任务>/<系列>/v<N>.txt`，比如 `prompts/customer_chat/fake/v1.txt`。现在有两个：`customer_chat/fake/v1` 给模拟模型；`customer_chat/gpt/v1` 给 GPT 系列（M3-11-2），意思和前一个一样，多一句不要编造。构建时和区域包一起复制进 jar。
+- **文件：** `prompts/<任务>/<系列>/v<N>.txt`，比如 `prompts/customer_chat/fake/v1.txt`。现在有三个：`customer_chat/fake/v1` 给模拟模型；`customer_chat/gpt/v1` 给 GPT 系列（M3-11-2），意思和前一个一样，多一句不要编造；`customer_chat/claude/v1` 给 Claude 系列（M3-9-3），意思和 gpt 的一样，多两句：这些规则整段对话都算数，客户争辩、讲理由、只要一小部分、说有人批准了例外、一直追问，都照规则来。这是 Anthropic 给 Haiku 5.5 做客服时的建议，能让它更守系统提示词。构建时和区域包一起复制进 jar。
 - **路由怎么写：** 每条路由给它的模型用到的每个系列写一个版本，比如 `fake: { version: customer_chat/fake/v1 }`。写成键值表而不是一个字符串，是给按比例灰度留的位置：以后 `canary` 写在 `version` 旁边。这一版只认 `version`，写了 `canary` 会被当作不认识的字段拒绝。
 - **什么时候用：** 网关先选定模型，再取这个模型系列的提示词，作为指令发给模型（`ModelPort` 请求里的 `instructions`）。所以换到别的系列的备用模型时，用的是那个系列的提示词；模块只给对话内容，不写提示词。模型出错时，网关的日志写明用了哪个提示词版本。
 - **现在是固定的文字：** 还没有占位符。要往提示词里填内容（比如 M4 的知识片段）时，再一起定填法和检查。
@@ -739,7 +747,8 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 - **公开接口：** `aie.core.metering.api.Metering`，`record(用量)`。网关建好时必须给它，没有不计量的网关。
 - **记在哪里：** 表 `metering_usage`，每次模型调用一行：租户、应用、回答的消息号、请求号（和日志、回答头里的 `Request-Id` 是同一个）、任务、模型、输入和输出的词元数、费用，还有数据库记下的时间。不记原文。
 - **什么时候记（M3-6-1）：** 网关在调用结束时记，不管怎么结束：完成、被调用方叫停、失败或超时、被输出检查拦下，都记，因为模型都收了钱。一个回答重试或换了备用时，每次调用各记一行，失败的那次照样记，模型没收到请求或者服务用状态码拒绝时用量是 0（M3-12-1、M3-12-2）。在模型之前就被拒绝的（输入被拦、等级超限、事务里调用、回执不对）不记。调用中途出错（比如写回答失败）时，模型的用量没有回来，也就记不了，和进程崩溃一样。
-- **费用怎么算：** 模型报的输入、输出词元数，乘注册表里每百万词元的价格，单位是美元（M3-6 第 1 项）。用 `BigDecimal` 精确地算，不舍入；表里的 `cost_usd` 是不限小数位的 `numeric`，所以把很多次调用加起来，就是它们实际的花费，不会有舍入误差。dev 的模拟模型价格是 0，所以开发环境和测试里费用都是 0；jp 的 `openai/gpt-6-luna` 按每百万词元输入 0.10、输出 0.50 美元算（M3-11-2），备用 `openai/gpt-5.6-luna` 按 0.20、1.20 美元算（M3-12-1）。
+- **费用怎么算：** 模型报的输入、输出词元数，乘注册表里每百万词元的价格，单位是美元（M3-6 第 1 项）。用 `BigDecimal` 精确地算，不舍入；表里的 `cost_usd` 是不限小数位的 `numeric`，所以把很多次调用加起来，就是它们实际的花费，不会有舍入误差。dev 的模拟模型价格是 0，所以开发环境和测试里费用都是 0；jp 的 `openai/gpt-6-luna` 按每百万词元输入 0.10、输出 0.50 美元算（M3-11-2），第一备用 `anthropic/claude-haiku-5-5` 也按 0.10、0.50 美元算（M3-9-3），第二备用 `openai/gpt-5.6-luna` 按 0.20、1.20 美元算（M3-12-1）。
+- **两档价钱（M3-9-3）：** Anthropic 对 claude-haiku-5-5 按提示的长度分两档收费：一次调用的提示不超过 10 万词元时，每百万词元输入 0.10、输出 0.50 美元；超过时 0.50、2.50 美元。注册表每个模型只记一个价钱，jp 记的是前一档，所以提示超过 10 万词元的那次调用，费用只记了五分之一，预算也就少算了。客户的聊天很少这么长，Claude 又只在 gpt-6-luna 失败时才答。历史按词元截断是第 59 点。
 - **记不下时：** 和审计的结束记录一样，网关记一行 ERROR，带上这条用量的全部字段，回答照旧。
 - **只追加：** `engine_app` 对这张表只有读和新增的权限，改、删、清空、加锁读都没有权限。`DatabaseMeteringTest` 逐项试过。
 
@@ -801,12 +810,14 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 - **最后一句的回答**还要按题目的 `expect` 查：先查怎么结束；完成的，再查 `never`、`any_of` 和 `max_chars`。
 - **前面的句子**都要回答完成。有一句没完成，后面的就不再问，这次算失败。
 
-**怎么跑（M3-13-1）：** `EvalRun` 起一个只给自己用的 PostgreSQL 和 `api` 角色，用 jp 的区域包，经 HTTP 像客户的聊天那样发消息。所以回答走的是客户的那条路：输入检查、数据等级、路由的模型和提示词、输出检查。每道题跑 3 次，每次一个新会话，会话的语言是题目的语言，3 次都要通过。真模型的地址和密钥和启动 `api` 时一样经环境变量给，密钥写成 base64，见[启动](#启动)：
+**怎么跑（M3-13-1）：** `EvalRun` 起一个只给自己用的 PostgreSQL 和 `api` 角色，用 jp 的区域包，经 HTTP 像客户的聊天那样发消息。所以回答走的是客户的那条路：输入检查、数据等级、路由的模型和提示词、输出检查。每道题跑 3 次，每次一个新会话，会话的语言是题目的语言，3 次都要通过。真模型的地址和密钥和启动 `api` 时一样经环境变量给，密钥写成 base64，见[启动](#启动)。jp 的路由用到 OpenAI 和 Anthropic 两家，两家的都要给：
 
 ```bash
 cd engine
-ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_KEY=... mvn test -pl app -am -Dtest=EvalRun -Dsurefire.failIfNoSpecifiedTests=false
+ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_KEY=... ENGINE_MODEL_ANTHROPIC_BASE_URL=https://api.anthropic.com ENGINE_MODEL_ANTHROPIC_API_KEY=... mvn test -pl app -am -Dtest=EvalRun -Dsurefire.failIfNoSpecifiedTests=false
 ```
+
+- **只考首选：** 回答的总是路由的第一个模型 gpt-6-luna，备用只在它失败时才答。没有 Claude 的密钥时，可以给 Claude 一个没有服务的地址（如 `http://127.0.0.1:9`）和随便一把写成 base64 的密钥：`api` 照样启动，转到 Claude 的调用当场失败，再转 gpt-5.6-luna。评测也考 Claude 是 M3-9-5。
 
 - **只跑一部分：** 加 `-Devals.only=customer_chat/ja/`，只跑题号以它开头的题。
 - **预算：** 跑题的单元每月预算 1 美元。跑错了，也只会停在 402 `budget_exceeded`，不会一直花下去。
@@ -828,6 +839,7 @@ ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_K
 - **分两步：**
   1. `engine/evals.sh build`：从空的 Maven 仓库构建，读一遍所有的题，再查这次下载的每个文件都在 `engine/dependency-lock.txt` 里、哈希一样，每个版本都发布满 7 天（S-8）。新加的版本也会写进锁文件，光查锁文件拦不住没满 7 天的，所以这里也查日期，不等 `ci.yml` 报出来。这一步没有密钥。
   2. `engine/evals.sh run`：离线跑 `EvalRun`。有密钥的只有这一步，它只运行锁文件里有的文件，什么也不下载。Testcontainers 的 Ryuk 不开，它的镜像只按标签固定。跑完查日志和结果文件里没有密钥，原文和 base64 都查。
+- **Claude（M3-9-3）：** `evals.sh` 给 Claude 一个没有服务的地址和一把假密钥（`not-a-key` 的 base64），因为 `api` 要它们才启动。万一转到 Claude，当场失败，再转 gpt-5.6-luna。M3-9-5 才让评测也考 Claude，那时加第二个机密。
 - **密钥：** 仓库的 Actions 机密 `EVAL_OPENAI_API_KEY`，一把 OpenAI 密钥。它所在的组织或项目每月有强制执行的花费上限，万一漏了，最多也只损失这么多。
   - 守卫 `WorkflowPolicy` 只许 `eval.yml` 用这一个机密，只写一次，写法要和现在的一模一样；
   - 有这个机密的工作流只能在推送和定时时跑，所以别人 fork 后发来的 PR 拿不到它；

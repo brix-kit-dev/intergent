@@ -61,8 +61,12 @@ run_log=$(mktemp)
 trap 'rm -f "$run_log"' EXIT
 # Offline, so nothing is downloaded while the key is here. Testcontainers' Ryuk stays off: its image is pinned by tag
 # only, and the database stops with the test class anyway.
+# jp's first fallback, Claude, gets an address where nothing listens and a key that is no key ("not-a-key" in base64):
+# the api needs both to start, and a call that falls back to Claude fails at once and goes on to gpt-5.6-luna. The run
+# asks Claude once M3-9-5 gives it Claude's key.
 status=0
 ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_KEY=$key TESTCONTAINERS_RYUK_DISABLED=true \
+  ENGINE_MODEL_ANTHROPIC_BASE_URL=http://127.0.0.1:9 ENGINE_MODEL_ANTHROPIC_API_KEY=bm90LWEta2V5 \
   mvn -o -B -ntp -Dmaven.repo.local="$repository" -pl app -am test \
     -Dtest=EvalRun -Dsurefire.failIfNoSpecifiedTests=false 2>&1 | tee "$run_log" || status=$?
 

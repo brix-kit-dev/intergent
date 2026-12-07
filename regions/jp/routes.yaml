@@ -10,8 +10,9 @@
 #                  prompts/ (blueprint 8.7). A canary will go next to the version when canaries come.
 routes:
   customer_chat:
-    models: [openai/gpt-6-luna, openai/gpt-5.6-luna]
+    models: [openai/gpt-6-luna, anthropic/claude-haiku-5-5, openai/gpt-5.6-luna]
     timeout_seconds: 120
     checks: sentence
     prompts:
       gpt: { version: customer_chat/gpt/v1 }
+      claude: { version: customer_chat/claude/v1 }

@@ -19,10 +19,11 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * sample's result is a line of target/evals/results.jsonl, with the answers' texts.
  *
  * <p>verify never runs it, so that verify calls no real model: surefire's default includes take only classes whose names
- * end in Test, and this one's ends in Run. It is run by its name, with the address and key of each model jp's routes use
- * in the environment, as a jp cell gets them (M3-11-2), and Docker for its database:
+ * end in Test, and this one's ends in Run. It is run by its name, with the address and key of each deployment jp's routes
+ * use in the environment, as a jp cell gets them (M3-11-2, M3-9-3), and Docker for its database:
  * <pre>
  * ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_KEY=&lt;the key in base64&gt; \
+ * ENGINE_MODEL_ANTHROPIC_BASE_URL=https://api.anthropic.com ENGINE_MODEL_ANTHROPIC_API_KEY=&lt;the key in base64&gt; \
  *   mvn -pl app -am test -Dtest=EvalRun -Dsurefire.failIfNoSpecifiedTests=false
  * </pre>
  * With {@code -Devals.only=<start of an ID>}, such as customer_chat/ja/, it runs only the cases whose IDs start so.

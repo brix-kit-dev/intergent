@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
+import aie.adapters.modelanthropic.AnthropicModel;
 import aie.adapters.modelopenai.OpenAiModel;
 import aie.adapters.storepg.PgPool;
 import aie.adapters.storepg.PgRuntime;
@@ -31,6 +32,7 @@ import aie.modules.conversation.api.Answers;
 import aie.modules.conversation.api.Messages;
 import aie.modules.conversation.internal.DatabaseMessages;
 import aie.ports.DatabasePort;
+import aie.ports.ModelPort;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -292,38 +294,38 @@ class ApiRoleTest {
 
     /**
      * The port fails as the context starts, after it has made its beans, so the context closes the pool, and the model
-     * adapters too: each of jp's holds a thread (M3-11-2, M3-12-1).
+     * adapters too: each of jp's holds a thread (M3-11-2, M3-12-1, M3-9-3).
      */
     @Test
     void anApiThatCannotStartClosesItsPool() throws IOException, InterruptedException {
         awaitOnlyTheClassPool();
-        Set<Thread> before = TestApi.openAiTimers();
+        Set<Thread> before = TestApi.libraryTimers();
         try (ServerSocket taken = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             assertThatThrownBy(() -> ApiRole.start(
-                            "--server.port=" + taken.getLocalPort(), address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, "--deploy.region=jp", OPENAI_ADDRESS, OPENAI_KEY, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING))
+                            "--server.port=" + taken.getLocalPort(), address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, "--deploy.region=jp", OPENAI_ADDRESS, OPENAI_KEY, ANTHROPIC_ADDRESS, ANTHROPIC_KEY, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING))
                     .hasStackTraceContaining("already in use");
         }
 
         awaitOnlyTheClassPool();
-        Set<Thread> left = new HashSet<>(TestApi.openAiTimers());
+        Set<Thread> left = new HashSet<>(TestApi.libraryTimers());
         left.removeAll(before);
         assertThat(TestApi.allEnd(left)).isTrue();
     }
 
     /**
      * A bad setting fails the context before it has made its beans, so only the role can close the pool, and the model
-     * adapters too: each of jp's holds a thread (M3-11-2, M3-12-1).
+     * adapters too: each of jp's holds a thread (M3-11-2, M3-12-1, M3-9-3).
      */
     @Test
     void anApiWithABadSettingClosesItsPool() throws InterruptedException {
         awaitOnlyTheClassPool();
-        Set<Thread> before = TestApi.openAiTimers();
+        Set<Thread> before = TestApi.libraryTimers();
 
-        assertThatThrownBy(() -> ApiRole.start("--server.port=not-a-port", address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, "--deploy.region=jp", OPENAI_ADDRESS, OPENAI_KEY, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING))
+        assertThatThrownBy(() -> ApiRole.start("--server.port=not-a-port", address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, "--deploy.region=jp", OPENAI_ADDRESS, OPENAI_KEY, ANTHROPIC_ADDRESS, ANTHROPIC_KEY, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING))
                 .hasStackTraceContaining("not-a-port");
 
         awaitOnlyTheClassPool();
-        Set<Thread> left = new HashSet<>(TestApi.openAiTimers());
+        Set<Thread> left = new HashSet<>(TestApi.libraryTimers());
         left.removeAll(before);
         assertThat(TestApi.allEnd(left)).isTrue();
     }
@@ -2203,62 +2205,75 @@ class ApiRoleTest {
     /**
      * M3-11-2: the adapters of the models the pack's routes use are made before the pool opens, so with a wrong password
      * too, the api names the variable of a setting that is missing or wrong, and never its value. jp routes to OpenAI's
-     * models, whose address and key come from the settings of their deployment; the first made, and so the one named, is
-     * the fallback (M3-12-1), as the adapters are made in the order of their IDs.
+     * models and to Claude (M3-9-3), whose addresses and keys come from the settings of their deployments; the adapters
+     * are made in the order of their IDs, so of OpenAI's, the one named is its fallback (M3-12-1).
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
-            ''                                       | ENGINE_MODEL_OPENAI_BASE_URL is required for the model openai/gpt-5.6-luna
-            http://127.0.0.1/v1?key=sk-secret-value  | ENGINE_MODEL_OPENAI_BASE_URL must be the address of the API up to its version
+            --engine.model.openai.base.url=                                          | ENGINE_MODEL_OPENAI_BASE_URL is required for the model openai/gpt-5.6-luna
+            --engine.model.openai.base.url=http://127.0.0.1/v1?key=sk-secret-value   | ENGINE_MODEL_OPENAI_BASE_URL must be the address of the API up to its version
+            --engine.model.anthropic.base.url=                                       | ENGINE_MODEL_ANTHROPIC_BASE_URL is required for the model anthropic/claude-haiku-5-5
+            --engine.model.anthropic.api.key=                                        | ENGINE_MODEL_ANTHROPIC_API_KEY is required for the model anthropic/claude-haiku-5-5
+            --engine.model.anthropic.base.url=http://127.0.0.1?key=sk-secret-value   | ENGINE_MODEL_ANTHROPIC_BASE_URL must be the address of the API without its version
+            --engine.model.anthropic.base.url=https://api.anthropic.com/v1           | ENGINE_MODEL_ANTHROPIC_BASE_URL must be the address of the API without its version
             """)
-    void aSettingOfARoutedModelThatIsMissingOrWrongIsRefusedBeforeTheDatabase(String openAiAddress, String reason,
-            CapturedOutput output) {
-        assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.AUDIT_KEY_SETTING,
-                TestApi.BUDGET_SETTING, "--deploy.region=jp", "--engine.model.openai.base.url=" + openAiAddress,
-                "--engine.model.openai.api.key=" + base64("sk-secret-value".getBytes(StandardCharsets.UTF_8))))
-                .isEqualTo(EngineApplication.EXIT_FAILED);
+    void aSettingOfARoutedModelThatIsMissingOrWrongIsRefusedBeforeTheDatabase(String wrong, String reason, CapturedOutput output) {
+        String secretKey = base64("sk-secret-value".getBytes(StandardCharsets.UTF_8));
+        List<String> args = new ArrayList<>(List.of(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING,
+                TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING, "--deploy.region=jp", OPENAI_ADDRESS,
+                "--engine.model.openai.api.key=" + secretKey, ANTHROPIC_ADDRESS, "--engine.model.anthropic.api.key=" + secretKey));
+        String name = wrong.substring(0, wrong.indexOf('=') + 1);
+        assertThat(args.removeIf(arg -> arg.startsWith(name))).as("the setting given otherwise").isTrue();
+        args.add(wrong);
+
+        assertThat(ApiRole.run(args.toArray(String[]::new))).isEqualTo(EngineApplication.EXIT_FAILED);
 
         assertThat(output.getErr()).contains("Startup refused: " + reason).doesNotContain("password authentication failed");
-        assertThat(output.toString()).doesNotContain("sk-secret-value");
+        assertThat(output.toString()).doesNotContain("sk-secret-value").doesNotContain(secretKey);
     }
 
     /**
-     * M3-11-2: an adapter behind OpenAI's library holds a thread from the moment it is made, so a startup that fails after
-     * the adapters were made, here at the database's password, closes them.
+     * M3-11-2: an adapter behind OpenAI's library holds a thread from the moment it is made, and so does one behind
+     * Anthropic's (M3-9-3), so a startup that fails after the adapters were made, here at the database's password, closes
+     * them.
      */
     @Test
     void aStartupThatFailsAfterTheAdaptersWereMadeClosesThem(CapturedOutput output) throws InterruptedException {
-        Set<Thread> before = TestApi.openAiTimers();
+        Set<Thread> before = TestApi.libraryTimers();
 
         assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.AUDIT_KEY_SETTING,
-                TestApi.BUDGET_SETTING, "--deploy.region=jp", OPENAI_ADDRESS, OPENAI_KEY)).isEqualTo(EngineApplication.EXIT_FAILED);
+                TestApi.BUDGET_SETTING, "--deploy.region=jp", OPENAI_ADDRESS, OPENAI_KEY, ANTHROPIC_ADDRESS, ANTHROPIC_KEY))
+                .isEqualTo(EngineApplication.EXIT_FAILED);
 
         assertThat(output.getErr()).contains("password authentication failed");
-        Set<Thread> left = new HashSet<>(TestApi.openAiTimers());
+        Set<Thread> left = new HashSet<>(TestApi.libraryTimers());
         left.removeAll(before);
         assertThat(TestApi.allEnd(left)).isTrue();
     }
 
     /**
-     * M3-11-2: an api of the jp pack makes the adapters of OpenAI's models, its route's first and its fallback (M3-12-1),
-     * and closes them as it closes, after its answers have ended, so the thread that each adapter holds ends with the api.
+     * M3-11-2: an api of the jp pack makes the adapters of OpenAI's models, its route's first and its second fallback
+     * (M3-12-1), and of Claude, its first fallback (M3-9-3), and closes them as it closes, after its answers have ended,
+     * so the thread that each adapter holds ends with the api.
      */
     @Test
     void theApiClosesItsModelAdaptersAsItCloses() throws InterruptedException {
         awaitOnlyTheClassPool();
-        Set<Thread> before = TestApi.openAiTimers();
+        Set<Thread> before = TestApi.libraryTimers();
         ConfigurableApplicationContext jp = ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD),
                 TestApi.SESSION_KEY_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING, "--deploy.region=jp", OPENAI_ADDRESS,
-                OPENAI_KEY);
+                OPENAI_KEY, ANTHROPIC_ADDRESS, ANTHROPIC_KEY);
         Set<Thread> made;
         try {
-            made = new HashSet<>(TestApi.openAiTimers());
+            made = new HashSet<>(TestApi.libraryTimers());
             made.removeAll(before);
 
-            assertThat(jp.getBean(Models.Adapters.class).byModel()).containsOnlyKeys("openai/gpt-6-luna", "openai/gpt-5.6-luna");
-            assertThat(jp.getBean(Models.Adapters.class).byModel().values()).allSatisfy(adapter -> assertThat(adapter)
-                    .isInstanceOf(OpenAiModel.class));
-            assertThat(made).hasSize(2);
+            Map<String, ModelPort> adapters = jp.getBean(Models.Adapters.class).byModel();
+            assertThat(adapters).containsOnlyKeys("openai/gpt-6-luna", "anthropic/claude-haiku-5-5", "openai/gpt-5.6-luna");
+            assertThat(adapters.get("openai/gpt-6-luna")).isInstanceOf(OpenAiModel.class);
+            assertThat(adapters.get("anthropic/claude-haiku-5-5")).isInstanceOf(AnthropicModel.class);
+            assertThat(adapters.get("openai/gpt-5.6-luna")).isInstanceOf(OpenAiModel.class);
+            assertThat(made).hasSize(3);
         } finally {
             jp.close();
         }
@@ -2271,6 +2286,11 @@ class ApiRoleTest {
     /** Its key, in base64 as the setting holds it. */
     private static final String OPENAI_KEY = "--engine.model.openai.api.key="
             + Base64.getEncoder().encodeToString("sk-test-key".getBytes(StandardCharsets.UTF_8));
+    /** The address of jp's Anthropic deployment for tests that make no call: nothing listens there (M3-9-3). */
+    private static final String ANTHROPIC_ADDRESS = "--engine.model.anthropic.base.url=http://127.0.0.1:9";
+    /** Its key, in base64 as the setting holds it. */
+    private static final String ANTHROPIC_KEY = "--engine.model.anthropic.api.key="
+            + Base64.getEncoder().encodeToString("sk-ant-test-key".getBytes(StandardCharsets.UTF_8));
 
     /** The key is checked before the pool opens: with a wrong password too, the api names the missing key. */
     @Test
