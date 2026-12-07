@@ -417,7 +417,11 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 - **OpenAI 兼容（M3-11）：** 用官方的 `openai-java`。Spring AI 在取消上不过：回答卡在半路时，停的调用自己卡住，连接也不断。
   - 模型还在思考时，两种库原样都断不了请求，OpenAI 照样想完、照样计费。
   - 所以适配器在 SDK 外面加一层能随时断开的 HTTP 客户端。
-- **Bedrock（M3-9）、Vertex（M3-10）：** 还没验，账号开好后各自先验。
+- **Anthropic（M3-9）：** 用官方的 `anthropic-java`。Spring AI 的 Anthropic 模块按 S-9 不过：它带进的 ANTLR、StringTemplate（BSD 系）和 reactive-streams（MIT-0）不在许可证白名单上。
+  - 官方的库和 `openai-java` 一样，回答还没开始时停不下请求，所以适配器也要加那层能随时断开的 HTTP 客户端。
+  - 不管怎么建客户端，它都看环境变量 `ANTHROPIC_LOG`：设成 `debug` 时，把请求头和回答的全文打到标准错误。所以适配器要把它的日志关掉。
+  - 它默认跟着 307、308 转向，把整段对话发到转向的地址（密钥不带过去），所以适配器要关掉转向。
+- **Bedrock、Vertex：** 不接。2026-12-07 定下模型只用 Claude 和 GPT：Claude 经 Anthropic 官方 API，GPT 经 OpenAI。
 
 **OpenAI 兼容的适配器（M3-11-1）：** `engine/adapters/model-openai` 里的 `OpenAiModel`，经 `openai-java` 4.113.0 调 OpenAI 兼容的 Chat Completions 接口。M3-11-2 把它接进了引擎：区域包里 `adapter: openai` 的模型用它，地址和密钥见[启动](#启动)。库带进的依赖里，Jackson 2 和 Kotlin 的版本由 Spring Boot 的依赖管理定（2.21.5、2.3.21），比库自己写的（2.18.9、1.8.0）新；OkHttp 4.12.0 和 Okio 3.6.0 照库的。升级 Spring Boot 会带着它们变，契约测试会跑在新版本上。
 
