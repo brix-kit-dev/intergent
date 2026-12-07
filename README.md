@@ -477,7 +477,9 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 - **停下：** 看守线程每 10 毫秒看一次，读回答的线程在每段之间也看。
   - 回答还没开始时，取消这次请求，靠 `StoppableHttpClient` 那一层。
   - 回答开始以后，关掉回答的流。Anthropic 先发回答的开头（`message_start`），模型再思考，所以模型思考时停下，也是关流。
+  - **断开的是这次请求，不是连接（M3-9-4）：** 连 Anthropic 用的也是 HTTP/2，停下时只重置这次请求的流。在真模型上看到：取消和时限到了以后，Anthropic 的数据都在 0.5 秒内停了，之后一个字节也没有；同一个 `api` 的下一次调用照样用这条连接。重置以后，路上还会到几个数据帧，OkHttp 对每一个都再回一个重置帧，这是它的常规做法。
 - **时限、重试：** 整个调用以请求的超时为限，库里也设同样的时限。库一次最多 64 个请求在等，排队的调用也从开始算时间。关掉库的重试：它默认会再试 2 次，429 还照 `retry-after` 等（V-4）。
+- **第一次调用要建连接（M3-9-4）：** `api` 启动后第一次调 Claude 时，要先建连接，JVM 也是头一次做 TLS。在开发机上经一个本机代理测得：这次调用 0.7 到 1.3 秒后才发出请求，其中 TLS 握手 0.4 到 0.6 秒；之后的调用走同一条连接。Claude 在 jp 是备用，所以一个实例第一次换到它时，也要先建这条连接。
 - **不跟转向：** 每次调用都关掉转向（`followRedirects(false)`），因为转向会把整段对话发到另一个地址。收到 3xx 就算失败，请求哪儿也不去。
 - **失败的类别：**
 
@@ -495,8 +497,10 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
   - 输出用最后 `message_delta` 里的。没到最后时估算，宁多不少：收到的段数和开头数的输出，取大的。
   - 最后的数是整个调用的总数，给了哪个就替换开头的哪个。
   - 回答还没开始就停了的，输入照 OpenAI 的办法估算。服务用状态码拒绝的、根本没连上的，输入记 0。
+  - **估算对过（M3-9-4）：** 在真模型上，估算是 Anthropic 数的 0.91 到 1.03 倍：只有系统提示词和一句短问题时是 0.91 到 0.92，对话里日文多了以后是 1.01 到 1.03。只有回答还没开始就停了的调用才用估算，比如第一次调用建连接慢，到了时限开头还没到，所以影响很小。
 - **不取环境里的东西：** 地址和密钥只从构造参数来，不调 `fromEnv()`。所以不读 `ANTHROPIC_BASE_URL`、`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`，也不去配置文件找登录凭据。
   - 关掉库的日志：`ANTHROPIC_LOG` 会让它把请求和回答写到 stderr。
+  - **库的调试日志（M3-9-4）：** 在真模型上把 Anthropic 的库（`com.anthropic`）和 OkHttp（`okhttp3`）的日志开到 TRACE 看过：Anthropic 的库一行都不写；OkHttp 只写 HTTP/2 帧的方向、流号、长度和类型，以及它自己的任务调度和主机名，没有请求头、密钥和内容。
   - 关掉库自己的 OpenTelemetry span，调用由引擎自己记。
 - **不透露本机：** 库没有关掉 `x-stainless-*` 头的开关，所以把写着操作系统、内核、CPU、Java 和 Kotlin 版本的五个头改成 `unknown`。剩下的 `x-stainless-*` 头写的是库的语言、版本和运行时的种类（`java`、`3.14.0`、`JRE`），以及这次的时限和重试次数。
 - **先热一下：** 构造时先读一组样例事件，不调模型。
@@ -610,7 +614,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
     - `options`：`max_tokens: 1024`，一次回答最多 1024 个词元，最多花 0.0512 美分；`thinking: disabled`，不先想再答。
     - 提示词是 `customer_chat/claude/v1`。只在 gpt-6-luna 失败时才用，平时不花钱。
   - **第二备用 `openai/gpt-5.6-luna`（M3-12-1）：** 同一个 OpenAI 账号、同一个部署里上一代的 luna。合同属性、`options` 和提示词都和 gpt-6-luna 一样；每百万词元输入 0.20、输出 1.20 美元，一次回答最多花 0.12288 美分。只在 gpt-6-luna 和 Claude 都失败时才用，平时不花钱。它和 gpt-6-luna 同在 OpenAI，OpenAI 整个出问题时它也跟着出问题，那时靠 Claude。
-  - **后果：** 在 jp，一句话里有电话、邮箱或卡号时，这次调用至少是 `personal`（见“信任层”的遮盖），jp 的三个模型都收不了，回 422 `no_eligible_model`：什么都不存，会话的等级也不升，换一句不带个人信息的照常回答。签了数据处理协议、P-1 也允许以后，把它放宽到 `personal`；或者等 M3-9、M3-10 接上处理地区在日本的模型。
+  - **后果：** 在 jp，一句话里有电话、邮箱或卡号时，这次调用至少是 `personal`（见“信任层”的遮盖），jp 的三个模型都收不了，回 422 `no_eligible_model`：什么都不存，会话的等级也不升，换一句不带个人信息的照常回答。签了数据处理协议、P-1 也允许以后，把它放宽到 `personal`。原来想的另一条路，是经 Bedrock 和 Vertex 接在日本处理的模型；2026-12-07 定下不接它们，所以 jp 的模型都是 `global`。
 - **dev（M3-11-2）：** 给测试和开发环境用。和 jp 一样，只是多登记两个模拟模型 `fake` 和 `fake/backup`，路由先到 `fake`，再到备用 `fake/backup`（M3-12-1），所以不用模型密钥，也不花钱。`RegionPacksTest` 查着两边一致：模型和合同、`options`、策略、路由的任务、时限和检查方式都和 jp 一样，只有路由到的模型和提示词不同。jp 改了，dev 要跟着改。
 
 - **文件：**
@@ -630,7 +634,6 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
   - `ai_disclosure` 只能是 `required` 或 `not_required`。
   - `time_zone` 要写 tz 数据库里的时区名，比如 `Asia/Tokyo`，也认 `UTC`；`Tokyo`、`JST` 这样的写法拒绝（M3-6-2）。
   - 区域包可以什么都不开放：`tasks: []`，也就没有路由。这样的单元照常启动，只是发消息都被门禁拒绝。
-- **以后：** Bedrock 和 Vertex 的模型随 M3-9、M3-10 的适配器加进 `models.yaml`。
 
 **提示词（M3-2）：** 提示词放在仓库根目录的 `prompts/` 里，按任务和模型系列分版本（蓝图 8.7）：
 
@@ -1069,7 +1072,7 @@ ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_K
 
 - **值不合法时忽略：** 请求照常处理，这是 W3C 的规定，引擎新开一条追踪。两个 `traceparent` 头也算不合法。
 - **响应不返回：** 响应只带 `Request-Id`。
-- **传给外部调用（M3-7-3-3）：** 网关调模型时，给模型端口的请求带上 `traceparent`，指向这次模型调用的 span。服务认 W3C Trace Context 的，适配器照着传过去，服务那边的 span 就接在模型调用下面。它只有追踪号和 span 号，不含任何人说的话。模拟模型用 `[fake echo=traceparent]` 把收到的答回来（见“模型端口和模拟模型”）；OpenAI 兼容的适配器把它放进请求头（M3-11）；Bedrock 和 Vertex 的适配器（M3-9、M3-10）也照着传。
+- **传给外部调用（M3-7-3-3）：** 网关调模型时，给模型端口的请求带上 `traceparent`，指向这次模型调用的 span。服务认 W3C Trace Context 的，适配器照着传过去，服务那边的 span 就接在模型调用下面。它只有追踪号和 span 号，不含任何人说的话。模拟模型用 `[fake echo=traceparent]` 把收到的答回来（见“模型端口和模拟模型”）；OpenAI 兼容的适配器（M3-11）和 Anthropic 的适配器（M3-9-2）都把它放进请求头。
 
 **追踪（M3-7-3-1，蓝图 13.1）：** 每个请求一个 span，每次模型调用也一个（M3-7-3-2），经端口 `aie.ports.TelemetryPort`，第一版适配器是 `engine/adapters/telemetry-otel`（OpenTelemetry SDK 1.62.0，Spring Boot 管的版本）。引擎只认端口（`A-2`）。接口层不直接用端口（`A-1`），经核心层的 `aie.core.telemetry.api.Tracing` 开始请求的 span。
 

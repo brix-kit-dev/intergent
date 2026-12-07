@@ -70,7 +70,7 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 范围 | 先做验证 V-4，再做三个模型适配器：Anthropic、Google、OpenAI 兼容 |
+| 范围 | 先做验证 V-4，再做两个模型适配器：Anthropic、OpenAI 兼容。2026-12-07 定下模型只用 Claude 和 GPT，所以不做 Google 的适配器，也不接 Bedrock 和 Vertex |
 | | 网关：模型注册表、路由、备用、重试、提示词管理、区域包 `regions/jp` |
 | | `metering`：用量、预算、`GET /v1/usage` |
 | | `trust`：地区门禁、数据等级、基础检查、审计 |
