@@ -38,7 +38,10 @@ class WorkflowPolicyTest {
                   - run: engine/verify.sh
             """.formatted(DIGEST, HASH, COMMIT);
 
-    /** The eval gate's workflow as M3-13-3 writes it: on push and schedule, with the eval key handed to one step. */
+    /**
+     * The eval gate's workflow as M3-13-3 writes it: on push and schedule, with the eval keys handed to one step, OpenAI's
+     * and, since M3-9-5, Anthropic's.
+     */
     private static final String EVAL = LEGAL.replace("on:\n  push:\n", """
             on:
               push:
@@ -51,8 +54,9 @@ class WorkflowPolicyTest {
                   - name: Ask the cases
                     env:
                       %s
+                      %s
                     run: engine/evals.sh run "$RUNNER_TEMP/evals-repository"
-            """.formatted(WorkflowPolicy.EVAL_KEY_LINE);
+            """.formatted(WorkflowPolicy.EVAL_OPENAI_KEY_LINE, WorkflowPolicy.EVAL_ANTHROPIC_KEY_LINE);
 
     private static List<String> violations(String text) {
         return WorkflowPolicy.violations("ci.yml", text, TODAY);
@@ -268,19 +272,26 @@ class WorkflowPolicyTest {
     }
 
     @Test
-    void theEvalWorkflowMayHoldTheEvalKey() {
-        assertThat(EVAL).isNotEqualTo(LEGAL).contains("\n  schedule:\n", "\n          " + WorkflowPolicy.EVAL_KEY_LINE + "\n");
+    void theEvalWorkflowMayHoldTheEvalKeys() {
+        assertThat(EVAL).isNotEqualTo(LEGAL).contains("\n  schedule:\n", "\n          " + WorkflowPolicy.EVAL_OPENAI_KEY_LINE
+                + "\n          " + WorkflowPolicy.EVAL_ANTHROPIC_KEY_LINE + "\n");
+        assertThat(WorkflowPolicy.EVAL_KEY_LINES).containsExactly(WorkflowPolicy.EVAL_OPENAI_KEY_LINE,
+                WorkflowPolicy.EVAL_ANTHROPIC_KEY_LINE);
         assertThat(evalViolations(EVAL)).isEmpty();
+        for (String key : WorkflowPolicy.EVAL_KEY_LINES) {
+            assertThat(evalViolations(EVAL.replace("          " + key + "\n", ""))).as("either key alone").isEmpty();
+        }
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"ci.yml", "evals.yml", "eval.yaml", "Eval.yml", "release.yml"})
-    void noOtherWorkflowMayHoldIt(String name) {
-        assertThat(WorkflowPolicy.violations(name, EVAL, TODAY))
-                .singleElement().asString().contains("S-8", name + ":28", "CI holds no secrets but the eval key");
+    void noOtherWorkflowMayHoldThem(String name) {
+        assertThat(WorkflowPolicy.violations(name, EVAL, TODAY)).satisfiesExactly(
+                problem -> assertThat(problem).contains("S-8", name + ":28", "CI holds no secrets but the eval keys"),
+                problem -> assertThat(problem).contains("S-8", name + ":29", "CI holds no secrets but the eval keys"));
     }
 
-    /** Every other way to name a secret fails, also in eval.yml, which already holds the key once. */
+    /** Every other way to name a secret fails, also in eval.yml, which already holds each key once. */
     @ParameterizedTest
     @ValueSource(strings = {
         "          OTHER: ${{ secrets.OTHER }}",
@@ -290,19 +301,26 @@ class WorkflowPolicyTest {
         "          EVAL_OPENAI_API_KEY: ${{ secrets.EVAL_OPENAI_API_KEY }} # the eval key",
         "          EVAL_OPENAI_API_KEY: ${{ SECRETS.EVAL_OPENAI_API_KEY }}",
         "          KEY: ${{ secrets['EVAL_OPENAI_API_KEY'] }}",
+        "          ANTHROPIC_API_KEY: ${{ secrets.EVAL_ANTHROPIC_API_KEY }}",
+        "          EVAL_ANTHROPIC_API_KEY: ${{ secrets.EVAL_OPENAI_API_KEY }}",
+        "          EVAL_OPENAI_API_KEY: ${{ secrets.EVAL_ANTHROPIC_API_KEY }}",
+        "          EVAL_ANTHROPIC_API_KEY: ${{secrets.EVAL_ANTHROPIC_API_KEY}}",
+        "          EVAL_ANTHROPIC_API_KEY: ${{ secrets.EVAL_ANTHROPIC_API_KEY }} # the eval key",
         "          ALL: ${{ toJSON(secrets) }}",
         "    secrets: inherit",
         "      - run: echo \"${{ Secrets.EVAL_OPENAI_API_KEY }}\" | base64"
     })
     void aSecretNamedAnyOtherWayFails(String line) {
         assertThat(evalViolations(EVAL + line + "\n"))
-                .singleElement().asString().contains("S-8", "eval.yml:30", "CI holds no secrets but the eval key");
+                .singleElement().asString().contains("S-8", "eval.yml:31", "CI holds no secrets but the eval keys");
     }
 
-    @Test
-    void theEvalKeyIsNamedOnce() {
-        assertThat(evalViolations(EVAL + "      - run: engine/evals.sh run\n        env:\n          " + WorkflowPolicy.EVAL_KEY_LINE + "\n"))
-                .singleElement().asString().contains("S-8", "eval.yml", "named once");
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1})
+    void eachEvalKeyIsNamedOnce(int key) {
+        assertThat(evalViolations(EVAL + "      - run: engine/evals.sh run\n        env:\n          "
+                + WorkflowPolicy.EVAL_KEY_LINES.get(key) + "\n"))
+                .singleElement().asString().contains("S-8", "eval.yml:33", "each eval key is named once");
     }
 
     @ParameterizedTest
@@ -311,6 +329,17 @@ class WorkflowPolicyTest {
     void theEvalKeyRunsOnlyOnPushAndSchedule(String event) {
         assertThat(evalViolations(EVAL.replace("on:\n", "on:\n  " + event + "\n")))
                 .singleElement().asString().contains("S-8", "eval.yml:3", "only on push and schedule: " + event);
+    }
+
+    /** Either key alone holds the workflow to push and schedule (M3-9-5). */
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1})
+    void eitherEvalKeyAloneRunsOnlyOnPushAndSchedule(int key) {
+        String alone = EVAL.replace("          " + WorkflowPolicy.EVAL_KEY_LINES.get(1 - key) + "\n", "");
+
+        assertThat(alone).isNotEqualTo(EVAL).contains(WorkflowPolicy.EVAL_KEY_LINES.get(key));
+        assertThat(evalViolations(alone.replace("on:\n", "on:\n  pull_request:\n")))
+                .singleElement().asString().contains("S-8", "eval.yml:3", "only on push and schedule: pull_request:");
     }
 
     @ParameterizedTest
@@ -337,7 +366,7 @@ class WorkflowPolicyTest {
     @ValueSource(strings = {"on:", "\"on\":", "'on':", "true:", "on :"})
     void theEvalKeysOnIsWrittenOnce(String on) {
         assertThat(evalViolations(EVAL + on + "\n  pull_request:\n"))
-                .singleElement().asString().contains("S-8", "eval.yml:30", "write on: once");
+                .singleElement().asString().contains("S-8", "eval.yml:31", "write on: once");
     }
 
     @ParameterizedTest

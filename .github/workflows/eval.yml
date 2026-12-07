@@ -1,11 +1,12 @@
-# The eval gate (M3-13-3, A-12): the cases under evals/, asked of jp's real model. A red run blocks the merge, as
-# ci.yml's does. It runs when a push changes what the answers rest on, and every Monday, since a provider can change
-# the model behind a name. Every tool is pinned to exact content (S-8), as in ci.yml. Change a pin only to a release
-# at least 7 days old.
+# The eval gate (M3-13-3, A-12): the cases under evals/, asked of each real model jp's routes name, each model alone
+# (M3-9-5). A red run blocks the merge, as ci.yml's does. It runs when a push changes what the answers rest on, and
+# every Monday, since a provider can change the model behind a name. Every tool is pinned to exact content (S-8), as
+# in ci.yml. Change a pin only to a release at least 7 days old.
 #
-# Its one secret is EVAL_OPENAI_API_KEY: an OpenAI key whose organization or project enforces a monthly spend limit.
-# The guard lets no other workflow name a secret, and this one runs only on push and schedule, so a pull request from
-# a fork never gets it. Only the step that asks the cases holds it, once the build's downloads matched the lock.
+# Its two secrets are EVAL_OPENAI_API_KEY, an OpenAI key whose organization or project enforces a monthly spend
+# limit, and EVAL_ANTHROPIC_API_KEY, an Anthropic key whose organization enforces one (M3-9-5). The guard lets no other
+# workflow name a secret, and this one runs only on push and schedule, so a pull request from a fork never gets them.
+# Only the step that asks the cases holds them, once the build's downloads matched the lock.
 name: Evals
 
 on:
@@ -74,4 +75,5 @@ jobs:
       - name: Ask the cases
         env:
           EVAL_OPENAI_API_KEY: ${{ secrets.EVAL_OPENAI_API_KEY }}
+          EVAL_ANTHROPIC_API_KEY: ${{ secrets.EVAL_ANTHROPIC_API_KEY }}
         run: engine/evals.sh run "$RUNNER_TEMP/evals-repository"

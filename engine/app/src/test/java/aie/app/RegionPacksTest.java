@@ -203,6 +203,51 @@ class RegionPacksTest {
                 .isInstanceOf(UnsupportedOperationException.class);
     }
 
+    /**
+     * M3-9-5: jp cut down to one model, as the eval run asks each model of customer chat's route: the route goes to that
+     * model alone, with its own prompt and the route's time limit and checks; the registry, the options and the policy are
+     * jp's, and jp itself stays as it was.
+     */
+    @Test
+    void aPackCutDownToOneModelRoutesToItAloneWithItsOwnPrompt() throws IOException {
+        RegionPack jp = RegionPacks.read("jp");
+        Prompt gpt = new Prompt("customer_chat/gpt/v1", Files.readString(PROMPTS.resolve("customer_chat/gpt/v1.txt")));
+        Prompt claude = new Prompt("customer_chat/claude/v1", Files.readString(PROMPTS.resolve("customer_chat/claude/v1.txt")));
+
+        assertThat(jp.withOnly(CLAUDE)).isEqualTo(new RegionPack("jp", jp.models(), jp.options(), Map.of("customer_chat",
+                new Route(List.of(CLAUDE), Duration.ofSeconds(120), CheckMode.SENTENCE, Map.of(CLAUDE, claude))), jp.policy()));
+        assertThat(jp.withOnly(GPT_FALLBACK).routes()).isEqualTo(Map.of("customer_chat",
+                new Route(List.of(GPT_FALLBACK), Duration.ofSeconds(120), CheckMode.SENTENCE, Map.of(GPT_FALLBACK, gpt))));
+        assertThat(jp.withOnly(GPT).routes().get("customer_chat").models()).containsExactly(GPT);
+        assertThat(jp).isEqualTo(RegionPacks.read("jp"));
+    }
+
+    /**
+     * M3-9-5: a route that does not name the model stays as it is, and a model that no route names is refused, even one
+     * the registry has: a cut pack only leaves models out (R-2).
+     */
+    @Test
+    void onlyTheRoutesThatNameTheModelAreCutAndOnlyARoutedModelCutsAPack() throws IOException {
+        RegionPack dev = RegionPacks.read("dev");
+        Route chat = dev.routes().get("customer_chat");
+        Prompt fake = chat.prompts().get("fake");
+        Route summary = new Route(List.of("fake/backup"), Duration.ofSeconds(30), CheckMode.FULL, Map.of("fake/backup", fake));
+        RegionPack two = new RegionPack("test", dev.models(), dev.options(), Map.of("customer_chat", chat, "summary", summary),
+                new RegionPack.Policy(Set.of("customer_chat", "summary"), dev.policy().aiDisclosure(), dev.policy().timeZone()));
+
+        assertThat(two.withOnly("fake").routes()).isEqualTo(Map.of(
+                "customer_chat", new Route(List.of("fake"), chat.timeout(), chat.checks(), Map.of("fake", fake)),
+                "summary", summary));
+        assertThat(two.withOnly("fake/backup").routes()).isEqualTo(Map.of(
+                "customer_chat", new Route(List.of("fake/backup"), chat.timeout(), chat.checks(), Map.of("fake/backup", fake)),
+                "summary", summary));
+        assertThat(dev.models()).containsKey(GPT);
+        assertThatThrownBy(() -> dev.withOnly(GPT)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("No route of the region pack dev names the model openai/gpt-6-luna");
+        assertThatThrownBy(() -> RegionPacks.read("jp").withOnly("fake")).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("No route of the region pack jp names the model fake");
+    }
+
     /** R-4 in CI: every pack of the repository passes the checks the api role runs, and the jar carries it unchanged. */
     @Test
     void everyRegionPackOfTheRepositoryPassesItsChecks() throws IOException {

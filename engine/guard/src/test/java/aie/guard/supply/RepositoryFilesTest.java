@@ -78,11 +78,12 @@ class RepositoryFilesTest {
     }
 
     /**
-     * M3-13-3: the eval key reaches only the step that asks the cases, once the build's downloads matched the lock, and
-     * that step downloads nothing. WorkflowPolicy lets eval.yml name the key once, so no other step can hold it.
+     * M3-13-3: the eval keys reach only the step that asks the cases, once the build's downloads matched the lock, and
+     * that step downloads nothing. WorkflowPolicy lets eval.yml name each key once, so no other step can hold one. Since
+     * M3-9-5 the step holds Anthropic's key too, and the run needs both.
      */
     @Test
-    void theEvalKeyRunsBesideCheckedFilesOnly() throws IOException {
+    void theEvalKeysRunBesideCheckedFilesOnly() throws IOException {
         assertThat(Files.readString(repository.resolve(".github/workflows/eval.yml"))).contains("""
                       - name: Build and check the downloads
                         run: engine/evals.sh build "$RUNNER_TEMP/evals-repository"
@@ -90,8 +91,9 @@ class RepositoryFilesTest {
                       - name: Ask the cases
                         env:
                           %s
+                          %s
                         run: engine/evals.sh run "$RUNNER_TEMP/evals-repository"
-                """.formatted(WorkflowPolicy.EVAL_KEY_LINE));
+                """.formatted(WorkflowPolicy.EVAL_OPENAI_KEY_LINE, WorkflowPolicy.EVAL_ANTHROPIC_KEY_LINE));
         assertThat(Files.readString(engine.resolve("evals.sh")))
                 .contains("set -euo pipefail\n")
                 .contains("""
@@ -102,23 +104,31 @@ class RepositoryFilesTest {
                         fi
                         """)
                 .contains("""
-                        plain=$(printf %s "${EVAL_OPENAI_API_KEY:-}" | tr -d '\\r\\n')
-                        export -n EVAL_OPENAI_API_KEY
-                        if [ -z "$plain" ]; then
+                        openai_plain=$(printf %s "${EVAL_OPENAI_API_KEY:-}" | tr -d '\\r\\n')
+                        anthropic_plain=$(printf %s "${EVAL_ANTHROPIC_API_KEY:-}" | tr -d '\\r\\n')
+                        export -n EVAL_OPENAI_API_KEY EVAL_ANTHROPIC_API_KEY
+                        missing=()
+                        [ -n "$openai_plain" ] || missing+=(EVAL_OPENAI_API_KEY)
+                        [ -n "$anthropic_plain" ] || missing+=(EVAL_ANTHROPIC_API_KEY)
+                        if [ "${#missing[@]}" -ne 0 ]; then
                         """)
                 .contains("""
-                        key=$(printf %s "$plain" | base64 -w0)
-                        # GitHub masks the secret in the log, but not its base64 form until it is asked to.
+                        openai_key=$(printf %s "$openai_plain" | base64 -w0)
+                        anthropic_key=$(printf %s "$anthropic_plain" | base64 -w0)
+                        # GitHub masks the secrets in the log, but not their base64 forms until it is asked to.
                         if [ "${GITHUB_ACTIONS:-}" = true ]; then
-                          echo "::add-mask::$key"
+                          echo "::add-mask::$openai_key"
+                          echo "::add-mask::$anthropic_key"
                         fi
                         """)
                 .contains("""
-                        ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_KEY=$key TESTCONTAINERS_RYUK_DISABLED=true \\
+                        ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_KEY=$openai_key \\
+                          ENGINE_MODEL_ANTHROPIC_BASE_URL=https://api.anthropic.com ENGINE_MODEL_ANTHROPIC_API_KEY=$anthropic_key \\
+                          TESTCONTAINERS_RYUK_DISABLED=true \\
                         """)
                 .contains("""
                         leaks=$(cat "$run_log" app/target/evals/results.jsonl 2>/dev/null \\
-                          | LC_ALL=C grep -acF -f <(printf '%s\\n%s\\n' "$plain" "$key") || true)
+                          | LC_ALL=C grep -acF -f <(printf '%s\\n' "$openai_plain" "$openai_key" "$anthropic_plain" "$anthropic_key") || true)
                         if [ "$leaks" != 0 ]; then
                         """)
                 .contains("""

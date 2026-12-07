@@ -4,6 +4,7 @@ import aie.core.gateway.api.ModelSpec;
 import aie.core.gateway.internal.Route;
 import java.time.ZoneId;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -31,6 +32,25 @@ record RegionPack(String region, Map<String, ModelSpec> models, Map<String, Map<
         options = Map.copyOf(copied);
         routes = Map.copyOf(routes);
         Objects.requireNonNull(policy, "A region pack has its policy");
+    }
+
+    /**
+     * This pack with every route that names the model cut down to that model alone, with its prompt, time limit and
+     * checks, and its other routes as they are (M3-9-5). The eval run asks each model of a route the cases this way, so
+     * that no fallback answers for it. It can only leave out models the pack routes to, never add one or change what a
+     * model's contract allows (R-2).
+     *
+     * @throws IllegalArgumentException when no route names the model
+     */
+    RegionPack withOnly(String model) {
+        if (routes.values().stream().noneMatch(route -> route.models().contains(model))) {
+            throw new IllegalArgumentException("No route of the region pack " + region + " names the model " + model);
+        }
+        Map<String, Route> cut = new HashMap<>();
+        routes.forEach((task, route) -> cut.put(task, route.models().contains(model)
+                ? new Route(List.of(model), route.timeout(), route.checks(), Map.of(model, route.prompts().get(model)))
+                : route));
+        return new RegionPack(region, models, options, cut, policy);
     }
 
     /**

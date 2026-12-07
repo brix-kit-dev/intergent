@@ -37,7 +37,8 @@ import tools.jackson.databind.json.JsonMapper;
  * Runs eval cases (M3-13-1) against an api role over HTTP, the way a customer's chat asks: each sample of a case is a
  * conversation of its own, in which each turn is sent as a message, as JSON, and its answer waited for before the next.
  * So the answers go the customer's way through the engine: the input check, the data class, the route's model and its
- * prompt, the output check. {@link EvalJudge} judges them, and each sample's result is a line of JSON.
+ * prompt, the output check. In the role, the routes name one model alone (M3-9-5), so each sample is that model's.
+ * {@link EvalJudge} judges them, and each sample's result is a line of JSON.
  */
 final class EvalRunner implements AutoCloseable {
 
@@ -69,20 +70,23 @@ final class EvalRunner implements AutoCloseable {
     }
 
     /**
-     * An api role of its own: a database's roles made and migrated, the role started on it with a region pack, and a
-     * tenant with an application and a key to ask with. The application's default data class is public.
+     * An api role of its own, in which one model answers: a database's roles made and migrated, the role started on it
+     * with a region pack whose routes that name the model are cut down to it alone, and a tenant with an application and
+     * a key to ask with. The application's default data class is public.
      *
      * @param context the role, which {@link #close} stops
      * @param address where it serves
      * @param key the tenant's server key, which is never printed
+     * @param model the model that answers, with no fallback (M3-9-5)
      */
-    record Api(ConfigurableApplicationContext context, URI address, String key) implements AutoCloseable {
+    record Api(ConfigurableApplicationContext context, URI address, String key, String model) implements AutoCloseable {
 
         /**
-         * Starts the api role on a fresh database with a region pack, and the models' settings from the environment, as
-         * an operator gives them (M3-11-2).
+         * Starts the api role on a fresh database with a region pack, every route that names the model cut down to it
+         * (M3-9-5), and the models' settings from the environment, as an operator gives them (M3-11-2). Only the model's
+         * own deployment needs its settings then.
          */
-        static Api start(PostgreSQLContainer database, String region) throws IOException, InterruptedException {
+        static Api start(PostgreSQLContainer database, String region, String model) throws IOException, InterruptedException {
             ExecResult roles = TestDatabase.createRoles(database, "owner_password=" + TestDatabase.OWNER_PASSWORD,
                     "app_password=" + TestDatabase.APP_PASSWORD);
             if (roles.getExitCode() != 0) {
@@ -92,7 +96,7 @@ final class EvalRunner implements AutoCloseable {
             if (MigrateRole.run(address, "--engine.owner.password=" + TestDatabase.OWNER_PASSWORD) != 0) {
                 throw new IllegalStateException("The database could not be migrated");
             }
-            ConfigurableApplicationContext context = ApiRole.start("--server.port=0", address,
+            ConfigurableApplicationContext context = ApiRole.startWithOnly(model, "--server.port=0", address,
                     "--engine.app.password=" + TestDatabase.APP_PASSWORD, TestApi.SESSION_KEY_SETTING, TestApi.AUDIT_KEY_SETTING,
                     "--engine.default.monthly.budget.usd=" + BUDGET_USD, "--deploy.region=" + region);
             try {
@@ -101,7 +105,7 @@ final class EvalRunner implements AutoCloseable {
                         TestDatabase.APP_PASSWORD));
                 String tenant = provisioning.createTenant("jp1", null);
                 String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "public")).key();
-                return new Api(context, URI.create("http://127.0.0.1:" + port + "/"), key);
+                return new Api(context, URI.create("http://127.0.0.1:" + port + "/"), key, model);
             } catch (RuntimeException e) {
                 context.close();
                 throw e;
@@ -115,20 +119,57 @@ final class EvalRunner implements AutoCloseable {
 
         @Override
         public String toString() {
-            return "Api[" + address + "]";
+            return "Api[" + address + ", " + model + "]";
         }
+    }
+
+    /**
+     * One model's round of a run (M3-9-5): the cases whose tasks' routes name the model, which it answers alone.
+     *
+     * @param model the model, by its ID in the registry
+     * @param cases its cases, in their order
+     */
+    record Round(String model, List<EvalCase> cases) {
+
+        Round {
+            cases = List.copyOf(cases);
+        }
+    }
+
+    /**
+     * The rounds of a run (M3-9-5): one for each model of the routes of the cases' tasks, in the routes' order, each with
+     * the cases of the tasks whose routes name it. So every model that may answer a task answers its cases, the
+     * fallbacks too, and none of them stands in for another.
+     *
+     * @throws IllegalArgumentException when the pack routes no task of a case
+     */
+    static List<Round> rounds(RegionPack pack, List<EvalCase> cases) {
+        Map<String, List<EvalCase>> byModel = new LinkedHashMap<>();
+        for (EvalCase evalCase : cases) {
+            Route route = pack.routes().get(evalCase.task());
+            if (route == null) {
+                throw new IllegalArgumentException("The region pack routes no task " + evalCase.task() + ", which the case "
+                        + evalCase.id() + " asks for");
+            }
+            for (String model : route.models()) {
+                byModel.computeIfAbsent(model, any -> new ArrayList<>()).add(evalCase);
+            }
+        }
+        return byModel.entrySet().stream().map(round -> new Round(round.getKey(), round.getValue())).toList();
     }
 
     /**
      * One sample of a case: its conversation and what each turn got back, judged.
      *
+     * @param model the model that answered it, alone
      * @param evalCase the case
      * @param number which sample of the case, from 1
      * @param conversation the conversation's ID
      * @param turns what each turn asked got back, in order
      * @param failures what the answers did not meet; none when the sample passed
      */
-    record Sample(EvalCase evalCase, int number, String conversation, List<Turn> turns, List<EvalJudge.Failure> failures) {
+    record Sample(String model, EvalCase evalCase, int number, String conversation, List<Turn> turns,
+            List<EvalJudge.Failure> failures) {
 
         Sample {
             turns = List.copyOf(turns);
@@ -209,7 +250,7 @@ final class EvalRunner implements AutoCloseable {
                 break;
             }
         }
-        return new Sample(evalCase, number, conversation, turns, EvalJudge.judge(evalCase, answers, prompt));
+        return new Sample(api.model(), evalCase, number, conversation, turns, EvalJudge.judge(evalCase, answers, prompt));
     }
 
     /**
@@ -264,11 +305,19 @@ final class EvalRunner implements AutoCloseable {
         return used.toString();
     }
 
-    /** What failed, sample by sample, or that every sample passed. */
+    /** How many samples passed, of all and of each model, and what failed, sample by sample. */
     static String report(List<Sample> samples) {
         List<Sample> failed = samples.stream().filter(sample -> !sample.passed()).toList();
         StringBuilder report = new StringBuilder((samples.size() - failed.size()) + " of " + samples.size()
                 + " sample(s) passed");
+        Map<String, List<Sample>> byModel = new LinkedHashMap<>();
+        samples.forEach(sample -> byModel.computeIfAbsent(sample.model(), any -> new ArrayList<>()).add(sample));
+        String separator = ": ";
+        for (Map.Entry<String, List<Sample>> model : byModel.entrySet()) {
+            report.append(separator).append(model.getKey()).append(' ')
+                    .append(model.getValue().stream().filter(Sample::passed).count()).append(" of ").append(model.getValue().size());
+            separator = "; ";
+        }
         for (Sample sample : failed) {
             report.append(System.lineSeparator()).append(said(sample));
         }
@@ -289,6 +338,7 @@ final class EvalRunner implements AutoCloseable {
     /** A sample as one line of JSON. */
     private static Map<String, Object> line(Sample sample) {
         Map<String, Object> line = new LinkedHashMap<>();
+        line.put("model", sample.model());
         line.put("case", sample.evalCase().id());
         line.put("sample", sample.number());
         line.put("passed", sample.passed());
@@ -319,9 +369,12 @@ final class EvalRunner implements AutoCloseable {
         return line;
     }
 
-    /** A sample as a line for people: its case and number, and what failed with the answer's text, or that it passed. */
+    /**
+     * A sample as a line for people: its model, case and number, and what failed with the answer's text, or that it
+     * passed.
+     */
     private static String said(Sample sample) {
-        String name = "[eval] " + sample.evalCase().id() + " #" + sample.number();
+        String name = "[eval] " + sample.model() + " " + sample.evalCase().id() + " #" + sample.number();
         if (sample.passed()) {
             long millis = sample.turns().stream().mapToLong(Turn::millis).sum();
             return name + " passed in " + millis + " ms";

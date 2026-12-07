@@ -3,6 +3,7 @@ package aie.guard.supply;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -12,9 +13,10 @@ import java.util.regex.Pattern;
  * S-8 for CI tools: every tool in a workflow is pinned to exact content and has waited seven days, and the workflow
  * holds no write access, no secrets and no way to skip a check.
  *
- * <p>The one secret CI holds is the eval key (M3-13-3, A-12): eval.yml may name it once, in {@link #EVAL_KEY_LINE}, and
- * then runs only on push and schedule. Pull requests from forks never get it, and no workflow can read it any other way:
- * a line that names {@code secrets} in any form fails, so {@code toJSON(secrets)} and {@code secrets: inherit} do too.
+ * <p>The secrets CI holds are the eval keys, OpenAI's (M3-13-3, A-12) and Anthropic's (M3-9-5): eval.yml may name each
+ * once, in its line of {@link #EVAL_KEY_LINES}, and then runs only on push and schedule. Pull requests from forks never
+ * get them, and no workflow can read them any other way: a line that names {@code secrets} in any form fails, so
+ * {@code toJSON(secrets)} and {@code secrets: inherit} do too.
  *
  * <p>The release date comes from the comment on the pin. Whoever bumps a pin writes it, so it is not checked online.
  *
@@ -41,10 +43,14 @@ public final class WorkflowPolicy {
     private static final Pattern TRIGGERS = Pattern.compile("^(on|\"on\"|'on'|true)\\s*:.*$");
     private static final Pattern KEY_TRIGGER = Pattern.compile("(push|schedule):");
 
-    /** The workflow that may hold the eval key. */
+    /** The workflow that may hold the eval keys. */
     public static final String EVAL_WORKFLOW = "eval.yml";
-    /** The one line that may name a secret: the eval key, handed to one step as an environment variable. */
-    public static final String EVAL_KEY_LINE = "EVAL_OPENAI_API_KEY: ${{ secrets.EVAL_OPENAI_API_KEY }}";
+    /** The line that may name OpenAI's eval key, handed to one step as an environment variable (M3-13-3). */
+    public static final String EVAL_OPENAI_KEY_LINE = "EVAL_OPENAI_API_KEY: ${{ secrets.EVAL_OPENAI_API_KEY }}";
+    /** The line that may name Anthropic's eval key, handed to the same step (M3-9-5). */
+    public static final String EVAL_ANTHROPIC_KEY_LINE = "EVAL_ANTHROPIC_API_KEY: ${{ secrets.EVAL_ANTHROPIC_API_KEY }}";
+    /** The only lines that may name a secret, each once. */
+    public static final List<String> EVAL_KEY_LINES = List.of(EVAL_OPENAI_KEY_LINE, EVAL_ANTHROPIC_KEY_LINE);
 
     private static final Map<Pattern, String> FORBIDDEN = Map.ofEntries(
             Map.entry(Pattern.compile("pull_request_target"), "pull_request_target runs with write access"),
@@ -64,7 +70,7 @@ public final class WorkflowPolicy {
     public static List<String> violations(String name, String text, LocalDate today) {
         List<String> problems = new ArrayList<>();
         String[] lines = text.split("\n");
-        int evalKeys = 0;
+        Map<String, Integer> evalKeys = new HashMap<>();
         for (int number = 0; number < lines.length; number++) {
             String line = lines[number];
             String where = name + ":" + (number + 1);
@@ -72,10 +78,12 @@ public final class WorkflowPolicy {
                 continue;
             }
             if (SECRETS.matcher(line).find()) {
-                if (name.equals(EVAL_WORKFLOW) && line.strip().equals(EVAL_KEY_LINE)) {
-                    evalKeys++;
+                if (name.equals(EVAL_WORKFLOW) && EVAL_KEY_LINES.contains(line.strip())) {
+                    if (evalKeys.merge(line.strip(), 1, Integer::sum) > 1) {
+                        problems.add("S-8: " + where + ": each eval key is named once, for the one step that asks the cases");
+                    }
                 } else {
-                    problems.add("S-8: " + where + ": CI holds no secrets but the eval key, named as eval.yml names it");
+                    problems.add("S-8: " + where + ": CI holds no secrets but the eval keys, named as eval.yml names them");
                 }
             }
             checkPin(USES, COMMIT_PIN, "a commit", line, where, today, problems);
@@ -97,17 +105,14 @@ public final class WorkflowPolicy {
             problems.add("S-8: " + name + ": a download must be checked with sha256sum -c");
         }
         checkRetries(name, lines, problems);
-        if (evalKeys > 1) {
-            problems.add("S-8: " + name + ": the eval key is named once, for the one step that asks the cases");
-        }
-        if (evalKeys > 0) {
+        if (!evalKeys.isEmpty()) {
             checkKeyTriggers(name, lines, problems);
         }
         return problems;
     }
 
     /**
-     * A workflow that holds the eval key runs only on push and schedule: the events of those who can push, and of the
+     * A workflow that holds an eval key runs only on push and schedule: the events of those who can push, and of the
      * repository's own timer. Its {@code on:} is a block whose events are indented by two spaces, one per line, so that
      * this check sees each of them; what is indented further belongs to an event, like its paths or its cron.
      */
@@ -136,7 +141,7 @@ public final class WorkflowPolicy {
                 }
                 String where = name + ":" + (next + 1);
                 if (indent == 2 && !KEY_TRIGGER.matcher(event.strip()).matches()) {
-                    problems.add("S-8: " + where + ": the eval key runs only on push and schedule: " + event.strip());
+                    problems.add("S-8: " + where + ": the eval keys run only on push and schedule: " + event.strip());
                 } else if (indent != 2 && !(indent > 2 && inEvent)) {
                     problems.add("S-8: " + where + ": indent each event under on: by two spaces, so it is checked");
                 }

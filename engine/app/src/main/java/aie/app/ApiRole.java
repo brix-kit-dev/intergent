@@ -43,6 +43,7 @@ import aie.ports.TelemetryPort;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.builder.SpringApplicationBuilder;
@@ -91,6 +92,20 @@ class ApiRole {
      * role could not start.
      */
     static ConfigurableApplicationContext start(String... args) {
+        return startWith(pack -> pack, args);
+    }
+
+    /**
+     * The api role as {@link #start(String...)} starts it, but with every route of its region pack that names the model
+     * cut down to that model alone (M3-9-5). The eval run starts it so, to ask each model of a route the cases with no
+     * fallback answering for it. Only code can ask for it: no setting an operator or a tenant gives reaches it, and it can
+     * only leave models of the pack out, never add one (R-2).
+     */
+    static ConfigurableApplicationContext startWithOnly(String model, String... args) {
+        return startWith(pack -> pack.withOnly(model), args);
+    }
+
+    private static ConfigurableApplicationContext startWith(UnaryOperator<RegionPack> routes, String... args) {
         RoleSettings settings = RoleSettings.read(args);
         String address = settings.required(RoleSettings.DATABASE_URL);
         String password = settings.required(RoleSettings.APP_PASSWORD);
@@ -100,7 +115,7 @@ class ApiRole {
         BigDecimal defaultBudget = MonthlyBudgets.defaultLimit(settings);
         StreamLimit streamLimit = streamLimit(settings);
         int tenantCalls = tenantCalls(settings);
-        RegionPack pack = RegionPacks.read(settings.required(RegionPacks.SETTING));
+        RegionPack pack = routes.apply(RegionPacks.read(settings.required(RegionPacks.SETTING)));
         OtelTelemetry telemetry = telemetry(settings);
         Models.Adapters adapters;
         try {
