@@ -53,6 +53,17 @@ if keys -q; then
   keys -m 5 | LC_ALL=C sed -E "s/$key_shape/\\1<masked>/g" | cut -c1-300 >&2
   exit 1
 fi
+
+# The same for the model providers' keys an application places (point 53-2-1, S-6): Anthropic's, such as
+# sk-ant-api03-..., and OpenAI's, such as sk-proj-.... BuildLogKeysTest checks the shape against both providers' kinds
+# of key; a key that QuietOutput masked does not match it.
+model_key_shape='\b(sk-([a-z]+[0-9]*-){0,2})[A-Za-z0-9_-]{20,}'
+model_keys() { LC_ALL=C grep -a "$@" -E "$model_key_shape" "$build_log"; }
+if model_keys -q; then
+  echo "verify.sh: the build printed a model provider's key on $(model_keys -c) line(s). Mask it where it is printed. The first, masked:" >&2
+  model_keys -m 5 | LC_ALL=C sed -E "s/$model_key_shape/\\1<masked>/g" | cut -c1-300 >&2
+  exit 1
+fi
 [ "$status" -eq 0 ] || exit "$status"
 
 check=(java -cp guard/target/classes aie.guard.supply.SupplyCheck)

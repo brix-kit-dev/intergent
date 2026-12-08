@@ -160,7 +160,8 @@ class RepositoryFilesTest {
 
     /**
      * Code point 28: a key in the build's output fails the build, also when the build failed anyway, and the message
-     * shows it masked. A failed build still fails after the check. The saved output goes when the script ends.
+     * shows it masked. A failed build still fails after the check. The saved output goes when the script ends. Since
+     * point 53-2-1 the model providers' keys an application places fail it the same way.
      */
     @Test
     void theBuildOutputIsCheckedForKeys() throws IOException {
@@ -176,6 +177,16 @@ class RepositoryFilesTest {
                         """)
                 .contains("""
                           keys -m 5 | LC_ALL=C sed -E "s/$key_shape/\\\\1<masked>/g" | cut -c1-300 >&2
+                          exit 1
+                        fi
+                        """)
+                .contains("""
+                        model_key_shape='\\b(sk-([a-z]+[0-9]*-){0,2})[A-Za-z0-9_-]{20,}'
+                        model_keys() { LC_ALL=C grep -a "$@" -E "$model_key_shape" "$build_log"; }
+                        if model_keys -q; then
+                        """)
+                .contains("""
+                          model_keys -m 5 | LC_ALL=C sed -E "s/$model_key_shape/\\\\1<masked>/g" | cut -c1-300 >&2
                           exit 1
                         fi
                         [ "$status" -eq 0 ] || exit "$status"

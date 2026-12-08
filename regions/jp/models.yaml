@@ -48,6 +48,10 @@ models:
     price: { input: 0.10, output: 0.50 }
     # No thinking before it answers, and an answer of 1024 tokens at most, which costs 0.0512 US cents.
     options: { max_tokens: 1024, thinking: disabled }
+    # A tenant may bring its own Anthropic key for it (ADR-0002): a call with that key is the tenant's, paid under its own
+    # contract with Anthropic, which holds to the same standard terms as above. OpenAI's models stay with the platform's key
+    # until OpenAI says in writing that its customers may hand their keys to a platform.
+    paid_by: [platform, tenant]
   # The second fallback of customer chat (M3-12-1): OpenAI's luna model of the generation before, under the same account,
   # so the same contract. It costs 2 to 2.4 times as much, and answers only when gpt-6-luna and claude-haiku-5-5 fail
   # first. Being OpenAI's too, it does not help when OpenAI's API as a whole fails; claude-haiku-5-5 does.

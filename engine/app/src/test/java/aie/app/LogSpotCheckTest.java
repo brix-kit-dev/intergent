@@ -65,7 +65,7 @@ class LogSpotCheckTest {
                 .isZero();
         api = ApiRole.start("--server.port=0", "--engine.database.url=" + DATABASE.getJdbcUrl(),
                 "--engine.app.password=" + TestDatabase.APP_PASSWORD, TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING,
-                TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING);
+                TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING);
         port = ((ServletWebServerApplicationContext) api).getWebServer().getPort();
         Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
         String tenant = provisioning.createTenant("jp1", null);

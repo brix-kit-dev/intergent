@@ -41,7 +41,7 @@ engine/verify.sh
 deploy/dev/up.sh
 ```
 
-这条命令启动引擎自己的 PostgreSQL，端口是 `127.0.0.1:15432`，容器名 `aie-postgres`，都和 Brix 分开。第一次运行会生成随机密码、会话签名密钥和审计主密钥（M3-5-3），写在 `deploy/dev/.env`，这个文件不进仓库。以前生成的 `.env` 里没有这两把密钥，再运行一次就会补上；已经有的密钥不会被换掉：换了签名密钥，已经发出去的令牌会全部失效；换了主密钥，已经有的租户审计密钥一把也打不开。
+这条命令启动引擎自己的 PostgreSQL，端口是 `127.0.0.1:15432`，容器名 `aie-postgres`，都和 Brix 分开。第一次运行会生成随机密码、会话签名密钥、审计主密钥（M3-5-3）和模型密钥的主密钥（第 53-2-1 点），写在 `deploy/dev/.env`，这个文件不进仓库。以前生成的 `.env` 里缺哪把密钥，再运行一次就会补上；已经有的密钥不会被换掉：换了签名密钥，已经发出去的令牌会全部失效；换了审计主密钥，已经有的租户审计密钥一把也打不开；换了模型密钥的主密钥，应用放的模型密钥也一把都打不开。
 
 角色和 schema 来自 [create-roles.sql](deploy/db/create-roles.sql)，按蓝图 7.6 建 `engine_owner`、`engine_app`、`engine_system`。真实单元也用这个脚本。
 
@@ -125,6 +125,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_OWNER_PASSWO
 | 只追加的表，比如审计表 `trust_audit_records` | 改和删都没有权限，自己的行也一样 |
 | 只能由表自己的规则改的表，比如 `conversation_messages` | 直接改被表拒绝，删没有权限，自己的行也一样 |
 | 能改自己的行、不能删的表，比如 `conversation_answer_leases` | 改只影响自己的行；删没有权限，自己的行也一样 |
+| 只能抹掉机密的表，比如 `tenancy_model_keys` | 只能改装着机密的那几列，只影响自己的行；改别的列、删，都没有权限 |
 | 写别的租户的行，或把自己的行改给别的租户 | 被行级安全拒绝 |
 | `TRUNCATE` | 没有权限。行级安全管不到它，只能靠授权挡住 |
 | 没有租户上下文 | 读不到、改不到、写不进 |
@@ -132,7 +133,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_OWNER_PASSWO
 
 没有上下文的情况在新连接和复用的连接上各跑一次。两种连接状态不同：复用的连接上这个变量是空串，新连接上没有这个变量。
 
-**新表：** 在测试的 `SAMPLES` 里加一条样例行，父表排在子表前面。不加时这个测试类全部失败，所以新表漏不掉。只追加的表用 `Sample.appendOnly` 加，只能由表自己的规则改的表用 `Sample.refusingChanges` 加，测试就改为检查改和删都被拒绝；能改不能删的表用 `Sample.keptAndChanged` 加，测试检查改只影响自己的行、删被拒绝。
+**新表：** 在测试的 `SAMPLES` 里加一条样例行，父表排在子表前面。不加时这个测试类全部失败，所以新表漏不掉。只追加的表用 `Sample.appendOnly` 加，只能由表自己的规则改的表用 `Sample.refusingChanges` 加，测试就改为检查改和删都被拒绝；能改不能删的表用 `Sample.keptAndChanged` 加，测试检查改只影响自己的行、删被拒绝；只能抹掉机密的表用 `Sample.wipesOwnRows` 加，带上抹掉的语句，测试检查它只抹掉自己的行，改 `tenant_id` 和删都被拒绝。
 
 这个测试只看得到样例行用到的值。红线 T-1 和 T-5 的迁移部分由目录检查 [CatalogCheck.java](engine/adapters/store-postgres/src/test/java/aie/adapters/storepg/CatalogCheck.java) 管。它在所有脚本跑完后读数据库目录，所以后面的脚本撤掉前面的保护也逃不掉：
 
@@ -171,7 +172,7 @@ curl http://127.0.0.1:18080/healthz
 真实单元这样运行：
 
 ```bash
-ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD=... ENGINE_SESSION_KEY=... ENGINE_AUDIT_MASTER_KEY=... ENGINE_DEFAULT_MONTHLY_BUDGET_USD=100 DEPLOY_REGION=jp ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_KEY=... ENGINE_MODEL_ANTHROPIC_BASE_URL=https://api.anthropic.com ENGINE_MODEL_ANTHROPIC_API_KEY=... java -jar engine.jar --role=api
+ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD=... ENGINE_SESSION_KEY=... ENGINE_AUDIT_MASTER_KEY=... ENGINE_MODEL_KEYS_MASTER_KEY=... ENGINE_DEFAULT_MONTHLY_BUDGET_USD=100 DEPLOY_REGION=jp ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_KEY=... ENGINE_MODEL_ANTHROPIC_BASE_URL=https://api.anthropic.com ENGINE_MODEL_ANTHROPIC_API_KEY=... java -jar engine.jar --role=api
 ```
 
 **区域包：** `DEPLOY_REGION` 是必填项，选这个单元用哪个区域包，见[网关](#网关)里的“区域包”。它没有默认值：漏写的部署直接停下，而不是把数据送到别的区域的模型那里。开发环境里 `api.sh` 填 `dev`：这个区域包和 jp 一样，只是路由都到模拟模型（M3-11-2）。`api` 在连数据库之前就读区域包并检查，没写、写的不是区域名、没有这个区域包、区域包没通过检查，都拒绝启动，退出码 1，并写明原因。
@@ -181,7 +182,8 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 - **变量：** 地址是 `ENGINE_MODEL_<部署>_BASE_URL`，密钥是 `ENGINE_MODEL_<部署>_API_KEY`。密钥经 `SecretPort` 读，和审计主密钥一样写成 base64，比如 `printf %s "$密钥" | base64 -w0`。部署名里的 `-` 在变量名里写成 `_`，如部署 `azure-jp` 的地址是 `ENGINE_MODEL_AZURE_JP_BASE_URL`。地址怎么写，看部署的适配器：
   - `openai`：写到接口的版本为止，如 `ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1`。
   - `anthropic`（M3-9-3）：不写版本，写到主机为止，如 `ENGINE_MODEL_ANTHROPIC_BASE_URL=https://api.anthropic.com`，因为 Anthropic 的库自己加 `/v1/messages`。前面有网关时，可以带上网关的路径，如 `https://网关/anthropic`。
-- **区域包里不写：** 区域包在仓库里，只写模型号，地址和密钥都由运维给。一个部署一把密钥；租户自带密钥是第 53 点。
+- **区域包里不写：** 区域包在仓库里，只写模型号，地址和密钥都由运维给。这些是平台自己的密钥，一个部署一把。
+- **应用自己的密钥（第 53 点）：** 应用也可以放自己在厂商那里开的 API 密钥（ADR-0002）。区域包用 `paid_by` 写明哪些模型收应用的密钥，见[网关](#网关)里的“区域包”；密钥怎么存，见[开通租户](#开通租户)里的“模型密钥”。现在只能存（53-2-1），还没有接口，引擎也还不用它们调模型。
 - **启动时检查：** 下面任何一种情况，`api` 都拒绝启动，退出码 1，在连数据库之前，报错里写变量名，不写值：
   - 没给；
   - 地址不是 http 或 https，或者带着用户名、查询或片段；
@@ -223,6 +225,15 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 - **开发环境：** 由 `up.sh` 生成，`api.sh` 读出来交给 `api`。
 - **不能随便换：** 租户密钥是用它加密的，换一把主密钥，已经有的租户密钥就打不开了，`sensitive` 调用会因为记不下审计而失败。换主密钥要先把所有租户密钥用新主密钥重新加密一遍，这一步以后和密钥轮换一起做。
 
+**模型密钥的主密钥（第 53-2-1 点）：** `ENGINE_MODEL_KEYS_MASTER_KEY` 是必填项。应用可以放自己在厂商那里开的 API 密钥（ADR-0002），引擎用这把主密钥把它们加密后存进数据库，见[开通租户](#开通租户)里的“模型密钥”。它也正好是 32 个随机字节，写成 base64，可以用 `openssl rand -base64 32` 生成，也经 `SecretPort` 取得。
+
+- **和审计主密钥分开：** 两把不能一样，一把泄露时不连累另一把。
+- **启动时检查：** 没给、不是 base64、不是 32 个字节、和审计主密钥一样，`api` 都拒绝启动，退出码 1，在连数据库之前。报错里写变量名和实际字节数，不写密钥本身。
+- **只有 `api` 要：** `migrate` 和 `admin` 不用它。
+- **开发环境：** 由 `up.sh` 生成，`api.sh` 读出来交给 `api`。
+- **不和数据库放在一起：** 数据库和它的备份里只有密文，有这把主密钥才打得开。所以它不能和数据库、备份放在同一个地方（蓝图 7.7）。主密钥和数据库在同一台机器上时，防不了整台机器被攻破；以后换成 KMS，只换 `SecretPort` 的适配器。
+- **不能随便换：** 换了以后，已经放的模型密钥一把也打不开。换主密钥是第 53-3 点。
+
 **默认每月预算（M3-6-2）：** `ENGINE_DEFAULT_MONTHLY_BUDGET_USD` 是必填项：没单独设预算的租户，每月最多花这么多美元调用模型，见“计量”里的预算。这样每个租户都有上限（`T-4`），新开的租户也不用先设预算。
 
 - **写法：** 0 或更大的美元数，只写数字，可以带小数，比如 `100` 或 `12.50`。不能带正负号、货币符号、单位、千位分隔符或指数。`0` 表示没单独设预算的租户都不能调用模型。
@@ -253,7 +264,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 
 | 角色 | 现状 |
 | --- | --- |
-| `api` | 先检查会话签名密钥、审计主密钥、默认每月预算和路由用到的模型的地址、密钥，再过启动自检、建连接池，然后提供 HTTP 服务，目前有 `/healthz`、新建和吊销密钥 |
+| `api` | 先检查会话签名密钥、审计主密钥、模型密钥的主密钥、默认每月预算和路由用到的模型的地址、密钥，再过启动自检、建连接池，然后提供 HTTP 服务，目前有 `/healthz`、新建和吊销密钥 |
 | `migrate` | 运行数据库迁移，完成后退出 |
 | `admin` | 开通租户和应用，完成后退出，见[开通租户](#开通租户) |
 | `worker` | 还没实现，打印提示后退出 |
@@ -265,7 +276,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 | 退出码 | 含义 |
 | --- | --- |
 | 0 | 正常结束 |
-| 1 | 启动失败，如端口被占用；会话签名密钥、审计主密钥、默认每月预算、模型的地址或密钥不合格；启动自检不通过；迁移失败 |
+| 1 | 启动失败，如端口被占用；会话签名密钥、审计主密钥、模型密钥的主密钥、默认每月预算、模型的地址或密钥不合格；启动自检不通过；迁移失败 |
 | 2 | 角色参数不对：没给、给了多个或不认识；`admin` 的命令或选项不对 |
 | 3 | 角色还没实现 |
 | 143 | 收到 SIGTERM，处理完请求后退出 |
@@ -342,6 +353,14 @@ read -r KEY_ID API_KEY <<< "$(deploy/dev/admin.sh create-key --tenant="$TENANT" 
   - **吊销：** 用 `revoke-site-key` 吊销。那一行保留，记下吊销时间；已经吊销的不能再吊销一次。
   - **查找：** 先看格式，格式不对就不查数据库。格式对的，按哈希调用系统函数 `tenancy_find_site_key`，同时带上请求的来源，来源按浏览器的写法读。结果有三种：允许，就是来源在名单里；来源不对，包括请求没有来源或来源是 `null`；不认识，就是没发过或已吊销。匿名会话接口对这三种分别是签发令牌、回 403、回 401。
   - **防护的边界：** 来源校验只能防别的网站嵌入这把站点键，防不了脚本伪造来源，所以匿名令牌的权限最低。按站点键限流是第 26 点，引擎对外公开前必须做完。
+- **模型密钥（第 53-2-1 点）：** 应用自己在 Anthropic、OpenAI 开的 API 密钥（ADR-0002），引擎以后用它替这个应用调模型，钱由应用直接付给厂商。现在只能存：还没有接口（53-2-2），引擎也还不用它调模型（53-5）。
+  - **存在哪里：** `tenancy_model_keys`。一个应用、一家厂商最多一把在用的；厂商写区域包里适配器的名字，如 `anthropic`。
+  - **加密：** 用 `ENGINE_MODEL_KEYS_MASTER_KEY` 做 AES-256-GCM，见[启动](#启动)。前面是 12 字节的随机数，后面是 16 字节的校验值，绑定 `model-key`、租户、应用、厂商和这一行的号，中间用 NUL 隔开，所以挪到别的行就打不开。行里也记下主密钥号，是主密钥 SHA-256 的前 8 字节。数据库里没有明文，也没有它的 base64 或十六进制。
+  - **不外露：** 装密钥的类型 `ModelKey` 打印出来只有 `<masked>`，只能看末 4 位；只有 `reveal()` 给出密钥本身，留给调厂商的请求用。密钥只收 20 到 512 个可打印的 ASCII 字符，不能有空白；不合格的报错里不写收到的内容，因为那可能是多了一个空格的密钥。
+  - **谁放的：** 每一行记下放它的服务端密钥号，和租户确认的声明的版本号，版本号是日期，如 `2026-12-08`。声明的文字在 53-2-2 写进契约。
+  - **换和删：** 换一把或删一把，都在同一个事务里抹掉旧的密文和主密钥号，记下结束时间。那一行留着，只剩号、厂商、末 4 位、谁放的和时间。同一个应用的改动一个接一个做（先锁住应用那一行），所以同时放两把，也只留最后放的那把。
+  - **权限：** `engine_app` 只能加行，和改装着密钥的三列（`master_key_id`、`sealed`、`ended_at`）；别的列改不了，行也删不了。表的约束保证：在用的行有密文和主密钥号，结束的行两样都没有。
+  - **旧的行版本：** PostgreSQL 改一行时，旧的行版本在 VACUUM 之前还在磁盘上，WAL 和备份里也有，里面是抹掉之前的密文。没有主密钥打不开，所以主密钥不能和数据库、备份放在一起。
 
 真实单元这样运行：
 
@@ -621,22 +640,24 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
     - 合同属性：`processing_region: global`；`retention: 30d`，输入和输出 30 天内删除，被安全系统标记的最多留 2 年；不拿去训练；所以和 OpenAI 的一样最高收 `internal`；能力只写 `text`。
     - 价钱和 gpt-6-luna 一样，每百万词元输入 0.10、输出 0.50 美元。这是一次调用的提示不超过 10 万词元时的价钱，超过时 Anthropic 收五倍，见“计量”的两档价钱。
     - `options`：`max_tokens: 1024`，一次回答最多 1024 个词元，最多花 0.0512 美分；`thinking: disabled`，不先想再答。
+    - `paid_by: [platform, tenant]`（第 53 点）：应用也能放自己的 Anthropic 密钥调它，用的是应用自己和 Anthropic 的合同，标准 API 条款和上面的一样。OpenAI 的两个模型不写，只收平台的密钥，等 OpenAI 书面答复以后再开（ADR-0002 决定 8）。
     - 提示词是 `customer_chat/claude/v1`。只在 gpt-6-luna 失败时才用，平时不花钱。
   - **第二备用 `openai/gpt-5.6-luna`（M3-12-1）：** 同一个 OpenAI 账号、同一个部署里上一代的 luna。合同属性、`options` 和提示词都和 gpt-6-luna 一样；每百万词元输入 0.20、输出 1.20 美元，一次回答最多花 0.12288 美分。只在 gpt-6-luna 和 Claude 都失败时才用，平时不花钱。它和 gpt-6-luna 同在 OpenAI，OpenAI 整个出问题时它也跟着出问题，那时靠 Claude。
   - **后果：** 在 jp，一句话里有电话、邮箱或卡号时，这次调用至少是 `personal`（见“信任层”的遮盖），jp 的三个模型都收不了，回 422 `no_eligible_model`：什么都不存，会话的等级也不升，换一句不带个人信息的照常回答。签了数据处理协议、P-1 也允许以后，把它放宽到 `personal`。原来想的另一条路，是经 Bedrock 和 Vertex 接在日本处理的模型；2026-12-07 定下不接它们，所以 jp 的模型都是 `global`。
 - **dev（M3-11-2）：** 给测试和开发环境用。和 jp 一样，只是多登记两个模拟模型 `fake` 和 `fake/backup`，路由先到 `fake`，再到备用 `fake/backup`（M3-12-1），所以不用模型密钥，也不花钱。`RegionPacksTest` 查着两边一致：模型和合同、`options`、策略、路由的任务、时限和检查方式都和 jp 一样，只有路由到的模型和提示词不同。jp 改了，dev 要跟着改。
 
 - **文件：**
-  - `models.yaml` 是注册表。每个模型写明 `id`（部署/模型）、`adapter`、`family`（取哪套提示词，M3-2 用）、`processing_region`（在哪里处理数据）、`retention`（厂商保留多久：`none` 或天数如 `30d`）、`training`（厂商能不能拿来训练）、`max_data_class`（最高收哪一级数据）、`capabilities`、`price`（每百万词元多少美元，进和出，M3-6 计量用），还可以写 `options`（适配器每次请求带上的参数，M3-11-2）。
+  - `models.yaml` 是注册表。每个模型可以写 `paid_by`（第 53 点）：谁的密钥能调它，`platform` 是平台的，`tenant` 是应用自己放的，可以两个都写；不写就只收平台的。每个模型写明 `id`（部署/模型）、`adapter`、`family`（取哪套提示词，M3-2 用）、`processing_region`（在哪里处理数据）、`retention`（厂商保留多久：`none` 或天数如 `30d`）、`training`（厂商能不能拿来训练）、`max_data_class`（最高收哪一级数据）、`capabilities`、`price`（每百万词元多少美元，进和出，M3-6 计量用），还可以写 `options`（适配器每次请求带上的参数，M3-11-2）。
   - `routes.yaml` 是路由表。每个任务写明 `models`（第一个是首选，后面的按顺序是备用，M3-12-1；同一个模型只写一次）、`timeout_seconds`（一个回答最长多久，换备用也算在里面，`A-9`）、`checks`（`sentence` 按句、`full` 全文、`input` 只查输入，见“信任层”的输出检查）和 `prompts`（见下面的“提示词”）。
   - `policy.yaml` 是这个区域的策略（M3-4-4）：`tasks` 列出它开放的任务，`ai_disclosure` 写回答要不要标明是 AI 写的（`required` 或 `not_required`），见“信任层”的地区门禁；`time_zone` 是这个区域的时区，每月的预算从这里的每月 1 日 0 点重新算（M3-6-2），见“计量”里的预算。jp 写 `Asia/Tokyo`。
-- **打进 jar：** 构建时把 `regions/` 整个复制进 `engine.jar`，`DEPLOY_REGION` 只能从里面选一个，不能改里面的内容。租户和运维以后设的任何东西都改不了模型的范围（`R-2`）。区域名只能是小写字母、数字和 `-`，所以指不到包外面的文件。
+- **打进 jar：** 构建时把 `regions/` 整个复制进 `engine.jar`，`DEPLOY_REGION` 只能从里面选一个，不能改里面的内容。范围由区域包定（`R-2`，ADR-0002）：租户和运维以后设的任何东西都加不了模型、调不高合同属性；租户只能给 `paid_by` 写了 `tenant` 的模型放自己的密钥。区域名只能是小写字母、数字和 `-`，所以指不到包外面的文件。
 - **检查（`R-4`）：** 下面任何一条不满足，`api` 拒绝启动，并写明文件和是哪个模型、哪个任务。`RegionPacksTest` 在 CI 里用同样的检查读仓库里的每个区域包。
-  - 每个字段都要写（模型的 `options` 除外），也不能多写，写错名字的字段不会被悄悄忽略；同一个键写两次也拒绝。
+  - 每个字段都要写（模型的 `options` 和 `paid_by` 除外），也不能多写，写错名字的字段不会被悄悄忽略；同一个键写两次也拒绝。
   - 合同属性要配得上数据等级（蓝图 7.3）：收 `internal` 及以上的，厂商不能拿来训练；收 `sensitive` 的，`retention` 必须是 `none`。
   - 每个模型的适配器引擎都有（现在有 `fake`、`openai` 和 `anthropic`），模型号不重复。
   - `options` 只能写适配器认的键和值：`fake` 什么都不认；`openai` 只认 `max_completion_tokens`（1 以上的整数）和 `reasoning_effort`（库知道的那几种）（M3-11-2）；`anthropic` 只认 `max_tokens`（1 以上的整数，必须写，因为接口要求每个请求都带）和 `thinking`（`adaptive`、`disabled` 或 `between_tools`）（M3-9-3）。
   - `openai` 和 `anthropic` 的模型号要写成“部署/模型”，部署名只能是小写字母、数字和 `-`，因为它的设置按部署名命名，这样两个部署不会用到同一组设置（M3-11-2）。
+  - `paid_by` 写成列表，只能有 `platform` 和 `tenant`，不重复，不能是空的（第 53 点）。路由里的模型要收平台的密钥，因为路由是平台自己的回答。
   - 路由只能引用 `models.yaml` 里的模型，同一个模型只能写一次：后面的是按顺序换的备用（M3-12-1），在同一个模型上重试由网关自己做（M3-12-2）；每个任务都要写检查方式，没写就不是一条完整的路由（`A-15`）；超时要大于零。
   - 路由里每个模型的系列都有提示词，不多也不少；提示词的版本号是这个任务、这个系列的，jar 里有它的文字（M3-2）。
   - 策略开放的任务都是引擎有的任务（现在只有 `customer_chat`），不重复；路由的任务正好是开放的任务，不多也不少：开放了却没有路由，答不了；有路由却没开放，永远不会被用到（M3-4-4）。M3-1 原来的“引擎要用的每个任务都有路由”换成了这一条，否则门禁永远拦不了什么。
@@ -1383,10 +1404,11 @@ GitHub 和 Maven Central 偶尔会有几分钟返回 5xx 或超时，所以下�
 
 **发布日期也照样重试：** 构建完成后，`verify.sh` 从 Maven Central 读每个版本的发布日期，检查是否发布满 7 天。遇到上面那几个状态码或者连接出错时，同样每 5 秒重试一次，最多重试 10 次；404 这类回答不会变，不重试。只要有一个文件重试 10 次还读不到日期，就当 Maven Central 停摆了：别的文件不再发请求，没读到日期的都报出来，检查失败。不这样的话，Maven Central 停摆时要等大约半小时才失败，先撞上 CI 的 25 分钟上限。重试的次数和间隔必须和上面 mvn 的设置一致，由 `mvn verify` 检查。
 
-**构建输出里不许有密钥：** `verify.sh` 把 mvn 的输出照常显示，同时另存一份。构建结束后查这一份，构建失败也查。只要里面有 API 密钥或站点键格式的字符串，检查就失败，并列出前 5 行，密钥的机密部分换成 `<masked>`。
+**构建输出里不许有密钥：** `verify.sh` 把 mvn 的输出照常显示，同时另存一份。构建结束后查这一份，构建失败也查。只要里面有 API 密钥或站点键格式的字符串，或者有 Anthropic、OpenAI 的密钥形状（第 53-2-1 点，如 `sk-ant-api03-...`、`sk-proj-...`），检查就失败，并列出前 5 行，密钥的机密部分换成 `<masked>`。
 - 测试编的假密钥也算，因为看日志的人分不出真假。
 - `QuietOutput` 打过码的不算。
-- 密钥的格式写在 `verify.sh` 里，`BuildLogKeysTest` 用 `ApiKeys`、`SiteKeys` 真发的密钥核对它，`mvn verify` 检查这几行没被删掉。
+- 密钥的格式写在 `verify.sh` 里，`BuildLogKeysTest` 用 `ApiKeys`、`SiteKeys` 真发的密钥，和两家每种密钥的样子核对它，`mvn verify` 检查这几行没被删掉。
+- 测试用的厂商假密钥由 `FakeModelKeys` 在测试运行时拼出来，源码里没有完整的密钥形状，GitHub 的密钥扫描不会把它当成真的。
 
 | 红线 | 规则 | 什么时候检查 |
 | --- | --- | --- |

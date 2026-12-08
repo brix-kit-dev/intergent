@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import aie.core.gateway.api.ModelSpec.Capability;
+import aie.core.gateway.api.ModelSpec.Payer;
 import aie.core.gateway.api.ModelSpec.Price;
 import aie.core.trust.api.CheckMode;
 import aie.core.trust.api.DataClass;
@@ -91,6 +92,41 @@ class ModelSpecTest {
         given.clear();
 
         assertThat(model.capabilities()).containsExactlyInAnyOrder(Capability.TEXT, Capability.TOOLS);
+    }
+
+    /** ADR-0002: whose key may call a model is the region pack's to say; without a word from it, only the platform's. */
+    @Test
+    void thePlatformPaysUnlessThePackSaysOtherwise() {
+        assertThat(model(30, false, DataClass.INTERNAL).paidBy()).containsExactly(Payer.PLATFORM);
+        Set<Payer> given = new HashSet<>(Set.of(Payer.PLATFORM, Payer.TENANT));
+        ModelSpec either = new ModelSpec("m", "anthropic", "claude", "jp", 0, false, DataClass.PUBLIC, TEXT, PRICE, given);
+        given.clear();
+
+        assertThat(either.paidBy()).containsExactlyInAnyOrder(Payer.PLATFORM, Payer.TENANT);
+        assertThat(new ModelSpec("m", "anthropic", "claude", "jp", 0, false, DataClass.PUBLIC, TEXT, PRICE, Set.of(Payer.TENANT))
+                .paidBy()).containsExactly(Payer.TENANT);
+    }
+
+    @Test
+    void someoneMustPayForAModel() {
+        String message = "The model m needs whose key may call it: the platform's, a tenant's or both";
+        assertThatThrownBy(() -> new ModelSpec("m", "anthropic", "claude", "jp", 0, false, DataClass.PUBLIC, TEXT, PRICE, Set.of()))
+                .hasMessage(message);
+        assertThatThrownBy(() -> new ModelSpec("m", "anthropic", "claude", "jp", 0, false, DataClass.PUBLIC, TEXT, PRICE, null))
+                .hasMessage(message);
+        Set<Payer> withNull = new HashSet<>(Set.of(Payer.PLATFORM));
+        withNull.add(null);
+        assertThatThrownBy(() -> new ModelSpec("m", "anthropic", "claude", "jp", 0, false, DataClass.PUBLIC, TEXT, PRICE, withNull))
+                .hasMessage(message);
+    }
+
+    @Test
+    void aPayerGoesByItsNameInThePack() {
+        assertThat(Payer.PLATFORM.wireName()).isEqualTo("platform");
+        assertThat(Payer.TENANT.wireName()).isEqualTo("tenant");
+        assertThat(Payer.fromWireName("tenant")).contains(Payer.TENANT);
+        assertThat(Payer.fromWireName("Tenant")).isEmpty();
+        assertThat(Payer.fromWireName(null)).isEmpty();
     }
 
     @Test

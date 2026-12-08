@@ -97,7 +97,7 @@ final class EvalRunner implements AutoCloseable {
                 throw new IllegalStateException("The database could not be migrated");
             }
             ConfigurableApplicationContext context = ApiRole.startWithOnly(model, "--server.port=0", address,
-                    "--engine.app.password=" + TestDatabase.APP_PASSWORD, TestApi.SESSION_KEY_SETTING, TestApi.AUDIT_KEY_SETTING,
+                    "--engine.app.password=" + TestDatabase.APP_PASSWORD, TestApi.SESSION_KEY_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING,
                     "--engine.default.monthly.budget.usd=" + BUDGET_USD, "--deploy.region=" + region);
             try {
                 int port = ((ServletWebServerApplicationContext) context).getWebServer().getPort();

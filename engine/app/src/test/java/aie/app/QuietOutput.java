@@ -21,6 +21,11 @@ final class QuietOutput implements BeforeEachCallback, AfterEachCallback, Parame
 
     /** API keys and site keys, as ApiKeys and SiteKeys make them. The 40 characters at the end are the secret. */
     static final Pattern KEY = Pattern.compile("(aie_(?:site_)?(?:live|test)_[a-z0-9]{1,8}_)[0-9A-Za-z]{40}");
+    /**
+     * The model providers' keys an application places (point 53-2-1), in the shape verify.sh looks for: everything after
+     * the kind of key, such as sk-ant-api03-, is the secret.
+     */
+    static final Pattern MODEL_KEY = Pattern.compile("\\b(sk-(?:[a-z]+[0-9]*-){0,2})[A-Za-z0-9_-]{20,}");
     private static final ExtensionContext.Namespace NAMESPACE = ExtensionContext.Namespace.create(QuietOutput.class);
 
     @Override
@@ -45,7 +50,7 @@ final class QuietOutput implements BeforeEachCallback, AfterEachCallback, Parame
 
     /** The text with the secret part of every key replaced by {@code <masked>}. */
     static String masked(String text) {
-        return KEY.matcher(text).replaceAll("$1<masked>");
+        return MODEL_KEY.matcher(KEY.matcher(text).replaceAll("$1<masked>")).replaceAll("$1<masked>");
     }
 
     /** System.out and System.err, taken over from the console until {@link #stop}. */

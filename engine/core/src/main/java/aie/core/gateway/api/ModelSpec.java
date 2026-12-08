@@ -24,9 +24,11 @@ import java.util.regex.Pattern;
  * @param maxDataClass the highest class of data the model takes
  * @param capabilities what the model can do
  * @param price what a million tokens cost
+ * @param paidBy whose key may call the model, and so who pays its provider (ADR-0002): the platform's own key, which
+ *     its routes use, a tenant's own key, or either; the region pack's paid_by, and the platform alone without one
  */
 public record ModelSpec(String id, String adapter, String family, String processedIn, int retentionDays,
-        boolean training, DataClass maxDataClass, Set<Capability> capabilities, Price price) {
+        boolean training, DataClass maxDataClass, Set<Capability> capabilities, Price price, Set<Payer> paidBy) {
 
     /** A deployment and a model, or a model alone: lower-case letters, digits and . _ - with at most one /. */
     private static final Pattern ID = Pattern.compile("[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)?");
@@ -52,6 +54,9 @@ public record ModelSpec(String id, String adapter, String family, String process
             throw new IllegalArgumentException("The model " + id + " needs its capabilities, text at least for an answer");
         }
         Objects.requireNonNull(price, () -> "The model " + id + " needs its price");
+        if (paidBy == null || paidBy.isEmpty() || paidBy.stream().anyMatch(Objects::isNull)) {
+            throw new IllegalArgumentException("The model " + id + " needs whose key may call it: the platform's, a tenant's or both");
+        }
         if (maxDataClass.compareTo(DataClass.INTERNAL) >= 0 && training) {
             throw new IllegalArgumentException("The model " + id + " takes " + maxDataClass.wireName()
                     + " data, so its provider may not train on it (blueprint 7.3)");
@@ -61,6 +66,13 @@ public record ModelSpec(String id, String adapter, String family, String process
                     + " takes sensitive data, so its contract must keep nothing (blueprint 7.3)");
         }
         capabilities = Set.copyOf(capabilities);
+        paidBy = Set.copyOf(paidBy);
+    }
+
+    /** A model that only the platform's own key calls, as every model did before ADR-0002. */
+    public ModelSpec(String id, String adapter, String family, String processedIn, int retentionDays,
+            boolean training, DataClass maxDataClass, Set<Capability> capabilities, Price price) {
+        this(id, adapter, family, processedIn, retentionDays, training, maxDataClass, capabilities, price, Set.of(Payer.PLATFORM));
     }
 
     private static void name(String id, String field, String value) {
@@ -88,6 +100,32 @@ public record ModelSpec(String id, String adapter, String family, String process
             for (Capability capability : values()) {
                 if (capability.wireName().equals(name)) {
                     return Optional.of(capability);
+                }
+            }
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Whose key a call to a model goes with, and so who pays the model's provider for it (ADR-0002). The tenant pays the
+     * provider directly under its own contract; the platform's own fee is not this.
+     */
+    public enum Payer {
+        /** The platform's own key, which an operator gives the deployment. */
+        PLATFORM,
+        /** The key a tenant brought for its application. */
+        TENANT;
+
+        /** The name in a region pack's paid_by. */
+        public String wireName() {
+            return name().toLowerCase(Locale.ROOT);
+        }
+
+        /** The payer with this name, or empty. */
+        public static Optional<Payer> fromWireName(String name) {
+            for (Payer payer : values()) {
+                if (payer.wireName().equals(name)) {
+                    return Optional.of(payer);
                 }
             }
             return Optional.empty();

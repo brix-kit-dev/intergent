@@ -75,6 +75,10 @@ final class TestApi {
     /** The audit's master key in tests (M3-5-3): 32 bytes, so it wraps each tenant's audit key with AES-256. */
     static final byte[] AUDIT_MASTER_KEY = sessionKey(11);
     static final String AUDIT_KEY_SETTING = "--engine.audit.master.key=" + Base64.getEncoder().encodeToString(AUDIT_MASTER_KEY);
+    /** The master key of the applications' own model keys in tests (point 53-2-1): 32 bytes, not the audit's. */
+    static final byte[] MODEL_KEYS_MASTER_KEY = sessionKey(13);
+    static final String MODEL_KEYS_KEY_SETTING = "--engine.model.keys.master.key="
+            + Base64.getEncoder().encodeToString(MODEL_KEYS_MASTER_KEY);
     /** The same test prompt for each model of a route the test makes itself (M3-2), or none for a list it refuses. */
     static Map<String, Prompt> prompts(List<String> models) {
         Map<String, Prompt> prompts = new HashMap<>();

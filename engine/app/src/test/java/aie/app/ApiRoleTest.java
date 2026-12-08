@@ -12,6 +12,8 @@ import aie.adapters.storepg.TestDatabase;
 import aie.core.gateway.api.Gateway;
 import aie.core.tenancy.api.ApiKeys;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
+import aie.core.tenancy.api.ModelKey;
+import aie.core.tenancy.api.ModelKeys;
 import aie.core.tenancy.api.Provisioning;
 import aie.core.tenancy.api.Provisioning.IssuedKey;
 import aie.core.tenancy.api.SessionTokens;
@@ -102,7 +104,7 @@ class ApiRoleTest {
                         DATABASE, "owner_password=" + TestDatabase.OWNER_PASSWORD, "app_password=" + TestDatabase.APP_PASSWORD)
                 .getExitCode()).isZero();
         assertThat(MigrateRole.run(address(), "--engine.owner.password=" + TestDatabase.OWNER_PASSWORD)).isZero();
-        context = ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING);
+        context = ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING);
         port = ((ServletWebServerApplicationContext) context).getWebServer().getPort();
     }
 
@@ -230,7 +232,7 @@ class ApiRoleTest {
         try {
             assertThat(EngineApplication.launch(new String[] {
                             "--role=api", "--server.port=" + unused, address(), password(TestDatabase.APP_PASSWORD),
-                            TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING}))
+                            TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING}))
                     .isEqualTo(EngineApplication.EXIT_FAILED);
         } finally {
             TestDatabase.asAdmin(DATABASE, "ALTER ROLE engine_app NOBYPASSRLS");
@@ -284,7 +286,7 @@ class ApiRoleTest {
     void stoppingTheApiClosesItsConnections() {
         awaitOnlyTheClassPool();
         ConfigurableApplicationContext second =
-                ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING);
+                ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING);
         await().atMost(SETTLES).until(() -> engineAppHolds(2L * ApiRole.POOL_SIZE));
 
         second.close();
@@ -302,7 +304,7 @@ class ApiRoleTest {
         Set<Thread> before = TestApi.libraryTimers();
         try (ServerSocket taken = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             assertThatThrownBy(() -> ApiRole.start(
-                            "--server.port=" + taken.getLocalPort(), address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, "--deploy.region=jp", OPENAI_ADDRESS, OPENAI_KEY, ANTHROPIC_ADDRESS, ANTHROPIC_KEY, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING))
+                            "--server.port=" + taken.getLocalPort(), address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, "--deploy.region=jp", OPENAI_ADDRESS, OPENAI_KEY, ANTHROPIC_ADDRESS, ANTHROPIC_KEY, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING))
                     .hasStackTraceContaining("already in use");
         }
 
@@ -321,7 +323,7 @@ class ApiRoleTest {
         awaitOnlyTheClassPool();
         Set<Thread> before = TestApi.libraryTimers();
 
-        assertThatThrownBy(() -> ApiRole.start("--server.port=not-a-port", address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, "--deploy.region=jp", OPENAI_ADDRESS, OPENAI_KEY, ANTHROPIC_ADDRESS, ANTHROPIC_KEY, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING))
+        assertThatThrownBy(() -> ApiRole.start("--server.port=not-a-port", address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, "--deploy.region=jp", OPENAI_ADDRESS, OPENAI_KEY, ANTHROPIC_ADDRESS, ANTHROPIC_KEY, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING))
                 .hasStackTraceContaining("not-a-port");
 
         awaitOnlyTheClassPool();
@@ -507,7 +509,7 @@ class ApiRoleTest {
                     .body(), Conversation.class).getId());
         }
         ConfigurableApplicationContext stopping =
-                ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING);
+                ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING);
         int stoppingPort = ((ServletWebServerApplicationContext) stopping).getWebServer().getPort();
         HttpClient client = HttpClient.newHttpClient();
         CompletableFuture<HttpResponse<String>> hanging = client.sendAsync(askOn(stoppingPort, key, conversations.get(0),
@@ -579,7 +581,7 @@ class ApiRoleTest {
         String waiting = JSON.readValue(startConversation(key, "slots-2", "{\"external_user_id\":\"host-user-1\"}").body(),
                 Conversation.class).getId();
         ConfigurableApplicationContext oneStream = ApiRole.start("--server.port=0", address(),
-                password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING, "--engine.streams.max=1");
+                password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING, "--engine.streams.max=1");
         try {
             int onePort = ((ServletWebServerApplicationContext) oneStream).getWebServer().getPort();
             HttpClient client = HttpClient.newHttpClient();
@@ -617,7 +619,7 @@ class ApiRoleTest {
     @Test
     void aStreamLimitThatIsNoWholeNumberRefusesStartupBeforeTheDatabase(CapturedOutput output) {
         for (String limit : List.of("0", "-1", "10001", "many", "2.5")) {
-            assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING,
+            assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING,
                     "--engine.streams.max=" + limit)).isEqualTo(EngineApplication.EXIT_FAILED);
         }
 
@@ -696,7 +698,7 @@ class ApiRoleTest {
         String otherId = JSON.readValue(startConversation(otherKey, "calls-2", "{\"external_user_id\":\"host-user-2\"}").body(),
                 Conversation.class).getId();
         ConfigurableApplicationContext oneCall = ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD),
-                TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING,
+                TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING,
                 "--engine.tenant.calls.max=1");
         try {
             int onePort = ((ServletWebServerApplicationContext) oneCall).getWebServer().getPort();
@@ -755,7 +757,7 @@ class ApiRoleTest {
     void aTenantLimitThatIsNoWholeNumberUpToTheInstancesRefusesStartupBeforeTheDatabase(CapturedOutput output) {
         for (String limit : List.of("0", "-1", "65", "many", "2.5")) {
             assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING,
-                    TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING, "--engine.tenant.calls.max=" + limit))
+                    TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING, "--engine.tenant.calls.max=" + limit))
                     .isEqualTo(EngineApplication.EXIT_FAILED);
         }
 
@@ -774,7 +776,7 @@ class ApiRoleTest {
         ApiRole.telemetry(RoleSettings.read("--otel.exporter.otlp.endpoint=http://127.0.0.1:4318")).close();
         for (String endpoint : List.of("127.0.0.1:4318", "ftp://127.0.0.1:4318", "http://", "not a url")) {
             assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING,
-                    TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING, "--otel.exporter.otlp.endpoint=" + endpoint))
+                    TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING, "--otel.exporter.otlp.endpoint=" + endpoint))
                     .isEqualTo(EngineApplication.EXIT_FAILED);
         }
 
@@ -1564,7 +1566,7 @@ class ApiRoleTest {
         String id = JSON.readValue(startConversation(key, "resume-1", "{\"external_user_id\":\"host-user-1\"}").body(),
                 Conversation.class).getId();
         ConfigurableApplicationContext second =
-                ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING);
+                ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING);
         try {
             int secondPort = ((ServletWebServerApplicationContext) second).getWebServer().getPort();
             HttpResponse<InputStream> streaming = HttpClient.newHttpClient().send(at("/v1/conversations/" + id + "/messages")
@@ -1676,7 +1678,7 @@ class ApiRoleTest {
         String id = JSON.readValue(startConversation(key, "cancel-1", "{\"external_user_id\":\"host-user-1\"}").body(),
                 Conversation.class).getId();
         ConfigurableApplicationContext second =
-                ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING);
+                ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING);
         try {
             int secondPort = ((ServletWebServerApplicationContext) second).getWebServer().getPort();
             CompletableFuture<HttpResponse<String>> streaming = HttpClient.newHttpClient().sendAsync(
@@ -2071,7 +2073,7 @@ class ApiRoleTest {
                 Conversation.class).getId();
         String body = "{\"text\":\"[fake pieces=6 delay=300ms] Hi\"}";
         ConfigurableApplicationContext second =
-                ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING);
+                ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING);
         try {
             int secondPort = ((ServletWebServerApplicationContext) second).getWebServer().getPort();
             CompletableFuture<HttpResponse<String>> first = HttpClient.newHttpClient().sendAsync(
@@ -2133,7 +2135,7 @@ class ApiRoleTest {
 
     @Test
     void aWrongPasswordIsRefusedWithoutPrintingIt(CapturedOutput output) {
-        assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING)).isEqualTo(EngineApplication.EXIT_FAILED);
+        assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING)).isEqualTo(EngineApplication.EXIT_FAILED);
 
         assertThat(output.getErr()).contains("password authentication failed");
         assertThat(output.toString()).doesNotContain("wrong-secret-value");
@@ -2141,7 +2143,7 @@ class ApiRoleTest {
 
     @Test
     void aBadAddressIsRefusedWithoutPrintingIt(CapturedOutput output) {
-        assertThat(ApiRole.run("--engine.database.url=mysql://secret-host/engine", password("x"), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING))
+        assertThat(ApiRole.run("--engine.database.url=mysql://secret-host/engine", password("x"), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING))
                 .isEqualTo(EngineApplication.EXIT_FAILED);
 
         assertThat(output.getErr()).contains("The database address is not a PostgreSQL JDBC URL");
@@ -2172,7 +2174,7 @@ class ApiRoleTest {
         String before = context.getBean(SessionTokens.class).issue(SESSION).token();
         ConfigurableApplicationContext rotated = ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD),
                 "--engine.session.key=" + base64(next), "--engine.session.previous.key=" + base64(TestApi.SESSION_KEY),
-                TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING);
+                TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING);
         try {
             SessionTokens tokens = rotated.getBean(SessionTokens.class);
 
@@ -2196,7 +2198,7 @@ class ApiRoleTest {
             JP     | DEPLOY_REGION must be lower-case letters, digits and -, such as jp, not JP
             """)
     void aRegionPackThatCannotLoadIsRefusedBeforeTheDatabase(String region, String reason, CapturedOutput output) {
-        assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING,
+        assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING,
                 "--deploy.region=" + region)).isEqualTo(EngineApplication.EXIT_FAILED);
 
         assertThat(output.getErr()).contains("Startup refused: " + reason).doesNotContain("password authentication failed");
@@ -2220,7 +2222,7 @@ class ApiRoleTest {
     void aSettingOfARoutedModelThatIsMissingOrWrongIsRefusedBeforeTheDatabase(String wrong, String reason, CapturedOutput output) {
         String secretKey = base64("sk-secret-value".getBytes(StandardCharsets.UTF_8));
         List<String> args = new ArrayList<>(List.of(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING,
-                TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING, "--deploy.region=jp", OPENAI_ADDRESS,
+                TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING, "--deploy.region=jp", OPENAI_ADDRESS,
                 "--engine.model.openai.api.key=" + secretKey, ANTHROPIC_ADDRESS, "--engine.model.anthropic.api.key=" + secretKey));
         String name = wrong.substring(0, wrong.indexOf('=') + 1);
         assertThat(args.removeIf(arg -> arg.startsWith(name))).as("the setting given otherwise").isTrue();
@@ -2241,7 +2243,7 @@ class ApiRoleTest {
     void aStartupThatFailsAfterTheAdaptersWereMadeClosesThem(CapturedOutput output) throws InterruptedException {
         Set<Thread> before = TestApi.libraryTimers();
 
-        assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.AUDIT_KEY_SETTING,
+        assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING,
                 TestApi.BUDGET_SETTING, "--deploy.region=jp", OPENAI_ADDRESS, OPENAI_KEY, ANTHROPIC_ADDRESS, ANTHROPIC_KEY))
                 .isEqualTo(EngineApplication.EXIT_FAILED);
 
@@ -2261,7 +2263,7 @@ class ApiRoleTest {
         awaitOnlyTheClassPool();
         Set<Thread> before = TestApi.libraryTimers();
         ConfigurableApplicationContext jp = ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD),
-                TestApi.SESSION_KEY_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING, "--deploy.region=jp", OPENAI_ADDRESS,
+                TestApi.SESSION_KEY_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING, "--deploy.region=jp", OPENAI_ADDRESS,
                 OPENAI_KEY, ANTHROPIC_ADDRESS, ANTHROPIC_KEY);
         Set<Thread> made;
         try {
@@ -2354,6 +2356,42 @@ class ApiRoleTest {
         assertThat(output.toString()).doesNotContain("not*base64*master", shortKey, longKey);
     }
 
+    /** Point 53-2-1: the api seals the applications' own model keys, so it does not start without their master key. */
+    @Test
+    void missingTheModelKeysMasterKeyIsRefusedBeforeTheDatabase(CapturedOutput output) {
+        assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING,
+                TestApi.AUDIT_KEY_SETTING)).isEqualTo(EngineApplication.EXIT_FAILED);
+
+        assertThat(output.getErr())
+                .contains("Startup refused: ENGINE_MODEL_KEYS_MASTER_KEY is required. Make one with: openssl rand -base64 32")
+                .doesNotContain("password authentication failed");
+    }
+
+    /**
+     * Point 53-2-1: a master key that is not base64, not 32 bytes, or the audit's own, is refused by its variable, and
+     * never shown. The audit's would let one key that leaks open what both keep.
+     */
+    @Test
+    void aModelKeysMasterKeyThatIsNotBase64Not32BytesOrTheAuditsIsRefusedWithoutPrintingIt(CapturedOutput output) {
+        String shortKey = base64(TestApi.sessionKey(17, 16));
+        String longKey = base64(TestApi.sessionKey(17, 33));
+        String auditKey = base64(TestApi.AUDIT_MASTER_KEY);
+
+        for (String key : List.of("not*base64*master", shortKey, longKey, auditKey)) {
+            assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING,
+                    TestApi.AUDIT_KEY_SETTING, "--engine.model.keys.master.key=" + key)).isEqualTo(EngineApplication.EXIT_FAILED);
+        }
+
+        assertThat(output.getErr()).contains("Startup refused: ENGINE_MODEL_KEYS_MASTER_KEY is not base64",
+                "Startup refused: ENGINE_MODEL_KEYS_MASTER_KEY must hold 32 bytes, and this one holds 16. Make one with: "
+                        + "openssl rand -base64 32",
+                "Startup refused: ENGINE_MODEL_KEYS_MASTER_KEY must hold 32 bytes, and this one holds 33.",
+                "Startup refused: ENGINE_MODEL_KEYS_MASTER_KEY must differ from ENGINE_AUDIT_MASTER_KEY, so that one key that "
+                        + "leaks does not open what the other keeps. Make one with: openssl rand -base64 32")
+                .doesNotContain("password authentication failed");
+        assertThat(output.toString()).doesNotContain("not*base64*master", shortKey, longKey, auditKey);
+    }
+
     /** A tenant with a public application, its key and a conversation of its server's, for budgets. */
     private record Spender(String tenant, String key, String conversation) {
     }
@@ -2414,7 +2452,7 @@ class ApiRoleTest {
     void theDefaultMonthlyBudgetIsRequiredAndAnAmountBeforeTheDatabase(CapturedOutput output) {
         for (String budget : List.of("", "lots", "-5", "1e3", "12,50", "100 USD")) {
             assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING,
-                    TestApi.AUDIT_KEY_SETTING, "--engine.default.monthly.budget.usd=" + budget)).isEqualTo(EngineApplication.EXIT_FAILED);
+                    TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, "--engine.default.monthly.budget.usd=" + budget)).isEqualTo(EngineApplication.EXIT_FAILED);
         }
 
         assertThat(output.getErr()).contains("Startup refused: ENGINE_DEFAULT_MONTHLY_BUDGET_USD is required",
@@ -2454,9 +2492,29 @@ class ApiRoleTest {
                 + "' AND concat_ws(' ', r.*) ~ '(diagnosis|Piece)'")).containsExactly("0");
     }
 
+    /**
+     * Point 53-2-1 on the real database: the role seals the applications' own model keys by their own master key, not by
+     * the audit's, and opens them again.
+     */
+    @Test
+    void theRoleSealsModelKeysByTheirOwnMasterKey() throws Exception {
+        Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
+        String tenant = provisioning.createTenant("jp1", null);
+        String application = provisioning.createApplication(tenant, "test", "internal");
+        IssuedKey issued = provisioning.createKey(tenant, application);
+        ModelKeys modelKeys = context.getBean(ModelKeys.class);
+        ModelKey key = ModelKey.of(FakeModelKeys.anthropic(53));
+
+        modelKeys.place(new Owner(issued.keyId(), tenant, application), "anthropic", key, "2026-12-08");
+
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT master_key_id FROM engine.tenancy_model_keys WHERE tenant_id = '"
+                + tenant + "'")).containsExactly(TenantKeyProbe.masterKeyId(TestApi.MODEL_KEYS_MASTER_KEY));
+        assertThat(modelKeys.open(tenant, application, "anthropic").map(ModelKey::reveal).map(key.reveal()::equals)).contains(true);
+    }
+
     @Test
     void aShortPreviousKeyIsRefusedByName(CapturedOutput output) {
-        assertThat(ApiRole.run(address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING,
+        assertThat(ApiRole.run(address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING,
                         "--engine.session.previous.key=" + base64(TestApi.sessionKey(11, 31))))
                 .isEqualTo(EngineApplication.EXIT_FAILED);
 
@@ -2466,7 +2524,7 @@ class ApiRoleTest {
 
     @Test
     void aPreviousKeyThatIsTheKeyIsRefused(CapturedOutput output) {
-        assertThat(ApiRole.run(address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING,
+        assertThat(ApiRole.run(address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING,
                         "--engine.session.previous.key=" + base64(TestApi.SESSION_KEY)))
                 .isEqualTo(EngineApplication.EXIT_FAILED);
 

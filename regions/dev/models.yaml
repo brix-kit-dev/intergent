@@ -46,6 +46,7 @@ models:
     capabilities: [text]
     price: { input: 0.10, output: 0.50 }
     options: { max_tokens: 1024, thinking: disabled }
+    paid_by: [platform, tenant]
   - id: openai/gpt-5.6-luna
     adapter: openai
     family: gpt

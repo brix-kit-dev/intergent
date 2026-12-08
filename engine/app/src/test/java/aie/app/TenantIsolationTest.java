@@ -67,6 +67,14 @@ class TenantIsolationTest {
                     INSERT INTO tenancy_site_keys (site_key_id, tenant_id, application_id, key_hash, origins)
                     VALUES ('site_{tenant}', '{tenant}', 'app_{tenant}', md5('{tenant}') || md5('{tenant}'), '{https://shop.example}')
                     """),
+            Sample.wipesOwnRows("tenancy_model_keys", """
+                    INSERT INTO tenancy_model_keys (model_key_id, tenant_id, application_id, provider, last4, master_key_id,
+                        sealed, attested_version, attested_by)
+                    VALUES ('mkey_{tenant}', '{tenant}', 'app_{tenant}', 'anthropic', 'abcd', '0123456789abcdef', repeat('A', 64),
+                        '2026-12-08', 'key_' || repeat('0', 26))
+                    """, """
+                    UPDATE tenancy_model_keys SET master_key_id = NULL, sealed = NULL, ended_at = now() WHERE ended_at IS NULL
+                    """),
             new Sample("conversation_conversations", """
                     INSERT INTO conversation_conversations (conversation_id, tenant_id, application_id, end_user_id)
                     VALUES ('conv_{tenant}', '{tenant}', 'app_{tenant}', 'eu_{tenant}')
@@ -136,38 +144,49 @@ class TenantIsolationTest {
          * Neither by hand: the table grants no UPDATE, and DELETE because its own rules need it, and refuses every delete
          * engine_app asks for itself; only message.blocked voids deltas (V9).
          */
-        VOIDS_ONLY
+        VOIDS_ONLY,
+        /**
+         * Only wipe what they keep secret, its own rows only, and never move or delete them: the table grants engine_app
+         * UPDATE on the columns that hold the secret alone, and no DELETE, so every row stays where it is (point 53-2-1).
+         */
+        WIPES_OWN_ROWS
     }
 
     /**
      * How to add one row of a table for any tenant. Where engine_app may not change its own rows, the tests check that
      * the database refuses with the sample's refusal instead.
      */
-    private record Sample(String table, String insert, Writes writes, String refusal, String deleteRefusal) {
+    private record Sample(String table, String insert, Writes writes, String refusal, String deleteRefusal, String wipe) {
 
         Sample(String table, String insert) {
-            this(table, insert, Writes.OWN_ROWS, null, null);
+            this(table, insert, Writes.OWN_ROWS, null, null, null);
         }
 
         static Sample appendOnly(String table, String insert) {
-            return new Sample(table, insert, Writes.ADD_ONLY, "permission denied", "permission denied");
+            return new Sample(table, insert, Writes.ADD_ONLY, "permission denied", "permission denied", null);
         }
 
         static Sample refusingChanges(String table, String insert, String refusal) {
-            return new Sample(table, insert, Writes.REFUSES_CHANGES, refusal, "permission denied");
+            return new Sample(table, insert, Writes.REFUSES_CHANGES, refusal, "permission denied", null);
         }
 
         static Sample keptAndChanged(String table, String insert) {
-            return new Sample(table, insert, Writes.CHANGES_OWN_ROWS, "permission denied", "permission denied");
+            return new Sample(table, insert, Writes.CHANGES_OWN_ROWS, "permission denied", "permission denied", null);
         }
 
         /** No UPDATE, and a DELETE that the table's own rules refuse for engine_app with this reason. */
         static Sample voidsOnly(String table, String insert, String deleteRefusal) {
-            return new Sample(table, insert, Writes.VOIDS_ONLY, "permission denied", deleteRefusal);
+            return new Sample(table, insert, Writes.VOIDS_ONLY, "permission denied", deleteRefusal, null);
         }
 
-        boolean grantsUpdate() {
-            return writes != Writes.ADD_ONLY && writes != Writes.VOIDS_ONLY;
+        /** UPDATE of the secret's columns alone, which this statement wipes in every row it reaches that holds one. */
+        static Sample wipesOwnRows(String table, String insert, String wipe) {
+            return new Sample(table, insert, Writes.WIPES_OWN_ROWS, "permission denied", "permission denied", wipe);
+        }
+
+        /** Whether engine_app may update tenant_id, whether or not its rules then refuse the rows it reaches. */
+        boolean grantsUpdateOfTenantId() {
+            return writes != Writes.ADD_ONLY && writes != Writes.VOIDS_ONLY && writes != Writes.WIPES_OWN_ROWS;
         }
 
         /** Whether engine_app holds DELETE on the table at all, whether or not its rules then refuse the rows it reaches. */
@@ -231,6 +250,11 @@ class TenantIsolationTest {
         return tenantTables().stream().filter(table -> !isChangeable(sampleOf(table).writes())).toList();
     }
 
+    /** The tenant tables whose rows engine_app may only wipe, each tenant its own. */
+    static List<String> wipeableTables() throws SQLException {
+        return tenantTables().stream().filter(table -> sampleOf(table).wipe() != null).toList();
+    }
+
     /** The tenant tables whose rows engine_app may never delete, not even its own. */
     static List<String> undeletableTables() throws SQLException {
         return tenantTables().stream().filter(table -> !sampleOf(table).grantsDelete()).toList();
@@ -290,10 +314,13 @@ class TenantIsolationTest {
         Sample sample = sampleOf(table);
         assertThat(seenWithoutAContext(connection, table)).isEmpty();
         String update = "UPDATE " + table + " SET tenant_id = 'ten_c'";
-        if (sample.grantsUpdate()) {
+        if (sample.grantsUpdateOfTenantId()) {
             assertThat(withoutAContext(connection, update)).isZero();
         } else {
             assertRefused(() -> withoutAContext(connection, update), "permission denied");
+        }
+        if (sample.wipe() != null) {
+            assertThat(withoutAContext(connection, sample.wipe())).isZero();
         }
         String delete = "DELETE FROM " + table;
         if (sample.holdsDelete()) {
@@ -334,6 +361,21 @@ class TenantIsolationTest {
     void anUpdateReachesOnlyTheTenantsOwnRows(String table) throws SQLException {
         assertThat(asTenant(TENANT_A, "UPDATE " + table + " SET tenant_id = 'ten_a'")).isOne();
 
+        assertThat(rowsIn(table)).containsExactly(TENANT_A, TENANT_B);
+    }
+
+    /**
+     * The wipe has no filter but the secret, so it would wipe every row in reach. It wipes the tenant's own row once, and
+     * the other tenant's row still holds its secret afterwards.
+     */
+    @ParameterizedTest
+    @MethodSource("wipeableTables")
+    void aWipeReachesOnlyTheTenantsOwnRows(String table) throws SQLException {
+        String wipe = sampleOf(table).wipe();
+
+        assertThat(asTenant(TENANT_A, wipe)).isOne();
+        assertThat(asTenant(TENANT_A, wipe)).isZero();
+        assertThat(asTenant(TENANT_B, wipe)).isOne();
         assertThat(rowsIn(table)).containsExactly(TENANT_A, TENANT_B);
     }
 

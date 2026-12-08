@@ -124,7 +124,8 @@ class RegionPacksTest {
                 GPT, new ModelSpec(GPT, "openai", "gpt", "global", 30, false, DataClass.INTERNAL, Set.of(ModelSpec.Capability.TEXT),
                         new ModelSpec.Price(new BigDecimal("0.1"), new BigDecimal("0.5"))),
                 CLAUDE, new ModelSpec(CLAUDE, "anthropic", "claude", "global", 30, false, DataClass.INTERNAL,
-                        Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(new BigDecimal("0.1"), new BigDecimal("0.5"))),
+                        Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(new BigDecimal("0.1"), new BigDecimal("0.5")),
+                        Set.of(ModelSpec.Payer.PLATFORM, ModelSpec.Payer.TENANT)),
                 GPT_FALLBACK, new ModelSpec(GPT_FALLBACK, "openai", "gpt", "global", 30, false, DataClass.INTERNAL,
                         Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(new BigDecimal("0.2"), new BigDecimal("1.2")))));
         assertThat(jp.options()).isEqualTo(Map.of(GPT, options, CLAUDE, Map.of("max_tokens", 1024, "thinking", "disabled"),
@@ -293,6 +294,27 @@ class RegionPacksTest {
         assertThat(pack.policy().tasks()).isEmpty();
     }
 
+    /**
+     * ADR-0002: the pack says whose keys may call a model, platform, tenant or both, and without a word only the
+     * platform's may. A model only tenants' keys call stays out of the routes, which the platform answers with; jp lets
+     * tenants bring their own key for Claude alone, so far.
+     */
+    @Test
+    void thePackSaysWhoseKeysMayCallAModel() {
+        String fake = MODELS.replace("models:\n", "");
+        String models = "models:\n" + fake + "    paid_by: [tenant, platform]\n"
+                + fake.replace("id: fake", "id: fake/tenants") + "    paid_by: [tenant]\n";
+        RegionPack pack = RegionPacks.parse("test", models, ROUTES, POLICY);
+
+        assertThat(pack.models().get("fake").paidBy()).containsExactlyInAnyOrder(ModelSpec.Payer.PLATFORM, ModelSpec.Payer.TENANT);
+        assertThat(pack.models().get("fake/tenants").paidBy()).containsExactly(ModelSpec.Payer.TENANT);
+        assertThat(RegionPacks.parse("test", MODELS, ROUTES, POLICY).models().get("fake").paidBy())
+                .containsExactly(ModelSpec.Payer.PLATFORM);
+        assertThat(RegionPacks.read("jp").models().entrySet().stream()
+                .filter(model -> model.getValue().paidBy().contains(ModelSpec.Payer.TENANT)).map(Map.Entry::getKey))
+                .containsExactly(CLAUDE);
+    }
+
     /** Each mistake is refused with the file and the model or the task, so the operator knows what to fix. */
     static Stream<Arguments> mistakes() {
         String models = "regions/test/models.yaml";
@@ -444,7 +466,17 @@ class RegionPacksTest {
                         ANTHROPIC_ROUTES.replace("anthropic/claude-test", "anthropic_jp/claude-test"), POLICY, models + ": the model"
                         + " anthropic_jp/claude-test: the adapter anthropic calls a model whose id is a deployment and a model, the"
                         + " deployment in lower-case letters, digits and -, since its settings are named after it, not"
-                        + " anthropic_jp/claude-test"));
+                        + " anthropic_jp/claude-test"),
+                arguments(MODELS + "    paid_by: [platform, bank]\n", ROUTES, POLICY,
+                        models + ": the model fake: paid_by lists platform, tenant or both, not bank"),
+                arguments(MODELS + "    paid_by: [tenant, tenant]\n", ROUTES, POLICY, models + ": the model fake: paid_by lists tenant twice"),
+                arguments(MODELS + "    paid_by: []\n", ROUTES, POLICY,
+                        models + ": the model fake: paid_by must be a list of at least one item"),
+                arguments(MODELS + "    paid_by: tenant\n", ROUTES, POLICY,
+                        models + ": the model fake: paid_by must be a list of at least one item"),
+                arguments(MODELS + "    paid_by: [7]\n", ROUTES, POLICY, models + ": the model fake: each payer of paid_by must be text, not 7"),
+                arguments(MODELS + "    paid_by: [tenant]\n", ROUTES, POLICY, routes + ": the route of customer_chat names the model fake,"
+                        + " whose paid_by leaves the platform out, so the platform's own key may not call it"));
     }
 
     @ParameterizedTest

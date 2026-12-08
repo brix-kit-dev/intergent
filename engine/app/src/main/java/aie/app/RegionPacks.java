@@ -67,9 +67,14 @@ final class RegionPacks {
     private static final Pattern RETENTION = Pattern.compile("none|([1-9][0-9]{0,3})d");
     private static final List<String> MODEL_FIELDS = List.of(
             "id", "adapter", "family", "processing_region", "retention", "training", "max_data_class", "capabilities", "price");
-    /** The field a model may leave out: its options, which only some adapters take (M3-11-2). */
+    /** A field a model may leave out: its options, which only some adapters take (M3-11-2). */
     private static final String OPTIONS = "options";
-    private static final List<String> MODEL_FIELDS_AND_OPTIONS = Stream.concat(MODEL_FIELDS.stream(), Stream.of(OPTIONS)).toList();
+    /**
+     * A field a model may leave out: whose keys may call it (ADR-0002), platform, tenant or both. Without it only the
+     * platform's key does, as before tenants could bring their own.
+     */
+    private static final String PAID_BY = "paid_by";
+    private static final List<String> ALL_MODEL_FIELDS = Stream.concat(MODEL_FIELDS.stream(), Stream.of(OPTIONS, PAID_BY)).toList();
     private static final List<String> PRICE_FIELDS = List.of("input", "output");
     private static final List<String> ROUTE_FIELDS = List.of("models", "timeout_seconds", "checks", "prompts");
     /** A prompt's fields. Only the version so far; a canary goes next to it when one comes (blueprint 8.7). */
@@ -205,7 +210,7 @@ final class RegionPacks {
             Map<String, Object> model = map(item, where + ": each model");
             String id = text(model.get("id"), where + ": a model's id");
             String what = where + ": the model " + id;
-            fields(model, MODEL_FIELDS_AND_OPTIONS, MODEL_FIELDS, what);
+            fields(model, ALL_MODEL_FIELDS, MODEL_FIELDS, what);
             String adapter = text(model.get("adapter"), what + ": adapter");
             Models.Adapter calls = Models.ADAPTERS.get(adapter);
             if (calls == null) {
@@ -218,7 +223,7 @@ final class RegionPacks {
                         retentionDays(model.get("retention"), what), bool(model.get("training"), what + ": training"),
                         DataClass.fromWireName(text(model.get("max_data_class"), what + ": max_data_class")).orElseThrow(
                                 () -> new IllegalArgumentException(what + ": max_data_class must be public, internal, personal or sensitive")),
-                        capabilities(model.get("capabilities"), what), price(model.get("price"), what));
+                        capabilities(model.get("capabilities"), what), price(model.get("price"), what), paidBy(model, what));
             } catch (IllegalArgumentException e) {
                 throw e.getMessage().startsWith(where) ? e : new IllegalArgumentException(where + ": " + e.getMessage(), e);
             }
@@ -254,6 +259,10 @@ final class RegionPacks {
                 String name = text(model, what + ": each model");
                 if (!models.containsKey(name)) {
                     throw new IllegalArgumentException(what + " names the model " + name + ", which " + MODELS + " does not have");
+                }
+                if (!models.get(name).paidBy().contains(ModelSpec.Payer.PLATFORM)) {
+                    throw new IllegalArgumentException(what + " names the model " + name + ", whose " + PAID_BY
+                            + " leaves the platform out, so the platform's own key may not call it");
                 }
                 if (names.contains(name)) {
                     throw new IllegalArgumentException(what + " names the model " + name + " twice, though the models after the"
@@ -316,6 +325,23 @@ final class RegionPacks {
             throw new IllegalArgumentException(what + ": retention must be none or a number of days such as 30d, not " + value);
         }
         return retention.group(1) == null ? 0 : Integer.parseInt(retention.group(1));
+    }
+
+    /** Whose keys may call the model: the pack's paid_by, each payer once, or the platform alone without one. */
+    private static Set<ModelSpec.Payer> paidBy(Map<String, Object> model, String what) {
+        if (!model.containsKey(PAID_BY)) {
+            return Set.of(ModelSpec.Payer.PLATFORM);
+        }
+        Set<ModelSpec.Payer> payers = EnumSet.noneOf(ModelSpec.Payer.class);
+        for (Object item : list(model.get(PAID_BY), what + ": " + PAID_BY)) {
+            String name = text(item, what + ": each payer of " + PAID_BY);
+            ModelSpec.Payer payer = ModelSpec.Payer.fromWireName(name).orElseThrow(() -> new IllegalArgumentException(
+                    what + ": " + PAID_BY + " lists platform, tenant or both, not " + name));
+            if (!payers.add(payer)) {
+                throw new IllegalArgumentException(what + ": " + PAID_BY + " lists " + name + " twice");
+            }
+        }
+        return payers;
     }
 
     private static Set<ModelSpec.Capability> capabilities(Object value, String what) {

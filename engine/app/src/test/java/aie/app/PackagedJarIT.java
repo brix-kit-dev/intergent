@@ -107,17 +107,21 @@ class PackagedJarIT {
         new SecureRandom().nextBytes(sessionKey);
         byte[] auditMasterKey = new byte[32];
         new SecureRandom().nextBytes(auditMasterKey);
-        Started api = start(Map.of(
-                "ENGINE_APP_PASSWORD", TestDatabase.APP_PASSWORD,
-                "ENGINE_SESSION_KEY", Base64.getEncoder().encodeToString(sessionKey),
-                "ENGINE_AUDIT_MASTER_KEY", Base64.getEncoder().encodeToString(auditMasterKey),
-                "ENGINE_DEFAULT_MONTHLY_BUDGET_USD", "100",
-                "DEPLOY_REGION", "jp",
-                "ENGINE_MODEL_OPENAI_BASE_URL", "http://127.0.0.1:9/v1",
-                "ENGINE_MODEL_OPENAI_API_KEY", Base64.getEncoder().encodeToString("sk-test-key".getBytes(StandardCharsets.UTF_8)),
-                "ENGINE_MODEL_ANTHROPIC_BASE_URL", "http://127.0.0.1:9",
-                "ENGINE_MODEL_ANTHROPIC_API_KEY", Base64.getEncoder().encodeToString("sk-ant-test-key".getBytes(StandardCharsets.UTF_8)),
-                "SERVER_PORT", Integer.toString(port)), "--role=api");
+        byte[] modelKeysMasterKey = new byte[32];
+        new SecureRandom().nextBytes(modelKeysMasterKey);
+        Started api = start(Map.ofEntries(
+                Map.entry("ENGINE_APP_PASSWORD", TestDatabase.APP_PASSWORD),
+                Map.entry("ENGINE_SESSION_KEY", Base64.getEncoder().encodeToString(sessionKey)),
+                Map.entry("ENGINE_AUDIT_MASTER_KEY", Base64.getEncoder().encodeToString(auditMasterKey)),
+                Map.entry("ENGINE_MODEL_KEYS_MASTER_KEY", Base64.getEncoder().encodeToString(modelKeysMasterKey)),
+                Map.entry("ENGINE_DEFAULT_MONTHLY_BUDGET_USD", "100"),
+                Map.entry("DEPLOY_REGION", "jp"),
+                Map.entry("ENGINE_MODEL_OPENAI_BASE_URL", "http://127.0.0.1:9/v1"),
+                Map.entry("ENGINE_MODEL_OPENAI_API_KEY", Base64.getEncoder().encodeToString("sk-test-key".getBytes(StandardCharsets.UTF_8))),
+                Map.entry("ENGINE_MODEL_ANTHROPIC_BASE_URL", "http://127.0.0.1:9"),
+                Map.entry("ENGINE_MODEL_ANTHROPIC_API_KEY",
+                        Base64.getEncoder().encodeToString("sk-ant-test-key".getBytes(StandardCharsets.UTF_8))),
+                Map.entry("SERVER_PORT", Integer.toString(port))), "--role=api");
         HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
         try {
             assertThat(healthy(client, api, port)).as(() -> api.describe()).isTrue();
