@@ -103,6 +103,16 @@ class BuildLogKeysTest {
         assertThat(QuietOutput.masked("placed " + FakeModelKeys.anthropic(8) + ".")).isEqualTo("placed sk-ant-api03-<masked>.");
     }
 
+    /**
+     * Point 53-2-2: the api's log masks every kind of model key that this shape finds, so the log and the scan agree on
+     * what a key is.
+     */
+    @Test
+    void theApisLogMasksEveryModelKeyItFinds() {
+        MODEL_KEYS.forEach((kind, key) -> assertThat(foundAModelKey(RedactingEncoder.redacted("placed " + key + ".")))
+                .as(kind).isFalse());
+    }
+
     /** Words in a build's output that hold sk- but are no key, and the stand-ins too short to be one. */
     @Test
     void itLeavesWhatOnlyLooksLikeAModelKeyAlone() {

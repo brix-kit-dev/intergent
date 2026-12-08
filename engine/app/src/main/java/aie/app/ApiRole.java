@@ -17,6 +17,7 @@ import aie.core.tenancy.api.Applications;
 import aie.core.tenancy.api.EndUsers;
 import aie.core.tenancy.api.IdempotencyKeys;
 import aie.core.tenancy.api.LowerTenants;
+import aie.core.tenancy.api.ModelKeyProviders;
 import aie.core.tenancy.api.ModelKeys;
 import aie.core.tenancy.api.SessionTokens;
 import aie.core.tenancy.api.SiteKeyLookup;
@@ -147,6 +148,7 @@ class ApiRole {
                 context.registerBean(ApiKeyLookup.class, () -> new DatabaseApiKeyLookup(database));
                 context.registerBean(ApiKeyManagement.class, () -> new DatabaseApiKeyManagement(database));
                 context.registerBean(ModelKeys.class, () -> new DatabaseModelKeys(database, modelKeysMasterKey));
+                context.registerBean(ModelKeyProviders.class, () -> pack.tenantKeyProviders()::contains);
                 context.registerBean(IdempotencyKeys.class, () -> new DatabaseIdempotencyKeys(database));
                 context.registerBean(LowerTenants.class, () -> new DatabaseLowerTenants(database));
                 context.registerBean(EndUsers.class, () -> new DatabaseEndUsers(database));

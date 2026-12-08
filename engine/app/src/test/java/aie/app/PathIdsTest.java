@@ -37,7 +37,8 @@ import tools.jackson.databind.json.JsonMapper;
  * rule, before anything is looked up, by every operation that takes the ID. This reads the operations and the schemas of
  * their path IDs from the contract and calls them on the real web stack with stand-ins, so an operation added to the
  * contract later is checked here without a change to this test, as CallersTest does for the callers. A path parameter
- * that is not an ID of the one shape the rule knows fails here, so a new kind of parameter needs a rule first.
+ * that is not of a shape a rule here knows fails here, so a new kind of parameter needs a rule first. Point 53-2-2 added
+ * the second kind, a name such as a provider's.
  */
 class PathIdsTest {
 
@@ -47,8 +48,12 @@ class PathIdsTest {
     private static final Pattern PATH_PARAMETER = Pattern.compile("\\{([^}]+)}");
     /** The one shape of ID the rule knows: a prefix of lower-case letters ending in _, then letters and digits. */
     private static final Pattern ID_SCHEMA = Pattern.compile("\\^([a-z]+_)\\[0-9A-Za-z\\]\\+\\$");
+    /** The schema of a name in a path, such as a provider's: a lower-case letter, then up to so many more and -. */
+    private static final Pattern NAME_SCHEMA = Pattern.compile("\\^\\[a-z\\]\\[a-z0-9-\\]\\{0,([1-9][0-9]*)}\\$");
     /** A body each operation takes, so that its checks pass; any other gets an empty object. */
-    private static final Map<String, String> BODIES = Map.of("createMessage", "{\"text\":\"Hi\"}");
+    private static final Map<String, String> BODIES = Map.of("createMessage", "{\"text\":\"Hi\"}",
+            "putModelKey", "{\"api_key\":\"" + FakeModelKeys.anthropic(36) + "\",\"attestation_version\":\""
+                    + ModelKeysControllerTest.ATTESTATION_VERSION + "\"}");
 
     private static final TestApi.StandInKeys KEYS = new TestApi.StandInKeys();
     private static final TestApi.StandInEndUsers END_USERS = new TestApi.StandInEndUsers();
@@ -58,29 +63,86 @@ class PathIdsTest {
     private static TestApi.StandInMessages messages;
     private static int port;
 
-    /** An ID in a path of the contract: its parameter's name, the prefix of its schema, and its longest length. */
-    record PathId(String name, String prefix, int maxLength) {
+    /** A value in a path of the contract, of a shape a rule here knows. */
+    sealed interface PathValue permits PathId, PathName {
+
+        /** The parameter's name. */
+        String name();
 
         /** What the engine says when a value breaks the rule. */
-        String rule() {
+        String rule();
+
+        /** A short value the rule allows, for the parameter when another one is tried. */
+        String wellFormed();
+
+        /** The longest value the rule allows. */
+        String longest();
+
+        /** Values the rule refuses. */
+        List<String> malformed();
+    }
+
+    /** An ID in a path of the contract: its parameter's name, the prefix of its schema, and its longest length. */
+    record PathId(String name, String prefix, int maxLength) implements PathValue {
+
+        @Override
+        public String rule() {
             return name + " must be " + prefix + " followed by 1 to " + (maxLength - prefix.length()) + " letters or digits";
         }
 
-        String longest() {
+        @Override
+        public String wellFormed() {
+            return prefix + "1";
+        }
+
+        @Override
+        public String longest() {
             return prefix + "x".repeat(maxLength - prefix.length());
         }
 
         /**
-         * Values the rule refuses: nothing after the prefix, the prefix in capitals, a character that is not a letter or
-         * a digit, a line break at the end, and one character more than the longest.
+         * Nothing after the prefix, the prefix in capitals, a character that is not a letter or a digit, a line break at
+         * the end, and one character more than the longest.
          */
-        List<String> malformed() {
+        @Override
+        public List<String> malformed() {
             return List.of(prefix, prefix.toUpperCase(Locale.ROOT) + "1", prefix + "a-b", prefix + "1%0A", longest() + "x");
         }
     }
 
+    /**
+     * A name in a path of the contract, such as a provider's (point 53-2-2): lower-case letters, digits and -, starting
+     * with a letter, up to its longest length.
+     */
+    record PathName(String name, int maxLength) implements PathValue {
+
+        @Override
+        public String rule() {
+            return name + " must be 1 to " + maxLength + " lower-case letters, digits and -, starting with a letter";
+        }
+
+        @Override
+        public String wellFormed() {
+            return "a";
+        }
+
+        @Override
+        public String longest() {
+            return "a-1" + "x".repeat(maxLength - 3);
+        }
+
+        /**
+         * A capital letter, a digit or a - first, a character that is neither, a line break at the end, and one character
+         * more than the longest. An empty name would be another path.
+         */
+        @Override
+        public List<String> malformed() {
+            return List.of("A", "1a", "-a", "a_b", "a%0A", longest() + "x");
+        }
+    }
+
     /** An operation of the contract with IDs in its path. */
-    record Operation(String method, String path, String operationId, List<PathId> ids) {
+    record Operation(String method, String path, String operationId, List<PathValue> ids) {
 
         @Override
         public String toString() {
@@ -89,7 +151,7 @@ class PathIdsTest {
     }
 
     /** One value for one ID of one operation, with a well-formed value for each other ID of its path. */
-    record Call(Operation operation, PathId id, String value) {
+    record Call(Operation operation, PathValue id, String value) {
 
         @Override
         public String toString() {
@@ -119,6 +181,7 @@ class PathIdsTest {
         END_USERS.calls.clear();
         CONVERSATIONS.calls.clear();
         ANSWERS.calls.clear();
+        TestApi.MODEL_KEYS.reset();
         ANSWERS.outcome = TestApi.StandInAnswers.Outcome.MISSING;
         messages.leaseLooks.clear();
         messages.pageReads.clear();
@@ -139,7 +202,7 @@ class PathIdsTest {
                     Map<String, Object> operation = map(value);
                     List<Object> parameters = new ArrayList<>(list(map(item).get("parameters")));
                     parameters.addAll(list(operation.get("parameters")));
-                    List<PathId> ids = names.stream().map(name -> pathId(contract, path, name, parameters)).toList();
+                    List<PathValue> ids = names.stream().map(name -> pathValue(contract, path, name, parameters)).toList();
                     operations.add(new Operation(method.toUpperCase(Locale.ROOT), path, (String) operation.get("operationId"), ids));
                 }
             });
@@ -147,18 +210,25 @@ class PathIdsTest {
         return operations;
     }
 
-    /** The parameter of the path with this name, as an ID of the one shape the rule knows. */
-    private static PathId pathId(Map<String, Object> contract, String path, String name, List<Object> parameters) {
+    /** The parameter of the path with this name, as a value of a shape a rule here knows: an ID or a name. */
+    private static PathValue pathValue(Map<String, Object> contract, String path, String name, List<Object> parameters) {
         for (Object node : parameters) {
             Map<String, Object> parameter = resolved(contract, node);
             if ("path".equals(parameter.get("in")) && name.equals(parameter.get("name"))) {
                 Map<String, Object> schema = resolved(contract, parameter.get("schema"));
-                Matcher shape = ID_SCHEMA.matcher(String.valueOf(schema.get("pattern")));
-                if (!"string".equals(schema.get("type")) || !shape.matches() || !(schema.get("maxLength") instanceof Integer max)) {
-                    throw new IllegalStateException("The path parameter " + name + " of " + path
-                            + " is not an ID of the shape point 36's rule knows: " + schema);
+                String pattern = String.valueOf(schema.get("pattern"));
+                Matcher id = ID_SCHEMA.matcher(pattern);
+                Matcher named = NAME_SCHEMA.matcher(pattern);
+                if ("string".equals(schema.get("type")) && schema.get("maxLength") instanceof Integer max) {
+                    if (id.matches()) {
+                        return new PathId(name, id.group(1), max);
+                    }
+                    if (named.matches() && Integer.parseInt(named.group(1)) + 1 == max) {
+                        return new PathName(name, max);
+                    }
                 }
-                return new PathId(name, shape.group(1), max);
+                throw new IllegalStateException("The path parameter " + name + " of " + path
+                        + " is not an ID or a name of a shape that a rule here knows: " + schema);
             }
         }
         throw new IllegalStateException("The contract does not describe the path parameter " + name + " of " + path);
@@ -206,7 +276,7 @@ class PathIdsTest {
         while (parameter.find()) {
             String name = parameter.group(1);
             String value = name.equals(call.id().name()) ? call.value() : call.operation().ids().stream()
-                    .filter(id -> id.name().equals(name)).findFirst().orElseThrow().prefix() + "1";
+                    .filter(id -> id.name().equals(name)).findFirst().orElseThrow().wellFormed();
             parameter.appendReplacement(path, Matcher.quoteReplacement(value));
         }
         parameter.appendTail(path);
@@ -228,9 +298,11 @@ class PathIdsTest {
         List<Operation> operations = operations();
 
         assertThat(operations).extracting(Operation::operationId).contains("deleteApiKey", "getConversation",
-                "createMessage", "listMessages", "getMessage", "streamMessageEvents", "cancelMessage");
+                "createMessage", "listMessages", "getMessage", "streamMessageEvents", "cancelMessage", "putModelKey",
+                "deleteModelKey");
         assertThat(operations).flatExtracting(Operation::ids).contains(new PathId("key_id", "key_", 64),
-                new PathId("conversation_id", "conv_", 64), new PathId("message_id", "msg_", 64));
+                new PathId("conversation_id", "conv_", 64), new PathId("message_id", "msg_", 64),
+                new PathName("provider", 32));
     }
 
     @ParameterizedTest
@@ -249,9 +321,10 @@ class PathIdsTest {
         assertThat(ANSWERS.calls).isEmpty();
         assertThat(messages.leaseLooks).isEmpty();
         assertThat(messages.pageReads).isEmpty();
+        assertThat(TestApi.MODEL_KEYS.calls).isEmpty();
     }
 
-    /** The longest ID the schema allows passes the rule and is looked up; none of these exists, so each is missing. */
+    /** The longest ID or name the schema allows passes the rule and is looked up; none of these exists, so each is missing. */
     @ParameterizedTest
     @MethodSource("longestIds")
     void theLongestIdIsLookedUp(Call call) throws Exception {

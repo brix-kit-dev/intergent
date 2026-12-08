@@ -1,5 +1,8 @@
 package aie.core.tenancy.api;
 
+import java.util.Arrays;
+import java.util.Optional;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
@@ -39,6 +42,44 @@ public final class ModelKey {
     /** The key's last four characters. */
     public String last4() {
         return key.substring(key.length() - 4);
+    }
+
+    /**
+     * What the key is when its shape shows it is not an API key (ADR-0002 decision 2), or empty. The engine takes only an
+     * API key from the provider's console, never a token of a sign-in to a subscription. Only shapes that tell themselves
+     * apart are refused here; a key that its provider does not take is found by trying it (point 53-4).
+     */
+    public Optional<NotAnApiKey> notAnApiKey() {
+        return Arrays.stream(NotAnApiKey.values()).filter(kind -> kind.shape.test(key)).findFirst();
+    }
+
+    /** The kinds of key whose shape shows they are not an API key. */
+    public enum NotAnApiKey {
+        /**
+         * Anthropic's OAuth tokens: sk-ant-oat01-..., which a sign-in to a Claude subscription gives, and the refresh
+         * token sk-ant-ort01-... that comes with it.
+         */
+        OAUTH_TOKEN("an OAuth token", key -> key.startsWith("sk-ant-oat") || key.startsWith("sk-ant-ort")),
+        /** Anthropic's admin key, sk-ant-admin01-..., which manages an organization and calls no model. */
+        ADMIN_KEY("an admin key", key -> key.startsWith("sk-ant-admin")),
+        /**
+         * A JSON Web Token, which sign-ins give: its header is a JSON object, so its base64url starts with eyJ, and a dot
+         * ends it. No provider's API key has this shape.
+         */
+        JWT("a JWT", key -> key.startsWith("eyJ") && key.indexOf('.') > 0);
+
+        private final String description;
+        private final Predicate<String> shape;
+
+        NotAnApiKey(String description, Predicate<String> shape) {
+            this.description = description;
+            this.shape = shape;
+        }
+
+        /** The kind, as a sentence names it: an OAuth token, an admin key, a JWT. */
+        public String description() {
+            return description;
+        }
     }
 
     /** Never the key. */

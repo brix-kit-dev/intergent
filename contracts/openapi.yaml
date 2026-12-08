@@ -23,6 +23,8 @@ tags:
     description: Reading a streamed answer again.
   - name: usage
     description: What an application's model calls used and cost.
+  - name: model-keys
+    description: An application's own API keys at the model providers.
 security:
   - apiKey: []
 
@@ -514,6 +516,110 @@ paths:
         "429":
           $ref: "#/components/responses/RateLimited"
 
+  /v1/model-keys:
+    parameters:
+      - $ref: "#/components/parameters/EngineVersion"
+      - $ref: "#/components/parameters/Traceparent"
+      - $ref: "#/components/parameters/OnBehalfOf"
+    get:
+      operationId: listModelKeys
+      summary: Read the application's own model keys in use, by provider.
+      description: |
+        Each provider has one key in use at most. A key never comes back, only its last four characters.
+      tags: [model-keys]
+      x-callers: [server]
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page of keys, in the order of their providers.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelKeyList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /v1/model-keys/{provider}:
+    parameters:
+      - $ref: "#/components/parameters/EngineVersion"
+      - $ref: "#/components/parameters/Traceparent"
+      - $ref: "#/components/parameters/OnBehalfOf"
+      - $ref: "#/components/parameters/Provider"
+    put:
+      operationId: putModelKey
+      summary: Place the application's own API key for a provider, or replace the one in use.
+      description: |
+        The key is for the engine to call the provider's models for the application, on the application's own account
+        at the provider. The cell's region names the providers that take an application's key; any other provider is
+        `not_found`. Only an API key is taken: a token of a subscription sign-in, an admin key or a JWT is
+        `model_key_rejected`. `attestation_version` names the text of `x-model-key-attestation` that the application's
+        owner confirmed, and must be the current one. A replaced key is wiped at once.
+      tags: [model-keys]
+      x-callers: [server]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutModelKeyRequest"
+      responses:
+        "200":
+          description: The key in use, without the key itself.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelKey"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ModelKeyRejected"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    delete:
+      operationId: deleteModelKey
+      summary: Remove the application's own API key for a provider.
+      description: |
+        The key is wiped at once. Without a key in use for the provider, `not_found`. A key of a provider that the
+        cell's region no longer takes can still be removed.
+      tags: [model-keys]
+      x-callers: [server]
+      responses:
+        "204":
+          description: The application has no key for the provider now.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
 # Every SSE event by name. The SSE `event` field holds the name and `data` holds the JSON payload.
 # Each event has an increasing SSE `id`, and every message ends with exactly one ending event.
 x-stream-events:
@@ -537,6 +643,16 @@ x-stream-events:
     $ref: "#/components/schemas/MessageCancelledEvent"
   error:
     $ref: "#/components/schemas/Problem"
+
+# The text that an application's owner confirms before placing a model key (ADR-0002). A product shows it as it is, or a
+# faithful translation of it. A new text gets a new version, and PutModelKeyRequest takes only the current one.
+x-model-key-attestation:
+  version: "2026-12-08"
+  intro: "By placing this key, you confirm that:"
+  statements:
+    - "You authorize the engine to use this key to call the provider on your behalf, only to run the engine's assistants for your application."
+    - "Your organization uses the provider's API under the provider's standard API terms, and has not opted in to letting the provider use your data to train its models."
+    - "You are responsible for all activity under this key, as the provider's terms say."
 
 components:
   securitySchemes:
@@ -650,6 +766,12 @@ components:
         type: string
         maxLength: 64
       example: "2026-12-01T00:00:00+09:00"
+    Provider:
+      name: provider
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/Provider"
 
   headers:
     RequestId:
@@ -737,6 +859,15 @@ components:
         application/problem+json:
           schema:
             $ref: "#/components/schemas/Problem"
+    ModelKeyRejected:
+      description: "`model_key_rejected`"
+      headers:
+        Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
     RateLimited:
       description: "`rate_limited`"
       headers:
@@ -763,6 +894,12 @@ components:
       type: string
       pattern: "^key_[0-9A-Za-z]+$"
       maxLength: 64
+    Provider:
+      type: string
+      description: A model provider, by the name of its adapter in the cell's region, such as `anthropic`.
+      pattern: "^[a-z][a-z0-9-]{0,31}$"
+      maxLength: 32
+      example: anthropic
     EndUserId:
       type: string
       pattern: "^eu_[0-9A-Za-z]+$"
@@ -810,6 +947,7 @@ components:
         - output_blocked
         - model_failed
         - stream_interrupted
+        - model_key_rejected
 
     Problem:
       type: object
@@ -1192,3 +1330,55 @@ components:
           type: string
           x-extensible-enum: [USD]
           description: Its currency, by the ISO 4217 code. Costs are in US dollars, as the providers price their models.
+
+    PutModelKeyRequest:
+      type: object
+      required: [api_key, attestation_version]
+      properties:
+        api_key:
+          type: string
+          format: password
+          writeOnly: true
+          description: |
+            The provider's API key, as the provider issued it: 20 to 512 printable ASCII characters without spaces. The
+            engine keeps it encrypted, and never shows it again or repeats it in an error.
+          minLength: 20
+          maxLength: 512
+          pattern: "^[!-~]+$"
+        attestation_version:
+          type: string
+          description: The `version` of `x-model-key-attestation` that the application's owner confirmed. Only the current one is taken.
+          pattern: '^\d{4}-\d{2}-\d{2}$'
+          example: "2026-12-08"
+
+    ModelKey:
+      type: object
+      description: An application's own API key at a provider, as far as it may be shown.
+      required: [provider, last4, status, created_at]
+      properties:
+        provider:
+          $ref: "#/components/schemas/Provider"
+        last4:
+          type: string
+          description: The last four characters of the key, to tell it apart from another.
+          example: x7Qa
+        status:
+          type: string
+          description: "`active`: the key is in use for the provider."
+          x-extensible-enum: [active]
+        created_at:
+          type: string
+          format: date-time
+          description: When the key was placed.
+
+    ModelKeyList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelKey"
+        next_cursor:
+          type: [string, "null"]
+          description: Pass it as `cursor` for the next page. `null` on the last page.

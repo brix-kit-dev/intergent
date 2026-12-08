@@ -51,7 +51,8 @@ class RequestTextTest {
     private static final Set<String> METHODS = Set.of("get", "put", "post", "delete", "patch", "head", "options", "trace");
     private static final Pattern PATH_PARAMETER = Pattern.compile("\\{([^}]+)}");
     /** A well-formed value for each path parameter of the contract. */
-    private static final Map<String, String> PATH_VALUES = Map.of("conversation_id", "conv_1", "message_id", "msg_1", "key_id", "key_1");
+    private static final Map<String, String> PATH_VALUES = Map.of("conversation_id", "conv_1", "message_id", "msg_1", "key_id", "key_1",
+            "provider", "anthropic");
     /** A page the stand-in site key lists, for the operation that takes no credential but a site key. */
     private static final String PAGE = "https://shop.example.com";
     /** A body for each operation that passes every check and holds every string of the operation's schema. */
@@ -63,7 +64,9 @@ class RequestTextTest {
                             "eu_1", SessionTokens.IdentityLevel.ANONYMOUS, List.of(), Map.of(), null)).token() + "\"}",
             "createApiKey", "{\"name\":\"ci\",\"expires_at\":\"2099-01-01T00:00:00Z\"}",
             "createConversation", "{\"external_user_id\":\"host-user-1\",\"locale\":\"ja-JP\"}",
-            "createMessage", "{\"text\":\"Hi\",\"locale\":\"ja-JP\",\"data_class\":\"internal\"}");
+            "createMessage", "{\"text\":\"Hi\",\"locale\":\"ja-JP\",\"data_class\":\"internal\"}",
+            "putModelKey", "{\"api_key\":\"" + FakeModelKeys.anthropic(37) + "\",\"attestation_version\":\""
+                    + ModelKeysControllerTest.ATTESTATION_VERSION + "\"}");
     /** The strings that are credentials, as operation and path. Wrong in any way, a credential reads as unknown. */
     private static final Set<String> CREDENTIALS = Set.of("createAnonymousSession: site_key");
     /** Stands in a path for every value of a map, such as each value of a session's context. */
@@ -138,6 +141,7 @@ class RequestTextTest {
         END_USERS.calls.clear();
         CONVERSATIONS.calls.clear();
         ANSWERS.calls.clear();
+        TestApi.MODEL_KEYS.reset();
         ANSWERS.outcome = TestApi.StandInAnswers.Outcome.COMPLETED;
     }
 
@@ -293,6 +297,7 @@ class RequestTextTest {
         assertThat(END_USERS.calls).as("no end user is made").isEmpty();
         assertThat(CONVERSATIONS.calls).as("no conversation is started").isEmpty();
         assertThat(ANSWERS.calls).as("nothing is asked").isEmpty();
+        assertThat(TestApi.MODEL_KEYS.calls).as("no model key is placed").isEmpty();
     }
 
     /** So that a contract this test cannot read fails here, rather than leaving the tests below with nothing to call. */
@@ -300,7 +305,8 @@ class RequestTextTest {
     void theContractNamesTheStringsOfItsBodies() throws IOException {
         assertThat(texts().map(Text::field).distinct()).contains("createSession: external_user_id", "createSession: scopes[0]",
                 "createSession: context.*", "createAnonymousSession: site_key", "createApiKey: name", "createApiKey: expires_at",
-                "createConversation: external_user_id", "createMessage: text", "createMessage: locale");
+                "createConversation: external_user_id", "createMessage: text", "createMessage: locale",
+                "putModelKey: api_key", "putModelKey: attestation_version");
         assertThat(texts().map(Text::field).distinct().filter(CREDENTIALS::contains)).containsExactlyInAnyOrderElementsOf(CREDENTIALS);
     }
 

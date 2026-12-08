@@ -11,6 +11,7 @@ import ch.qos.logback.classic.util.LogbackMDCAdapter;
 import ch.qos.logback.core.LayoutBase;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -108,6 +109,32 @@ class RedactingEncoderTest {
 
         assertThat(written).isEqualTo("[] Trace " + trace + " of " + message + ", call [phone], card [card]\n");
         assertThat(RedactingEncoder.redacted("[" + trace + "] [" + message + "]")).isEqualTo("[" + trace + "] [" + message + "]");
+    }
+
+    /**
+     * Point 53-2-2: a model provider's key is masked after its kind, wherever in the line it is, in a message as in JSON,
+     * and the rest of the line stays as it was. No failure here prints a key.
+     */
+    @Test
+    void aModelProvidersKeyIsMaskedAfterItsKind() {
+        for (String key : List.of(FakeModelKeys.anthropic(1), FakeModelKeys.openAi("proj", 2), FakeModelKeys.openAiLegacy(3))) {
+            String line = RedactingEncoder.redacted("Placed " + key + " for ten_01M7YY1PBACFPRW1AVJ5VG4S9M: {\"api_key\":\""
+                    + key + "\"}");
+
+            assertThat(line.contains(key)).as("the key is in the line").isFalse();
+            assertThat(line).startsWith("Placed sk-").endsWith("-<masked>\"}").contains(" for ten_01M7YY1PBACFPRW1AVJ5VG4S9M: ");
+        }
+        assertThat(RedactingEncoder.redacted("Placed " + FakeModelKeys.anthropic(4) + ".")).isEqualTo("Placed sk-ant-api03-<masked>.");
+        assertThat(RedactingEncoder.redacted("Placed " + FakeModelKeys.openAiLegacy(5) + ".")).isEqualTo("Placed sk-<masked>.");
+    }
+
+    /** Words that hold sk- but are no key stay as they are. */
+    @Test
+    void whatOnlyLooksLikeAModelKeyStays() {
+        for (String text : List.of("task-scheduler-thread-pool-executor-1", "disk-space-health-indicator-auto-configuration",
+                "sk-ant-api03-<masked>", "sk-proj-short")) {
+            assertThat(RedactingEncoder.redacted(text)).isEqualTo(text);
+        }
     }
 
     /** A header the encoder writes first is masked as well. */

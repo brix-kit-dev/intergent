@@ -51,7 +51,8 @@ class CallersTest {
     private static final Path CONTRACT = Path.of("../../contracts/openapi.yaml");
     private static final Set<String> METHODS = Set.of("get", "put", "post", "delete", "patch", "head", "options", "trace");
     /** A well-formed value for each path parameter of the contract. */
-    private static final Map<String, String> PATH_VALUES = Map.of("conversation_id", "conv_1", "message_id", "msg_1", "key_id", "key_1");
+    private static final Map<String, String> PATH_VALUES = Map.of("conversation_id", "conv_1", "message_id", "msg_1", "key_id", "key_1",
+            "provider", "anthropic");
     private static final Pattern PATH_PARAMETER = Pattern.compile("\\{([^}]+)}");
     /** An origin a page on a host's site may have. */
     private static final String PAGE = "https://shop.example.com";

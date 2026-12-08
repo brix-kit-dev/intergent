@@ -331,6 +331,27 @@ class ModelKeysTest {
         assertThat(keys.place(owner, "a".repeat(32), key, "2028-02-29").provider()).isEqualTo("a".repeat(32));
     }
 
+    /**
+     * Point 53-2-2, ADR-0002 decision 2: a key whose shape shows it is not an API key is not placed, whoever asks, and
+     * nothing of it is kept. The message names its kind, never the key. The api refuses it before it gets here.
+     */
+    @Test
+    void aKeyThatIsNoApiKeyIsNotPlaced() throws SQLException {
+        Owner owner = newApplication();
+        keys.place(owner, ANTHROPIC, key(20), ATTESTED);
+
+        assertThatThrownBy(() -> keys.place(owner, ANTHROPIC, ModelKey.of(FakeModelKeys.anthropic("oat01", 21)), ATTESTED))
+                .isInstanceOf(IllegalArgumentException.class).hasMessage("Only an API key is placed, not an OAuth token");
+        assertThatThrownBy(() -> keys.place(owner, ANTHROPIC, ModelKey.of(FakeModelKeys.anthropic("ort01", 22)), ATTESTED))
+                .isInstanceOf(IllegalArgumentException.class).hasMessage("Only an API key is placed, not an OAuth token");
+        assertThatThrownBy(() -> keys.place(owner, ANTHROPIC, ModelKey.of(FakeModelKeys.anthropic("admin01", 23)), ATTESTED))
+                .isInstanceOf(IllegalArgumentException.class).hasMessage("Only an API key is placed, not an admin key");
+        assertThatThrownBy(() -> keys.place(owner, ANTHROPIC, ModelKey.of(FakeModelKeys.jwt(24)), ATTESTED))
+                .isInstanceOf(IllegalArgumentException.class).hasMessage("Only an API key is placed, not a JWT");
+        assertThat(opensTo(owner, ANTHROPIC, key(20))).as("the key in use stays").isTrue();
+        assertThat(rows(owner)).containsExactly("anthropic " + key(20).last4() + " sealed in use");
+    }
+
     /** engine_app may wipe a key and end its row, and nothing else: no row moves, loses its record, or goes. */
     @Test
     void engineAppMayOnlyWipeAKey() {

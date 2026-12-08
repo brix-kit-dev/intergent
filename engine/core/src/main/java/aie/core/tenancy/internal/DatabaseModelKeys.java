@@ -103,6 +103,9 @@ public final class DatabaseModelKeys implements ModelKeys {
         if (!isDate(attestedVersion)) {
             throw new IllegalArgumentException("An attestation's version is a date such as 2026-12-08");
         }
+        key.notAnApiKey().ifPresent(kind -> {
+            throw new IllegalArgumentException("Only an API key is placed, not " + kind.description());
+        });
         String modelKeyId = Ids.next("mkey");
         String sealed = seal(caller.tenantId(), caller.applicationId(), provider, modelKeyId, key);
         Instant createdAt = database.inTenantTx(caller.tenantId(), tx -> {

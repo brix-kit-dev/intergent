@@ -17,6 +17,10 @@ import aie.core.tenancy.api.EndUsers;
 import aie.core.tenancy.api.IdempotencyKeys;
 import aie.core.tenancy.api.LowerTenants;
 import aie.core.tenancy.api.LowerTenants.Acting;
+import aie.core.tenancy.api.ModelKey;
+import aie.core.tenancy.api.ModelKeyProviders;
+import aie.core.tenancy.api.ModelKeys;
+import aie.core.tenancy.api.ModelKeys.PlacedKey;
 import aie.core.tenancy.api.SessionTokens;
 import aie.core.tenancy.api.SiteKeyLookup;
 import aie.core.tenancy.internal.SignedSessionTokens;
@@ -44,6 +48,7 @@ import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -130,6 +135,72 @@ final class TestApi {
 
     /** The usage reports of the web layer without a database (M3-6-4), which a test may tell what to answer. */
     static final StandInUsage USAGE = new StandInUsage();
+
+    /** The applications' own model keys of the web layer without a database (point 53-2-2). */
+    static final StandInModelKeys MODEL_KEYS = new StandInModelKeys();
+
+    /** The providers the tests' pack takes a tenant's key for, as the api finds them in its pack: anthropic alone. */
+    static final ModelKeyProviders TENANT_KEY_PROVIDERS = RegionPacks.read(REGION).tenantKeyProviders()::contains;
+
+    /**
+     * Keeps the keys placed in memory, by tenant, application and provider, and remembers every call without its key.
+     * Unlike the real keys it refuses nothing, so a test sees what the controller lets through. It lists the keys in the
+     * reverse order of their providers, so a test sees the controller put them in order.
+     */
+    static final class StandInModelKeys implements ModelKeys {
+
+        final List<String> calls = new CopyOnWriteArrayList<>();
+        private final Map<String, Placed> inUse = new ConcurrentHashMap<>();
+        private final AtomicInteger placedSoFar = new AtomicInteger();
+
+        /** A key in use, with what the real keys keep with it. */
+        record Placed(PlacedKey shown, ModelKey key, String attestedVersion, String placedBy) {
+        }
+
+        @Override
+        public synchronized PlacedKey place(Owner caller, String provider, ModelKey key, String attestedVersion) {
+            calls.add("place " + caller.tenantId() + "/" + caller.applicationId() + " " + provider);
+            PlacedKey shown = new PlacedKey("mkey_test" + placedSoFar.incrementAndGet(), provider, key.last4(), Instant.now());
+            inUse.put(at(caller.tenantId(), caller.applicationId(), provider), new Placed(shown, key, attestedVersion, caller.keyId()));
+            return shown;
+        }
+
+        @Override
+        public synchronized boolean remove(Owner caller, String provider) {
+            calls.add("remove " + caller.tenantId() + "/" + caller.applicationId() + " " + provider);
+            return inUse.remove(at(caller.tenantId(), caller.applicationId(), provider)) != null;
+        }
+
+        @Override
+        public List<PlacedKey> list(Owner caller) {
+            calls.add("list " + caller.tenantId() + "/" + caller.applicationId());
+            String application = at(caller.tenantId(), caller.applicationId(), "");
+            return inUse.entrySet().stream()
+                    .filter(placed -> placed.getKey().startsWith(application))
+                    .map(placed -> placed.getValue().shown())
+                    .sorted(Comparator.comparing(PlacedKey::provider).reversed())
+                    .toList();
+        }
+
+        @Override
+        public Optional<ModelKey> open(String tenantId, String applicationId, String provider) {
+            return Optional.ofNullable(inUse.get(at(tenantId, applicationId, provider))).map(Placed::key);
+        }
+
+        /** The key in use for a provider, with what was kept with it, or empty. */
+        Optional<Placed> placed(String tenantId, String applicationId, String provider) {
+            return Optional.ofNullable(inUse.get(at(tenantId, applicationId, provider)));
+        }
+
+        private static String at(String tenantId, String applicationId, String provider) {
+            return tenantId + "/" + applicationId + "/" + provider;
+        }
+
+        void reset() {
+            calls.clear();
+            inUse.clear();
+        }
+    }
 
     /**
      * Reports what a test set, or a window of November 2026 without any use, and remembers whom it was asked for and with
@@ -313,6 +384,8 @@ final class TestApi {
             context.registerBean(Tracing.class, () -> new PortTracing(telemetry));
             context.registerBean(TaskGate.class, () -> gate);
             context.registerBean(UsageReports.class, () -> USAGE);
+            context.registerBean(ModelKeys.class, () -> MODEL_KEYS);
+            context.registerBean(ModelKeyProviders.class, () -> TENANT_KEY_PROVIDERS);
             context.registerBean(StreamLimit.class, () -> streams);
             context.registerBean(ApiKeyLookup.class, () -> keys);
             context.registerBean(ApiKeyManagement.class, () -> management);

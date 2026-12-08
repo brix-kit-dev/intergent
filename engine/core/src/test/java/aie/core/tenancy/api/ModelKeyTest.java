@@ -3,11 +3,13 @@ package aie.core.tenancy.api;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Named.named;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 /**
@@ -58,6 +60,53 @@ class ModelKeyTest {
                 named("a NUL inside", KEY.substring(0, 20) + "\0" + KEY.substring(20)),
                 named("a letter beyond ASCII", KEY.substring(0, 20) + "é" + KEY.substring(20)),
                 named("a full-width letter", KEY.substring(0, 20) + "Ａ" + KEY.substring(20)));
+    }
+
+    /** In the form of a JSON Web Token: a header, a body and a signature, each in base64url, with a dot between. */
+    private static final String JWT = "eyJ" + "hbGciOiJSUzI1NiJ9" + "." + "eyJzdWIiOiIxIn0" + "." + "Ab1_-".repeat(9);
+
+    static Stream<Arguments> notApiKeys() {
+        return Stream.of(
+                arguments(named("Anthropic's OAuth token", "sk-" + "ant-" + "oat01-" + "Ab1_-".repeat(19)),
+                        ModelKey.NotAnApiKey.OAUTH_TOKEN, "an OAuth token"),
+                arguments(named("Anthropic's OAuth refresh token", "sk-" + "ant-" + "ort01-" + "Ab1_-".repeat(19)),
+                        ModelKey.NotAnApiKey.OAUTH_TOKEN, "an OAuth token"),
+                arguments(named("Anthropic's admin key", "sk-" + "ant-" + "admin01-" + "Ab1_-".repeat(19)),
+                        ModelKey.NotAnApiKey.ADMIN_KEY, "an admin key"),
+                arguments(named("a JWT", JWT), ModelKey.NotAnApiKey.JWT, "a JWT"),
+                arguments(named("a JWT without its signature", JWT.substring(0, JWT.lastIndexOf('.') + 1)),
+                        ModelKey.NotAnApiKey.JWT, "a JWT"));
+    }
+
+    /** Point 53-2-2, ADR-0002 decision 2: the shapes that tell themselves apart as no API key, each by its kind. */
+    @ParameterizedTest
+    @MethodSource("notApiKeys")
+    void aKeyWhoseShapeShowsItIsNoApiKeySaysWhatItIs(String given, ModelKey.NotAnApiKey kind, String description) {
+        assertThat(ModelKey.of(given).notAnApiKey()).contains(kind);
+        assertThat(kind.description()).isEqualTo(description);
+    }
+
+    static Stream<Named<String>> mayBeApiKeys() {
+        return Stream.of(
+                named("Anthropic's API key", KEY),
+                named("another form of Anthropic's key", "sk-" + "ant-" + "api04-" + "Ab1_-".repeat(19)),
+                named("OpenAI's project key", "sk-" + "proj-" + "Ab1_-".repeat(30)),
+                named("OpenAI's service account key", "sk-" + "svcacct-" + "Ab1_-".repeat(30)),
+                named("OpenAI's older key", "sk-" + "Ab1C2".repeat(10)),
+                named("OpenAI's admin key, whose shape OpenAI does not document", "sk-" + "admin-" + "Ab1_-".repeat(30)),
+                named("a key with eyJ and no dot", "eyJ" + "Ab1_-".repeat(10)),
+                named("a key with eyJ inside", "sk-" + "ant-" + "api03-" + "eyJ." + "Ab1_-".repeat(19)),
+                named("a key with OAuth's prefix inside", "x-sk-" + "ant-" + "oat01-" + "Ab1_-".repeat(19)));
+    }
+
+    /**
+     * Anything else may be an API key, so it is not refused by its shape: a provider's key that is none is found by
+     * trying it (point 53-4). OpenAI's kinds of key are not told apart by their shapes at all.
+     */
+    @ParameterizedTest
+    @MethodSource("mayBeApiKeys")
+    void anyOtherKeyMayBeAnApiKey(String given) {
+        assertThat(ModelKey.of(given).notAnApiKey()).isEmpty();
     }
 
     /** The message never holds what was given, since that may be a key with a space too many. */

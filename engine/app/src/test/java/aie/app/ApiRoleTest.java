@@ -365,6 +365,81 @@ class ApiRoleTest {
         assertThat(revoke(first.keyId(), third.key())).isEqualTo(404);
     }
 
+    /** A request to the model keys with this server key, and a body, or none. */
+    private static HttpResponse<String> modelKeys(String method, String path, String key, String body) throws Exception {
+        HttpRequest.Builder request = at(path).header("Authorization", "Bearer " + key);
+        if (body == null) {
+            request.method(method, BodyPublishers.noBody());
+        } else {
+            request.header("Content-Type", "application/json").method(method, BodyPublishers.ofString(body));
+        }
+        return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static String placing(String modelKey) {
+        return "{\"api_key\":\"" + modelKey + "\",\"attestation_version\":\"" + ModelKeysControllerTest.ATTESTATION_VERSION + "\"}";
+    }
+
+    /** What each row of the application's model keys keeps, the ended ones first, as the superuser reads them. */
+    private static List<String> modelKeyRows(String application) throws Exception {
+        return TestDatabase.firstColumn(DATABASE, """
+                SELECT concat_ws(' ', provider, last4, attested_version, attested_by,
+                    CASE WHEN sealed IS NULL THEN 'wiped' ELSE 'sealed' END,
+                    CASE WHEN ended_at IS NULL THEN 'in use' ELSE 'ended' END)
+                FROM engine.tenancy_model_keys WHERE application_id = '%s'
+                ORDER BY ended_at IS NULL, created_at
+                """.formatted(application));
+    }
+
+    /**
+     * Point 53-2-2 on the real database and the tests' pack, which takes a tenant's key for anthropic alone: an
+     * application places its own key, replaces it, lists it and removes it. Each row keeps the caller's server key and the
+     * attestation's version, and only the key in use is sealed. A provider the pack does not take is not found, and a
+     * key that is no API key is rejected, both before anything is stored. Another application of the tenant sees none of
+     * it. A key never comes back.
+     */
+    @Test
+    void anApplicationPlacesReplacesListsAndRemovesItsOwnModelKey() throws Exception {
+        Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
+        String tenant = provisioning.createTenant("jp1", null);
+        String application = provisioning.createApplication(tenant, "test", "internal");
+        IssuedKey caller = provisioning.createKey(tenant, application);
+        IssuedKey neighbour = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "internal"));
+        String first = FakeModelKeys.anthropic(5321);
+        String second = FakeModelKeys.anthropic(5322);
+        String version = ModelKeysControllerTest.ATTESTATION_VERSION;
+
+        HttpResponse<String> placed = modelKeys("PUT", "/v1/model-keys/anthropic", caller.key(), placing(first));
+        HttpResponse<String> replaced = modelKeys("PUT", "/v1/model-keys/anthropic", caller.key(), placing(second));
+
+        assertThat(placed.statusCode()).as(placed.body()).isEqualTo(200);
+        assertThat(replaced.statusCode()).as(replaced.body()).isEqualTo(200);
+        assertThat(placed.body().contains(first) || replaced.body().contains(second)).as("an answer holds a key").isFalse();
+        aie.http.api.model.ModelKey shown = JSON.readValue(replaced.body(), aie.http.api.model.ModelKey.class);
+        assertThat(shown.getProvider() + " " + shown.getLast4() + " " + shown.getStatus())
+                .isEqualTo("anthropic " + second.substring(second.length() - 4) + " active");
+        assertThat(modelKeys("PUT", "/v1/model-keys/openai", caller.key(), placing(first)).statusCode()).isEqualTo(404);
+        assertThat(modelKeys("PUT", "/v1/model-keys/anthropic", caller.key(), placing(FakeModelKeys.anthropic("oat01", 5323)))
+                .statusCode()).isEqualTo(422);
+        assertThat(modelKeyRows(application)).containsExactly(
+                "anthropic " + first.substring(first.length() - 4) + " " + version + " " + caller.keyId() + " wiped ended",
+                "anthropic " + second.substring(second.length() - 4) + " " + version + " " + caller.keyId() + " sealed in use");
+        HttpResponse<String> listed = modelKeys("GET", "/v1/model-keys", caller.key(), null);
+        assertThat(listed.body().contains(second)).as("the list holds the key").isFalse();
+        assertThat(JSON.readValue(listed.body(), aie.http.api.model.ModelKeyList.class).getData())
+                .extracting(aie.http.api.model.ModelKey::getProvider).containsExactly("anthropic");
+        assertThat(JSON.readValue(modelKeys("GET", "/v1/model-keys", neighbour.key(), null).body(),
+                aie.http.api.model.ModelKeyList.class).getData()).isEmpty();
+        assertThat(modelKeys("DELETE", "/v1/model-keys/anthropic", neighbour.key(), null).statusCode()).isEqualTo(404);
+
+        assertThat(modelKeys("DELETE", "/v1/model-keys/anthropic", caller.key(), null).statusCode()).isEqualTo(204);
+
+        assertThat(modelKeyRows(application)).allSatisfy(row -> assertThat(row).endsWith(" wiped ended")).hasSize(2);
+        assertThat(modelKeys("DELETE", "/v1/model-keys/anthropic", caller.key(), null).statusCode()).isEqualTo(404);
+        assertThat(JSON.readValue(modelKeys("GET", "/v1/model-keys", caller.key(), null).body(),
+                aie.http.api.model.ModelKeyList.class).getData()).isEmpty();
+    }
+
     /**
      * Point 36 on the real database: a key ID the contract does not allow is refused, even when it is an issued key's ID
      * with one character more, and that key goes on working until its own ID revokes it.

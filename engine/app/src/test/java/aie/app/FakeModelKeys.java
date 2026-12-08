@@ -1,5 +1,7 @@
 package aie.app;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.Random;
 
 /**
@@ -35,6 +37,17 @@ final class FakeModelKeys {
     /** OpenAI's older form of key, sk- and 48 letters and digits. */
     static String openAiLegacy(long seed) {
         return "sk-" + made(ALPHANUMERIC, 48, seed);
+    }
+
+    /**
+     * A JSON Web Token, as a sign-in gives: a header and a body, each JSON in base64url, and a made-up signature, with a
+     * dot between them (point 53-2-2). No provider takes one as an API key.
+     */
+    static String jwt(long seed) {
+        Base64.Encoder base64url = Base64.getUrlEncoder().withoutPadding();
+        return base64url.encodeToString("{\"alg\":\"RS256\",\"typ\":\"JWT\"}".getBytes(StandardCharsets.UTF_8)) + "."
+                + base64url.encodeToString(("{\"sub\":\"user-" + seed + "\",\"exp\":1893456000}").getBytes(StandardCharsets.UTF_8))
+                + "." + made(URL_SAFE, 86, seed);
     }
 
     private static String made(String alphabet, int length, long seed) {

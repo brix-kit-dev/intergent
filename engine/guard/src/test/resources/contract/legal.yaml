@@ -196,6 +196,7 @@ components:
         - output_blocked
         - model_failed
         - stream_interrupted
+        - model_key_rejected
     Problem:
       type: object
       required: [type, title, status, code]

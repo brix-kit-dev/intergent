@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * A region pack as the api role loads it (blueprint 12.2): the models this region may use, each with what its contract
@@ -32,6 +33,17 @@ record RegionPack(String region, Map<String, ModelSpec> models, Map<String, Map<
         options = Map.copyOf(copied);
         routes = Map.copyOf(routes);
         Objects.requireNonNull(policy, "A region pack has its policy");
+    }
+
+    /**
+     * The providers for which an application may place its own key (ADR-0002 decisions 1 and 8): the adapters of the
+     * models that a tenant may pay for, by their paid_by. Any other provider is not found for a tenant's key.
+     */
+    Set<String> tenantKeyProviders() {
+        return models.values().stream()
+                .filter(model -> model.paidBy().contains(ModelSpec.Payer.TENANT))
+                .map(ModelSpec::adapter)
+                .collect(Collectors.toUnmodifiableSet());
     }
 
     /**

@@ -15,6 +15,8 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -81,6 +83,22 @@ class LogSpotCheckTest {
         return HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
                 .header("Authorization", "Bearer " + key).header("Content-Type", "application/json")
                 .timeout(Duration.ofSeconds(30)).POST(BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** A request to the model keys with the test's server key, and a body, or none. */
+    private static HttpResponse<String> modelKeys(String method, String path, String body) throws Exception {
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                .header("Authorization", "Bearer " + key).timeout(Duration.ofSeconds(30));
+        if (body == null) {
+            request.method(method, BodyPublishers.noBody());
+        } else {
+            request.header("Content-Type", "application/json").method(method, BodyPublishers.ofString(body));
+        }
+        return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static String placing(String modelKey) {
+        return "{\"api_key\":\"" + modelKey + "\",\"attestation_version\":\"" + ModelKeysControllerTest.ATTESTATION_VERSION + "\"}";
     }
 
     /** A conversation of the host's user with this ID. */
@@ -153,6 +171,43 @@ class LogSpotCheckTest {
                 "the key", key);
         assertThat(words.entrySet().stream().filter(word -> logged.contains(word.getValue())).map(Map.Entry::getKey).sorted())
                 .as("what reached the log").isEmpty();
+    }
+
+    /**
+     * Point 53-2-2, S-6: with every logger of Spring, Tomcat and the engine at TRACE, the most an operator could turn on,
+     * an application's own model key reaches no line, neither as it was nor masked: placed, replaced, rejected as no API
+     * key, refused in a body that is not JSON, listed and removed. Spring's lines with bodies are not written
+     * (M3-7-2-3); were one written, the log would mask its key. A failure names what it found, never the value.
+     */
+    @Test
+    void aModelKeyReachesNoLineWithEverythingAtTrace(CapturedOutput output) throws Exception {
+        Map<String, String> keys = Map.of("the first key", FakeModelKeys.anthropic(41), "the second key", FakeModelKeys.anthropic(42),
+                "the OAuth token", FakeModelKeys.anthropic("oat01", 43), "the JWT", FakeModelKeys.jwt(44),
+                "the key in a broken body", FakeModelKeys.anthropic(45));
+        LoggingSystem logging = LoggingSystem.get(getClass().getClassLoader());
+        List<String> loggers = List.of("org.springframework", "org.apache", "aie");
+        List<Integer> statuses = new ArrayList<>();
+        int from = output.getOut().length();
+        loggers.forEach(logger -> logging.setLogLevel(logger, LogLevel.TRACE));
+        try {
+            statuses.add(modelKeys("PUT", "/v1/model-keys/anthropic", placing(keys.get("the first key"))).statusCode());
+            statuses.add(modelKeys("PUT", "/v1/model-keys/anthropic", placing(keys.get("the second key"))).statusCode());
+            statuses.add(modelKeys("PUT", "/v1/model-keys/anthropic", placing(keys.get("the OAuth token"))).statusCode());
+            statuses.add(modelKeys("PUT", "/v1/model-keys/anthropic", placing(keys.get("the JWT"))).statusCode());
+            statuses.add(modelKeys("PUT", "/v1/model-keys/anthropic", "{\"api_key\":\"" + keys.get("the key in a broken body"))
+                    .statusCode());
+            statuses.add(modelKeys("GET", "/v1/model-keys", null).statusCode());
+            statuses.add(modelKeys("DELETE", "/v1/model-keys/anthropic", null).statusCode());
+        } finally {
+            loggers.forEach(logger -> logging.setLogLevel(logger, null));
+        }
+
+        assertThat(statuses).containsExactly(200, 200, 422, 422, 400, 200, 204);
+        String logged = output.getOut().substring(from);
+        assertThat(logged).contains(" TRACE ", "tenancy_model_keys");
+        assertThat(keys.entrySet().stream().filter(each -> logged.contains(each.getValue())).map(Map.Entry::getKey).sorted())
+                .as("what reached the log").isEmpty();
+        assertThat(logged.contains("-<masked>")).as("a masked key reached the log").isFalse();
     }
 
     /**

@@ -20,7 +20,8 @@ public interface ModelKeys {
      *
      * @param provider the adapter of the provider's models in the region pack, such as anthropic
      * @param attestedVersion the version of the attestation's text, a date such as 2026-12-08
-     * @throws IllegalArgumentException for a provider or a version that is not well formed
+     * @throws IllegalArgumentException for a provider or a version that is not well formed, or for a key whose shape
+     *     shows it is not an API key ({@link ModelKey#notAnApiKey()})
      * @throws IllegalStateException when the caller's application does not exist
      */
     PlacedKey place(Owner caller, String provider, ModelKey key, String attestedVersion);

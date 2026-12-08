@@ -22,10 +22,18 @@ import java.util.regex.Pattern;
  * or msg_ with its 26 characters. A run of digits inside one can look like a telephone number, and masked, the ID would
  * no longer lead to its request. A card number or a telephone number is never one of them: it is shorter, and has no
  * prefix.
+ *
+ * <p>A model provider's key that an application placed is masked after its kind, such as sk-ant-api03-, before anything
+ * else is looked at (point 53-2-2, S-6): nothing logs one, and should anything ever do, the line still holds none.
  */
 final class RedactingEncoder extends ContextAwareBase implements Encoder<ILoggingEvent> {
 
     private static final RuleRedaction RULES = new RuleRedaction();
+    /**
+     * A model provider's key, in the shape verify.sh looks for in a build's log, which BuildLogKeysTest holds to every
+     * kind of key the providers make. Its kind stays, so a line still says which kind of key was there.
+     */
+    private static final Pattern MODEL_KEY = Pattern.compile("\\b(sk-(?:[a-z]+[0-9]*-){0,2})[A-Za-z0-9_-]{20,}");
     /** The engine's IDs, which the rules leave alone: trace IDs, and IDs with a prefix and a ULID. */
     private static final Pattern IDS = Pattern.compile(
             "(?<![0-9A-Za-z])(?:[0-9a-f]{32}|[a-z]{2,8}_[0-9A-HJKMNP-TV-Z]{26})(?![0-9A-Za-z])");
@@ -52,16 +60,17 @@ final class RedactingEncoder extends ContextAwareBase implements Encoder<ILoggin
         return charset;
     }
 
-    /** A text with its personal data masked, and the engine's IDs in it as they were. */
+    /** A text with its model keys and personal data masked, and the engine's IDs in it as they were. */
     static String redacted(String text) {
-        Matcher ids = IDS.matcher(text);
-        StringBuilder masked = new StringBuilder(text.length());
+        String keyless = MODEL_KEY.matcher(text).replaceAll("$1<masked>");
+        Matcher ids = IDS.matcher(keyless);
+        StringBuilder masked = new StringBuilder(keyless.length());
         int from = 0;
         while (ids.find()) {
-            masked.append(RULES.redact(text.substring(from, ids.start())).text()).append(ids.group());
+            masked.append(RULES.redact(keyless.substring(from, ids.start())).text()).append(ids.group());
             from = ids.end();
         }
-        return masked.append(RULES.redact(text.substring(from)).text()).toString();
+        return masked.append(RULES.redact(keyless.substring(from)).text()).toString();
     }
 
     @Override
