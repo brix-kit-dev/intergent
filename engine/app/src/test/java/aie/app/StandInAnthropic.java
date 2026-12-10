@@ -17,8 +17,11 @@ import tools.jackson.databind.json.JsonMapper;
  * Anthropic's Messages API on a local port, for the tests that wire the engine to Claude (M3-9-3). It answers every
  * request with the same short stream and the usage it counts, and keeps what each request sent; or, for a model it is
  * told is gone, with Anthropic's 404 for a model it does not have. It lists its models too, for a check of a tenant's key
- * (point 53-4-2-1): to any key but one with {@link #REFUSED} in it, which gets Anthropic's 401. The adapter's own contract
- * tests (A-9) run against a fuller fake in its module.
+ * (point 53-4-2-1): to any key but one with {@link #REFUSED} in it, which gets Anthropic's 401, one with {@link #FAILING},
+ * which gets a 500, or one with {@link #LIMITED}, which gets a 429 that asks to wait {@link #LIMITED_WAIT} seconds (point
+ * 53-4-2-2). Each of these errors quotes the key in its message, as a provider may (OpenAI's 401 quotes a part of it),
+ * so that a test sees no message reach a log or an answer. The adapter's own contract tests (A-9) run against a fuller
+ * fake in its module.
  */
 final class StandInAnthropic implements AutoCloseable {
 
@@ -28,6 +31,12 @@ final class StandInAnthropic implements AutoCloseable {
     static final long OUTPUT_TOKENS = 4;
     /** A key with this in it is one the stand-in refuses to list its models for. */
     static final String REFUSED = "-refused-";
+    /** A key with this in it is one the stand-in fails to list its models for, as a provider with an error of its own. */
+    static final String FAILING = "-failing-";
+    /** A key with this in it is one the stand-in lists no models for, as a provider that limits its calls. */
+    static final String LIMITED = "-limited-";
+    /** The seconds the stand-in asks a key with {@link #LIMITED} in it to wait, in its Retry-After. */
+    static final int LIMITED_WAIT = 23;
     /** Its list of models, the first of them, as Anthropic's API lists them. */
     private static final String MODELS = "{\"data\":[{\"type\":\"model\",\"id\":\"claude-haiku-5-5\",\"display_name\":"
             + "\"Claude Haiku 5.5\",\"created_at\":\"2026-01-01T00:00:00Z\"}],\"has_more\":true,"
@@ -63,10 +72,14 @@ final class StandInAnthropic implements AutoCloseable {
                         exchange.getRequestHeaders().getFirst("Anthropic-Version"), body));
                 exchange.getResponseHeaders().set("request-id", "req_stand_in");
                 if (exchange.getRequestMethod().equals("GET") && exchange.getRequestURI().getPath().equals("/v1/models")) {
-                    String key = exchange.getRequestHeaders().getFirst("X-Api-Key");
-                    if (key != null && key.contains(REFUSED)) {
-                        json(exchange, 401, "{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\","
-                                + "\"message\":\"invalid x-api-key\"},\"request_id\":\"req_stand_in\"}");
+                    String key = String.valueOf(exchange.getRequestHeaders().getFirst("X-Api-Key"));
+                    if (key.contains(REFUSED)) {
+                        json(exchange, 401, error("authentication_error", "invalid x-api-key " + key));
+                    } else if (key.contains(FAILING)) {
+                        json(exchange, 500, error("api_error", "Internal server error while listing models for " + key));
+                    } else if (key.contains(LIMITED)) {
+                        exchange.getResponseHeaders().set("retry-after", Integer.toString(LIMITED_WAIT));
+                        json(exchange, 429, error("rate_limit_error", "Too many requests with the key " + key));
                     } else {
                         json(exchange, 200, MODELS);
                     }
@@ -112,6 +125,12 @@ final class StandInAnthropic implements AutoCloseable {
     @Override
     public void close() {
         server.stop(0);
+    }
+
+    /** Anthropic's error of this type, with this message. */
+    private static String error(String type, String message) {
+        return "{\"type\":\"error\",\"error\":{\"type\":\"" + type + "\",\"message\":\"" + message
+                + "\"},\"request_id\":\"req_stand_in\"}";
     }
 
     /** An answer of JSON: an error, or the list of models. */

@@ -565,6 +565,12 @@ paths:
         `not_found`. Only an API key is taken: a token of a subscription sign-in, an admin key or a JWT is
         `model_key_rejected`. `attestation_version` names the text of `x-model-key-attestation` that the application's
         owner confirmed, and must be the current one. A replaced key is wiped at once.
+
+        Before the engine places a key, it asks the provider whether it takes it, with the provider's free call that
+        lists its models, which takes up to 10 seconds. A key the provider refuses is `model_key_rejected`. When the
+        provider could not check it now, as when it fails or limits its calls, the answer is `model_unavailable`; when
+        the application's tenant has as many model calls under way as it may have at once, `rate_limited`. Both say in
+        `Retry-After` when to place the key again. In each of these cases nothing is placed, and the key in use stays.
       tags: [model-keys]
       x-callers: [server]
       requestBody:
@@ -595,6 +601,8 @@ paths:
           $ref: "#/components/responses/ModelKeyRejected"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ModelKeyUnchecked"
     delete:
       operationId: deleteModelKey
       summary: Remove the application's own API key for a provider.
@@ -864,6 +872,17 @@ components:
       headers:
         Request-Id:
           $ref: "#/components/headers/RequestId"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    ModelKeyUnchecked:
+      description: "`model_unavailable`: the provider could not check the key now, so it was not placed."
+      headers:
+        Request-Id:
+          $ref: "#/components/headers/RequestId"
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
       content:
         application/problem+json:
           schema:

@@ -4,6 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Named.named;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
+import aie.core.gateway.api.Gateway;
+import aie.core.gateway.api.ModelKeyChecks.KeyCheck;
+import aie.core.gateway.api.ModelKeyChecks.KeyRefused;
+import aie.core.gateway.api.ModelKeyChecks.KeyUnchecked;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.ModelKey;
 import aie.http.api.model.ModelKeyList;
@@ -27,6 +31,7 @@ import java.util.Map;
 import java.util.stream.Stream;
 import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Named;
@@ -47,9 +52,10 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * The model-keys operations (point 53-2-2, ADR-0002 decisions 2 and 4) on the real web stack, with stand-in keys that
- * keep what is placed in memory, and the tests' pack, which takes a tenant's key for anthropic alone. ModelKeysTest keeps
- * the keys on the database, and ApiRoleTest places them through the real api. The keys here are made up when the tests
- * run, and no failure prints one: a key is compared, never shown.
+ * keep what is placed in memory, a stand-in for the providers' checks of a key placed (point 53-4-2-2), which takes every
+ * key unless a test says otherwise, and the tests' pack, which takes a tenant's key for anthropic alone. ModelKeysTest
+ * keeps the keys on the database, and ApiRoleTest places them through the real api and the real check. The keys here
+ * are made up when the tests run, and no failure prints one: a key is compared, never shown.
  */
 @Timeout(30)
 @ExtendWith(QuietOutput.class)
@@ -69,6 +75,8 @@ class ModelKeysControllerTest {
     private static final String LIMIT_RULE = "limit must be a whole number from 1 to 100";
     private static final String CURSOR_RULE = "cursor must be a next_cursor of this list";
     private static final String ONLY_API_KEYS = ", not an API key. Create an API key in the provider's console and place that";
+    private static final String UNCHECKED = "The provider could not check the key now, so it was not placed. Place it again "
+            + "after Retry-After";
 
     private static ConfigurableApplicationContext context;
     private static int port;
@@ -87,6 +95,13 @@ class ModelKeysControllerTest {
     @BeforeEach
     void forgetEarlierKeys() {
         TestApi.MODEL_KEYS.reset();
+        TestApi.KEY_CHECKS.reset();
+    }
+
+    /** The stand-in check is the web layer's in every test class, which finds it taking every key, as no test here left it. */
+    @AfterEach
+    void takeEveryKeyAgain() {
+        TestApi.KEY_CHECKS.reset();
     }
 
     @SuppressWarnings("unchecked")
@@ -163,7 +178,7 @@ class ModelKeysControllerTest {
     /**
      * A key placed comes back as the contract writes a ModelKey: its provider, its last four characters, its status and
      * when it was placed, in UTC, and never the key. The keys keep it with the caller's server key and the attestation's
-     * version.
+     * version. Its provider checked it first, as it was sent, for the caller's tenant (point 53-4-2-2).
      */
     @Test
     void aPlacedKeyComesBackWithoutItself() throws Exception {
@@ -188,6 +203,8 @@ class ModelKeysControllerTest {
         TestApi.StandInModelKeys.Placed kept = TestApi.MODEL_KEYS.placed("ten_test", "app_test", ANTHROPIC).orElseThrow();
         assertThat(kept.attestedVersion()).isEqualTo(ATTESTATION_VERSION);
         assertThat(kept.placedBy()).isEqualTo(TestApi.OWNER.keyId());
+        assertThat(TestApi.KEY_CHECKS.calls).containsExactly("ten_test checks a key for anthropic");
+        assertThat(TestApi.KEY_CHECKS.checked(key)).as("the key checked is the one sent").isTrue();
     }
 
     /** Another key for the provider replaces the one in use, which the keys wipe: one key per provider. */
@@ -263,7 +280,7 @@ class ModelKeysControllerTest {
 
     /**
      * ADR-0002 decisions 1 and 8: a provider the cell's pack does not take a tenant's key for is not found, the pack's
-     * other providers too, and nothing is placed. It is found before the key is looked at.
+     * other providers too, and nothing is placed. It is found before the key is looked at, and no provider is asked.
      */
     @Test
     void aProviderThePackDoesNotTakeIsNotFound() throws Exception {
@@ -272,6 +289,7 @@ class ModelKeysControllerTest {
         }
         assertThat(problem(place("openai", FakeModelKeys.anthropic("oat01", 6)), 404).getCode()).isEqualTo("not_found");
         assertThat(TestApi.MODEL_KEYS.calls).isEmpty();
+        assertThat(TestApi.KEY_CHECKS.calls).isEmpty();
     }
 
     /** A key placed for a provider the pack no longer takes can still be removed. */
@@ -283,7 +301,10 @@ class ModelKeysControllerTest {
         assertThat(page(list("")).getData()).isEmpty();
     }
 
-    /** Blueprint 6.5: with On-Behalf-Of, the keys are those of the lower tenant's application the key acts as. */
+    /**
+     * Blueprint 6.5: with On-Behalf-Of, the keys are those of the lower tenant's application the key acts as, and the
+     * check of a key placed holds a place of the lower tenant's (M3-6-3).
+     */
     @Test
     void onBehalfOfALowerTenantItsApplicationsKeysAreMeant() throws Exception {
         String key = FakeModelKeys.anthropic(8);
@@ -292,6 +313,7 @@ class ModelKeysControllerTest {
         assertThat(place(ANTHROPIC, key, "On-Behalf-Of", "ten_lower").statusCode()).isEqualTo(200);
 
         assertThat(inUse(lower, ANTHROPIC, key)).as("the lower tenant's key is in use").isTrue();
+        assertThat(TestApi.KEY_CHECKS.calls).containsExactly("ten_lower checks a key for anthropic");
         assertThat(page(list("")).getData()).isEmpty();
         assertThat(providers(page(list("", "On-Behalf-Of", "ten_lower")))).containsExactly(ANTHROPIC);
         assertThat(remove(ANTHROPIC).statusCode()).isEqualTo(404);
@@ -309,7 +331,7 @@ class ModelKeysControllerTest {
     /**
      * ADR-0002 decision 2: a key whose shape shows it is not an API key, such as the token of a sign-in to a Claude
      * subscription, is model_key_rejected. The detail names its kind and what to place instead, never the key, and the
-     * key in use stays.
+     * key in use stays. No provider is asked about it (point 53-4-2-2).
      */
     @ParameterizedTest
     @MethodSource("notApiKeys")
@@ -317,6 +339,7 @@ class ModelKeysControllerTest {
         String inUse = FakeModelKeys.anthropic(13);
         assertThat(place(ANTHROPIC, inUse).statusCode()).isEqualTo(200);
         TestApi.MODEL_KEYS.calls.clear();
+        TestApi.KEY_CHECKS.reset();
 
         HttpResponse<String> rejected = place(ANTHROPIC, key);
 
@@ -325,7 +348,93 @@ class ModelKeysControllerTest {
         assertThat(problem.getCode()).isEqualTo("model_key_rejected");
         assertThat(problem.getDetail()).isEqualTo("The key looks like " + kind + ONLY_API_KEYS);
         assertThat(TestApi.MODEL_KEYS.calls).isEmpty();
+        assertThat(TestApi.KEY_CHECKS.calls).isEmpty();
         assertThat(inUse(TestApi.OWNER, ANTHROPIC, inUse)).as("the key in use stays").isTrue();
+    }
+
+    /**
+     * Point 53-4-2-2: a key its provider refuses, with a 401 or a 403, is model_key_rejected. The detail gives the
+     * provider's status and codes as the check found them, never its message or the key, and says what to place instead.
+     * Nothing is placed, and the key in use stays.
+     */
+    @Test
+    void aKeyItsProviderRefusesIsRejectedAndNotPlaced() throws Exception {
+        String inUse = FakeModelKeys.anthropic(23);
+        String refused = FakeModelKeys.anthropic(24);
+        assertThat(place(ANTHROPIC, inUse).statusCode()).isEqualTo(200);
+        TestApi.MODEL_KEYS.calls.clear();
+        TestApi.KEY_CHECKS.answer(new KeyRefused("The service answered 401 (type authentication_error, code none)"));
+
+        HttpResponse<String> rejected = place(ANTHROPIC, refused);
+
+        assertThat(rejected.body().contains(refused)).as("the answer holds the key").isFalse();
+        Problem problem = problem(rejected, 422);
+        assertThat(problem.getCode()).isEqualTo("model_key_rejected");
+        assertThat(problem.getDetail()).isEqualTo("The provider refused the key, so it was not placed: The service answered "
+                + "401 (type authentication_error, code none). Place an API key that the provider takes and that may list its "
+                + "models");
+        assertThat(rejected.headers().firstValue("Retry-After")).isEmpty();
+        assertThat(TestApi.KEY_CHECKS.checked(inUse, refused)).as("the keys checked are the ones sent").isTrue();
+        assertThat(TestApi.MODEL_KEYS.calls).isEmpty();
+        assertThat(inUse(TestApi.OWNER, ANTHROPIC, inUse)).as("the key in use stays").isTrue();
+    }
+
+    static Stream<Arguments> unchecked() {
+        return Stream.of(
+                arguments(named("the wait the provider asked for", new KeyUnchecked(
+                        "The service answered 429 (type rate_limit_error, code none)", Duration.ofSeconds(23))), "23"),
+                arguments(named("no wait asked for", new KeyUnchecked(
+                        "No answer within PT10S: com.anthropic.errors.AnthropicIoException < java.net.SocketTimeoutException",
+                        null)), "30"),
+                arguments(named("a wait of none", new KeyUnchecked("The service answered 503 (type overloaded_error, code none)",
+                        Duration.ZERO)), "0"));
+    }
+
+    /**
+     * Point 53-4 decision 3: a key its provider could not check now is model_unavailable, with the wait the provider asked
+     * for in Retry-After, or 30 seconds without one, as long as a breaker skips a model. Why the check found nothing stays
+     * in the log, since it may name classes of the engine's libraries: the detail says what to do. Nothing is placed, and
+     * the key in use stays.
+     */
+    @ParameterizedTest
+    @MethodSource("unchecked")
+    void aKeyItsProviderCouldNotCheckIsNotPlacedAndComesBackAfterAWait(KeyUnchecked unchecked, String retryAfter)
+            throws Exception {
+        String inUse = FakeModelKeys.anthropic(25);
+        String unplaced = FakeModelKeys.anthropic(26);
+        assertThat(place(ANTHROPIC, inUse).statusCode()).isEqualTo(200);
+        TestApi.MODEL_KEYS.calls.clear();
+        TestApi.KEY_CHECKS.answer(unchecked);
+
+        HttpResponse<String> unavailable = place(ANTHROPIC, unplaced);
+
+        assertThat(unavailable.body().contains(unplaced)).as("the answer holds the key").isFalse();
+        Problem problem = problem(unavailable, 503);
+        assertThat(problem.getCode()).isEqualTo("model_unavailable");
+        assertThat(problem.getDetail()).isEqualTo(UNCHECKED);
+        assertThat(unavailable.headers().allValues("Retry-After")).containsExactly(retryAfter);
+        assertThat(TestApi.KEY_CHECKS.checked(inUse, unplaced)).as("the keys checked are the ones sent").isTrue();
+        assertThat(TestApi.MODEL_KEYS.calls).isEmpty();
+        assertThat(inUse(TestApi.OWNER, ANTHROPIC, inUse)).as("the key in use stays").isTrue();
+    }
+
+    /**
+     * M3-6-3: a tenant with as many model calls under way here as it may have at once gets no check of its key, so the
+     * key is not placed: rate_limited, with the wait of a message that meets the same limit.
+     */
+    @Test
+    void aTenantWithNoPlaceFreeIsRateLimitedAndItsKeyNotPlaced() throws Exception {
+        TestApi.KEY_CHECKS.answer(new Gateway.TooManyCalls());
+
+        HttpResponse<String> limited = place(ANTHROPIC, FakeModelKeys.anthropic(27));
+
+        Problem problem = problem(limited, 429);
+        assertThat(problem.getCode()).isEqualTo("rate_limited");
+        assertThat(problem.getDetail()).isEqualTo("The tenant has as many model calls under way as it may have at once, so "
+                + "the key was not checked or placed. Place it again after Retry-After");
+        assertThat(limited.headers().allValues("Retry-After")).containsExactly("5");
+        assertThat(TestApi.MODEL_KEYS.calls).isEmpty();
+        assertThat(page(list("")).getData()).isEmpty();
     }
 
     static Stream<Named<String>> notKeys() {
@@ -341,7 +450,10 @@ class ModelKeysControllerTest {
                 named("a letter beyond ASCII in the key", body(key.substring(0, 30) + "é" + key.substring(30), ATTESTATION_VERSION)));
     }
 
-    /** The body is checked before the provider and the key's kind, and the detail never repeats the key. */
+    /**
+     * The body is checked before the provider and the key's kind, and before any provider is asked about it; the detail
+     * never repeats the key.
+     */
     @ParameterizedTest
     @MethodSource("notKeys")
     void aKeyThatIsNotWellFormedIsRefusedWithoutBeingRepeated(String body) throws Exception {
@@ -354,6 +466,7 @@ class ModelKeysControllerTest {
             assertThat(problem.getDetail()).isEqualTo(KEY_RULE);
         }
         assertThat(TestApi.MODEL_KEYS.calls).isEmpty();
+        assertThat(TestApi.KEY_CHECKS.calls).isEmpty();
     }
 
     /** A body that is not JSON is refused, and the detail holds nothing of it. */
@@ -367,11 +480,12 @@ class ModelKeysControllerTest {
             assertThat(problem(refused, 400).getCode()).isEqualTo("invalid_request");
         }
         assertThat(TestApi.MODEL_KEYS.calls).isEmpty();
+        assertThat(TestApi.KEY_CHECKS.calls).isEmpty();
     }
 
     /**
      * Only the current text's version of the attestation is taken, so no key is kept without the consent of the text in
-     * the contract. The detail names the current version.
+     * the contract, and no provider is asked about one without it. The detail names the current version.
      */
     @ParameterizedTest
     @ValueSource(strings = {"", "2026-12-07", "2026-12-8", "20261208", "2026-12-08 ", "latest"})
@@ -381,6 +495,7 @@ class ModelKeysControllerTest {
         assertThat(problem.getCode()).isEqualTo("invalid_request");
         assertThat(problem.getDetail()).isEqualTo(VERSION_RULE);
         assertThat(TestApi.MODEL_KEYS.calls).isEmpty();
+        assertThat(TestApi.KEY_CHECKS.calls).isEmpty();
     }
 
     @Test
@@ -390,6 +505,32 @@ class ModelKeysControllerTest {
         assertThat(problem(put(ANTHROPIC, "{\"api_key\":\"" + key + "\"}"), 400).getDetail()).isEqualTo(VERSION_RULE);
         assertThat(problem(put(ANTHROPIC, body(key, null)), 400).getDetail()).isEqualTo(VERSION_RULE);
         assertThat(TestApi.MODEL_KEYS.calls).isEmpty();
+        assertThat(TestApi.KEY_CHECKS.calls).isEmpty();
+    }
+
+    /**
+     * The contract names every answer of placing a key (point 53-4-2-2): a key its provider could not check is 503 with
+     * Retry-After, as a tenant with no place free is 429 with it, and the operation says that the provider is asked first.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void theContractNamesEveryAnswerOfPlacingAKey() throws IOException {
+        Map<String, Object> contract = new Yaml(new SafeConstructor(new LoaderOptions())).load(Files.readString(CONTRACT));
+        Map<String, Object> put = (Map<String, Object>) ((Map<String, Object>) ((Map<String, Object>) contract.get("paths"))
+                .get("/v1/model-keys/{provider}")).get("put");
+        Map<String, Object> answers = (Map<String, Object>) put.get("responses");
+        Map<String, Object> named = (Map<String, Object>) ((Map<String, Object>) contract.get("components")).get("responses");
+
+        assertThat(answers.keySet()).containsExactlyInAnyOrder("200", "400", "401", "403", "404", "422", "429", "503");
+        for (String status : List.of("429", "503")) {
+            String reference = (String) ((Map<String, Object>) answers.get(status)).get("$ref");
+            Map<String, Object> answer = (Map<String, Object>) named.get(reference.substring(reference.lastIndexOf('/') + 1));
+            assertThat(((Map<String, Object>) answer.get("headers")).keySet()).as(status).contains("Retry-After");
+            assertThat((String) answer.get("description")).as(status).contains(status.equals("429") ? "`rate_limited`"
+                    : "`model_unavailable`");
+        }
+        assertThat((String) put.get("description")).contains("asks the provider whether it takes it", "10 seconds",
+                "`model_unavailable`", "`rate_limited`", "`Retry-After`", "nothing is placed");
     }
 
     /** The contract's attestation has a dated version, an opening and the three things the owner confirms (ADR-0002). */
@@ -455,6 +596,7 @@ class ModelKeysControllerTest {
         String replacing = FakeModelKeys.anthropic(20);
         String refused = FakeModelKeys.anthropic("oat01", 21);
         String broken = FakeModelKeys.anthropic(22);
+        String unplaced = FakeModelKeys.anthropic(28);
 
         place(ANTHROPIC, placed);
         place(ANTHROPIC, replacing);
@@ -462,10 +604,15 @@ class ModelKeysControllerTest {
         place("openai", placed);
         put(ANTHROPIC, "{\"api_key\":\"" + broken);
         put(ANTHROPIC, body(broken + " ", ATTESTATION_VERSION));
+        for (KeyCheck answer : List.<KeyCheck>of(new KeyRefused("The service answered 403 (type permission_error, code none)"),
+                new KeyUnchecked("The service answered 500 (type api_error, code none)", null), new Gateway.TooManyCalls())) {
+            TestApi.KEY_CHECKS.answer(answer);
+            place(ANTHROPIC, unplaced);
+        }
         list("");
         remove(ANTHROPIC);
 
-        for (String key : List.of(placed, replacing, refused, broken)) {
+        for (String key : List.of(placed, replacing, refused, broken, unplaced)) {
             assertThat(output.getAll().contains(key)).as("the output holds a key").isFalse();
         }
         assertThat(QuietOutput.MODEL_KEY.matcher(output.getAll()).find()).as("the output holds a model key's shape").isFalse();

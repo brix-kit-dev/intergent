@@ -2,6 +2,7 @@ package aie.app;
 
 import aie.adapters.telemetryotel.OtelTelemetry;
 import aie.core.gateway.api.Gateway;
+import aie.core.gateway.api.ModelKeyChecks;
 import aie.core.gateway.internal.Prompt;
 import aie.core.metering.api.Budgets;
 import aie.core.metering.api.UsageReports;
@@ -156,6 +157,9 @@ final class TestApi {
     /** The providers the tests' pack takes a tenant's key for, as the api finds them in its pack: anthropic alone. */
     static final ModelKeyProviders TENANT_KEY_PROVIDERS = RegionPacks.read(REGION).tenantKeyProviders()::contains;
 
+    /** The providers' checks of the keys that the web layer without a gateway places (point 53-4-2-2). */
+    static final StandInKeyChecks KEY_CHECKS = new StandInKeyChecks();
+
     /**
      * Keeps the keys placed in memory, by tenant, application and provider, and remembers every call without its key.
      * Unlike the real keys it refuses nothing, so a test sees what the controller lets through. It lists the keys in the
@@ -213,6 +217,40 @@ final class TestApi {
         void reset() {
             calls.clear();
             inUse.clear();
+        }
+    }
+
+    /**
+     * Answers every check of a key as a test told it to, or that the provider took the key, and remembers every check by
+     * its tenant and provider. The keys it was asked about are kept apart, to be compared, so that no failure prints one.
+     */
+    static final class StandInKeyChecks implements ModelKeyChecks {
+
+        final List<String> calls = new CopyOnWriteArrayList<>();
+        private final List<String> keys = new CopyOnWriteArrayList<>();
+        private volatile KeyCheck answer = new KeyTaken();
+
+        @Override
+        public KeyCheck checkKey(String tenantId, String provider, String apiKey) {
+            calls.add(tenantId + " checks a key for " + provider);
+            keys.add(apiKey);
+            return answer;
+        }
+
+        /** What every check answers from now on. */
+        void answer(KeyCheck next) {
+            answer = next;
+        }
+
+        /** Whether the keys checked so far are these, in this order, each as it was sent. */
+        boolean checked(String... sent) {
+            return keys.equals(List.of(sent));
+        }
+
+        void reset() {
+            calls.clear();
+            keys.clear();
+            answer = new KeyTaken();
         }
     }
 
@@ -416,6 +454,7 @@ final class TestApi {
             context.registerBean(UsageReports.class, () -> USAGE);
             context.registerBean(ModelKeys.class, () -> MODEL_KEYS);
             context.registerBean(ModelKeyProviders.class, () -> TENANT_KEY_PROVIDERS);
+            context.registerBean(ModelKeyChecks.class, () -> KEY_CHECKS);
             context.registerBean(StreamLimit.class, () -> streams);
             context.registerBean(ApiKeyLookup.class, () -> keys);
             context.registerBean(ApiKeyManagement.class, () -> management);

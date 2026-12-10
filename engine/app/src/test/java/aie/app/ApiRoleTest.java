@@ -97,6 +97,8 @@ class ApiRoleTest {
 
     private static ConfigurableApplicationContext context;
     private static int port;
+    /** Anthropic for the api that most tests share, which checks with it each key that an application places (53-4-2-2). */
+    private static StandInAnthropic claude;
 
     @BeforeAll
     static void createRolesAndStart() throws IOException, InterruptedException {
@@ -104,7 +106,8 @@ class ApiRoleTest {
                         DATABASE, "owner_password=" + TestDatabase.OWNER_PASSWORD, "app_password=" + TestDatabase.APP_PASSWORD)
                 .getExitCode()).isZero();
         assertThat(MigrateRole.run(address(), "--engine.owner.password=" + TestDatabase.OWNER_PASSWORD)).isZero();
-        context = ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.ANTHROPIC_ADDRESS_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING);
+        claude = new StandInAnthropic();
+        context = ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, "--engine.model.anthropic.base.url=" + claude.baseUrl(), TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING);
         port = ((ServletWebServerApplicationContext) context).getWebServer().getPort();
     }
 
@@ -118,7 +121,11 @@ class ApiRoleTest {
 
     @AfterAll
     static void stop() {
-        context.close();
+        try {
+            context.close();
+        } finally {
+            claude.close();
+        }
     }
 
     private static HttpResponse<String> get(String path) throws Exception {
@@ -438,6 +445,59 @@ class ApiRoleTest {
         assertThat(modelKeys("DELETE", "/v1/model-keys/anthropic", caller.key(), null).statusCode()).isEqualTo(404);
         assertThat(JSON.readValue(modelKeys("GET", "/v1/model-keys", caller.key(), null).body(),
                 aie.http.api.model.ModelKeyList.class).getData()).isEmpty();
+    }
+
+    /**
+     * Point 53-4-2-2 on the real database, with the real adapter of the tests' pack and Anthropic's stand-in: a key is
+     * placed only once Anthropic listed its models for it, asked with that key alone. A key it refuses is
+     * model_key_rejected, with its status and codes but none of its message, which quotes the key; one it fails on or
+     * limits is model_unavailable, with the wait it asked for, or 30 seconds. None of those is stored, and the key in use
+     * stays. A key whose shape shows it is no API key never reaches Anthropic.
+     */
+    @Test
+    void aKeyIsPlacedOnlyOnceItsProviderTookIt() throws Exception {
+        Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
+        String tenant = provisioning.createTenant("jp1", null);
+        String application = provisioning.createApplication(tenant, "test", "internal");
+        IssuedKey caller = provisioning.createKey(tenant, application);
+        String taken = FakeModelKeys.anthropic(5331);
+        String refused = FakeModelKeys.anthropic("refused", 5332);
+        String failing = FakeModelKeys.anthropic("failing", 5333);
+        String limited = FakeModelKeys.anthropic("limited", 5334);
+        int before = claude.received().size();
+
+        HttpResponse<String> placed = modelKeys("PUT", "/v1/model-keys/anthropic", caller.key(), placing(taken));
+        HttpResponse<String> rejected = modelKeys("PUT", "/v1/model-keys/anthropic", caller.key(), placing(refused));
+        HttpResponse<String> failed = modelKeys("PUT", "/v1/model-keys/anthropic", caller.key(), placing(failing));
+        HttpResponse<String> waiting = modelKeys("PUT", "/v1/model-keys/anthropic", caller.key(), placing(limited));
+        HttpResponse<String> notAnApiKey = modelKeys("PUT", "/v1/model-keys/anthropic", caller.key(),
+                placing(FakeModelKeys.anthropic("oat01", 5335)));
+
+        assertThat(placed.statusCode()).as(placed.body()).isEqualTo(200);
+        Problem refusal = JSON.readValue(rejected.body(), Problem.class);
+        assertThat(rejected.statusCode() + " " + refusal.getCode()).isEqualTo("422 model_key_rejected");
+        assertThat(refusal.getDetail()).isEqualTo("The provider refused the key, so it was not placed: The service answered 401 "
+                + "(type authentication_error, code none). Place an API key that the provider takes and that may list its models");
+        for (HttpResponse<String> unavailable : List.of(failed, waiting)) {
+            Problem problem = JSON.readValue(unavailable.body(), Problem.class);
+            assertThat(unavailable.statusCode() + " " + problem.getCode()).isEqualTo("503 model_unavailable");
+            assertThat(problem.getDetail()).isEqualTo("The provider could not check the key now, so it was not placed. Place it "
+                    + "again after Retry-After");
+        }
+        assertThat(failed.headers().allValues("Retry-After")).containsExactly("30");
+        assertThat(waiting.headers().allValues("Retry-After")).containsExactly(Integer.toString(StandInAnthropic.LIMITED_WAIT));
+        assertThat(notAnApiKey.statusCode()).isEqualTo(422);
+        for (HttpResponse<String> answer : List.of(placed, rejected, failed, waiting)) {
+            assertThat(answer.body().contains(taken) || answer.body().contains(refused) || answer.body().contains(failing)
+                    || answer.body().contains(limited)).as("an answer holds a key").isFalse();
+        }
+        List<StandInAnthropic.Received> checks = claude.received().subList(before, claude.received().size());
+        assertThat(checks).extracting(check -> check.method() + " " + check.path()).containsOnly("GET /v1/models").hasSize(4);
+        assertThat(checks).extracting(StandInAnthropic.Received::authorization).containsOnlyNulls();
+        assertThat(checks.stream().map(StandInAnthropic.Received::apiKey).toList().equals(List.of(taken, refused, failing, limited)))
+                .as("Anthropic was asked about each key that has an API key's shape, as it was sent").isTrue();
+        assertThat(modelKeyRows(application)).containsExactly("anthropic " + taken.substring(taken.length() - 4) + " "
+                + ModelKeysControllerTest.ATTESTATION_VERSION + " " + caller.keyId() + " sealed in use");
     }
 
     /**

@@ -56,6 +56,8 @@ class LogSpotCheckTest {
     private static ConfigurableApplicationContext api;
     private static int port;
     private static String key;
+    /** Anthropic, which checks each key placed (point 53-4-2-2) and quotes the key in each of its refusals. */
+    private static StandInAnthropic claude;
 
     @BeforeAll
     static void startTheApi() throws IOException, InterruptedException {
@@ -65,9 +67,11 @@ class LogSpotCheckTest {
         assertThat(MigrateRole.run(
                         "--engine.database.url=" + DATABASE.getJdbcUrl(), "--engine.owner.password=" + TestDatabase.OWNER_PASSWORD))
                 .isZero();
+        claude = new StandInAnthropic();
         api = ApiRole.start("--server.port=0", "--engine.database.url=" + DATABASE.getJdbcUrl(),
-                "--engine.app.password=" + TestDatabase.APP_PASSWORD, TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.ANTHROPIC_ADDRESS_SETTING,
-                TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING);
+                "--engine.app.password=" + TestDatabase.APP_PASSWORD, TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING,
+                "--engine.model.anthropic.base.url=" + claude.baseUrl(), TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING,
+                TestApi.BUDGET_SETTING);
         port = ((ServletWebServerApplicationContext) api).getWebServer().getPort();
         Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
         String tenant = provisioning.createTenant("jp1", null);
@@ -76,7 +80,11 @@ class LogSpotCheckTest {
 
     @AfterAll
     static void stopTheApi() {
-        api.close();
+        try {
+            api.close();
+        } finally {
+            claude.close();
+        }
     }
 
     private static HttpResponse<String> post(String path, String body) throws Exception {
@@ -174,18 +182,22 @@ class LogSpotCheckTest {
     }
 
     /**
-     * Point 53-2-2, S-6: with every logger of Spring, Tomcat and the engine at TRACE, the most an operator could turn on,
-     * an application's own model key reaches no line, neither as it was nor masked: placed, replaced, rejected as no API
-     * key, refused in a body that is not JSON, listed and removed. Spring's lines with bodies are not written
-     * (M3-7-2-3); were one written, the log would mask its key. A failure names what it found, never the value.
+     * Point 53-2-2, S-6: with every logger of Spring, Tomcat, the engine and Anthropic's library and its HTTP client at
+     * TRACE, the most an operator could turn on, an application's own model key reaches no line, neither as it was nor
+     * masked: placed, replaced, rejected as no API key, refused in a body that is not JSON, listed and removed; and since
+     * point 53-4-2-2, checked by Anthropic, which refuses, fails on or limits some of them with a message that quotes the
+     * key. Spring's lines with bodies are not written (M3-7-2-3); were one written, the log would mask its key. A failure
+     * names what it found, never the value.
      */
     @Test
     void aModelKeyReachesNoLineWithEverythingAtTrace(CapturedOutput output) throws Exception {
         Map<String, String> keys = Map.of("the first key", FakeModelKeys.anthropic(41), "the second key", FakeModelKeys.anthropic(42),
                 "the OAuth token", FakeModelKeys.anthropic("oat01", 43), "the JWT", FakeModelKeys.jwt(44),
-                "the key in a broken body", FakeModelKeys.anthropic(45));
+                "the key in a broken body", FakeModelKeys.anthropic(45), "the key Anthropic refused",
+                FakeModelKeys.anthropic("refused", 46), "the key Anthropic failed on", FakeModelKeys.anthropic("failing", 47),
+                "the key Anthropic limited", FakeModelKeys.anthropic("limited", 48));
         LoggingSystem logging = LoggingSystem.get(getClass().getClassLoader());
-        List<String> loggers = List.of("org.springframework", "org.apache", "aie");
+        List<String> loggers = List.of("org.springframework", "org.apache", "aie", "com.anthropic", "okhttp3");
         List<Integer> statuses = new ArrayList<>();
         int from = output.getOut().length();
         loggers.forEach(logger -> logging.setLogLevel(logger, LogLevel.TRACE));
@@ -196,15 +208,19 @@ class LogSpotCheckTest {
             statuses.add(modelKeys("PUT", "/v1/model-keys/anthropic", placing(keys.get("the JWT"))).statusCode());
             statuses.add(modelKeys("PUT", "/v1/model-keys/anthropic", "{\"api_key\":\"" + keys.get("the key in a broken body"))
                     .statusCode());
+            statuses.add(modelKeys("PUT", "/v1/model-keys/anthropic", placing(keys.get("the key Anthropic refused"))).statusCode());
+            statuses.add(modelKeys("PUT", "/v1/model-keys/anthropic", placing(keys.get("the key Anthropic failed on"))).statusCode());
+            statuses.add(modelKeys("PUT", "/v1/model-keys/anthropic", placing(keys.get("the key Anthropic limited"))).statusCode());
             statuses.add(modelKeys("GET", "/v1/model-keys", null).statusCode());
             statuses.add(modelKeys("DELETE", "/v1/model-keys/anthropic", null).statusCode());
         } finally {
             loggers.forEach(logger -> logging.setLogLevel(logger, null));
         }
 
-        assertThat(statuses).containsExactly(200, 200, 422, 422, 400, 200, 204);
+        assertThat(statuses).containsExactly(200, 200, 422, 422, 400, 422, 503, 503, 200, 204);
         String logged = output.getOut().substring(from);
-        assertThat(logged).contains(" TRACE ", "tenancy_model_keys");
+        assertThat(logged).contains(" TRACE ", "tenancy_model_keys", "The provider anthropic took the key",
+                "The provider anthropic refused the key", "The provider anthropic said nothing about the key");
         assertThat(keys.entrySet().stream().filter(each -> logged.contains(each.getValue())).map(Map.Entry::getKey).sorted())
                 .as("what reached the log").isEmpty();
         assertThat(logged.contains("-<masked>")).as("a masked key reached the log").isFalse();

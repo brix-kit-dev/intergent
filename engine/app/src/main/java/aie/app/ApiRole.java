@@ -4,7 +4,7 @@ import aie.adapters.secretsenv.EnvironmentSecrets;
 import aie.adapters.storepg.PgPool;
 import aie.adapters.storepg.PgRuntime;
 import aie.adapters.telemetryotel.OtelTelemetry;
-import aie.core.gateway.api.Gateway;
+import aie.core.gateway.internal.RoutingGateway;
 import aie.core.metering.internal.DatabaseBudgets;
 import aie.core.metering.api.UsageReports;
 import aie.core.metering.internal.DatabaseMetering;
@@ -138,7 +138,7 @@ class ApiRole {
             throw e;
         }
         try {
-            Gateway gateway = Models.gateway(pack, adapters, new DatabaseAudit(database, auditMasterKey), new DatabaseMetering(database),
+            RoutingGateway gateway = Models.gateway(pack, adapters, new DatabaseAudit(database, auditMasterKey), new DatabaseMetering(database),
                     new DatabaseBudgets(database, pack.policy().timeZone(), defaultBudget, Clock.systemUTC()), telemetry, tenantCalls,
                     database::insideTx);
             return serve(context -> {
@@ -158,7 +158,10 @@ class ApiRole {
                 context.registerBean(SiteKeyLookup.class, () -> new DatabaseSiteKeyLookup(database));
                 context.registerBean(SessionTokens.class, () -> sessionTokens);
                 context.registerBean(StreamLimit.class, () -> streamLimit);
-                context.registerBean(Gateway.class, () -> gateway);
+                // One bean for both of the gateway's interfaces: Gateway, which answers, and ModelKeyChecks, which
+                // checks a key that is placed (point 53-4-2-2). Spring matches a bean by its object once it is made,
+                // so the same object under two beans would give each interface two of them.
+                context.registerBean(RoutingGateway.class, () -> gateway);
                 context.registerBean(TaskGate.class, () -> pack.policy().tasks()::contains);
                 context.registerBean(UsageReports.class, () -> new DatabaseUsageReports(database, pack.policy().timeZone(),
                         Clock.systemUTC()));

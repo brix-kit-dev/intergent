@@ -1,5 +1,10 @@
 package aie.http;
 
+import aie.core.gateway.api.Gateway;
+import aie.core.gateway.api.ModelKeyChecks;
+import aie.core.gateway.api.ModelKeyChecks.KeyRefused;
+import aie.core.gateway.api.ModelKeyChecks.KeyTaken;
+import aie.core.gateway.api.ModelKeyChecks.KeyUnchecked;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.ModelKey;
 import aie.core.tenancy.api.ModelKey.NotAnApiKey;
@@ -10,6 +15,7 @@ import aie.http.api.ModelKeysApi;
 import aie.http.api.model.ModelKeyList;
 import aie.http.api.model.PutModelKeyRequest;
 import jakarta.servlet.http.HttpServletRequest;
+import java.time.Duration;
 import java.time.ZoneOffset;
 import java.util.Comparator;
 import java.util.List;
@@ -28,7 +34,8 @@ import org.springframework.web.server.ResponseStatusException;
  * The model-keys operations of the contract (point 53-2-2, ADR-0002 decision 4): an application places, reads and
  * removes its own API keys at the model providers. Server keys only, as the contract's x-callers say, so a browser's
  * token never gets here (S-10); with On-Behalf-Of, the keys are those of the lower tenant's application the key acts as.
- * A key never comes back, and no detail repeats one (S-6). The engine does not call a model with these keys yet.
+ * A key is placed only once its provider has taken it (point 53-4-2-2). A key never comes back, and no detail repeats
+ * one (S-6). The engine does not call a model with these keys yet.
  */
 @RestController
 class ModelKeysController implements ModelKeysApi {
@@ -49,22 +56,32 @@ class ModelKeysController implements ModelKeysApi {
     private static final String LIMIT_RULE = "limit must be a whole number from " + MIN_PAGE + " to " + MAX_PAGE;
     /** A cursor is the next_cursor of a page before: the provider of its last key. */
     private static final String CURSOR_RULE = "cursor must be a next_cursor of this list";
+    /**
+     * Retry-After of a key its provider could not check, when the provider asked for no wait (point 53-4-2-2): as long as
+     * a breaker skips a model that fails (M3-12-3), since a provider that fails now is likely to fail for a while.
+     */
+    static final Duration UNCHECKED_RETRY_AFTER = Duration.ofSeconds(30);
 
     private final ModelKeys keys;
     private final ModelKeyProviders providers;
+    private final ModelKeyChecks checks;
     private final HttpServletRequest request;
 
-    ModelKeysController(ModelKeys keys, ModelKeyProviders providers, HttpServletRequest request) {
+    ModelKeysController(ModelKeys keys, ModelKeyProviders providers, ModelKeyChecks checks, HttpServletRequest request) {
         this.keys = keys;
         this.providers = providers;
+        this.checks = checks;
         this.request = request;
     }
 
     /**
      * Places the key, or replaces the one in use, which is wiped. The body is checked before anything else, then whether
      * the cell takes a tenant's key for the provider: any other provider is not found. Then a key whose shape shows it is
-     * not an API key is refused, such as an OAuth token of a sign-in to a subscription (ADR-0002 decision 2). The row
-     * keeps the caller's server key and the attestation's version.
+     * not an API key is refused, such as an OAuth token of a sign-in to a subscription (ADR-0002 decision 2). Only then
+     * does the provider check the key (point 53-4-2-2), within 10 seconds, while it holds one of the tenant's places among
+     * the calls under way here (M3-6-3). A key the provider refuses is model_key_rejected; one it could not check now is
+     * model_unavailable, and a tenant with no place free is rate_limited, each with how long to wait. None of them is
+     * placed, and the key in use stays. The row keeps the caller's server key and the attestation's version.
      */
     @Override
     public ResponseEntity<aie.http.api.model.ModelKey> putModelKey(String provider, PutModelKeyRequest body,
@@ -78,7 +95,17 @@ class ModelKeysController implements ModelKeysApi {
         key.notAnApiKey().ifPresent(kind -> {
             throw new Rejected(kind);
         });
-        return ResponseEntity.ok(shown(keys.place(caller(), named, key, ATTESTATION_VERSION)));
+        Owner caller = caller();
+        switch (checks.checkKey(caller.tenantId(), named, key.reveal())) {
+            case KeyTaken taken -> {
+                // The provider took it, so it is placed.
+            }
+            case KeyRefused refused -> throw new Rejected(refused);
+            case KeyUnchecked unchecked -> throw new Unchecked(
+                    unchecked.retryAfter() == null ? UNCHECKED_RETRY_AFTER : unchecked.retryAfter());
+            case Gateway.TooManyCalls full -> throw new TenantFull();
+        }
+        return ResponseEntity.ok(shown(keys.place(caller, named, key, ATTESTATION_VERSION)));
     }
 
     /**
@@ -122,11 +149,41 @@ class ModelKeysController implements ModelKeysApi {
         return Problems.response(HttpStatus.BAD_REQUEST.value(), LIMIT_RULE, HttpHeaders.EMPTY);
     }
 
-    /** A key that is not an API key: the detail names its kind, never the key, and says what to place instead. */
+    /**
+     * A key that is not an API key, or one its provider refused: the detail names its kind, or the provider's status and
+     * codes, never the key, and says what to place instead.
+     */
     @ExceptionHandler(Rejected.class)
     ResponseEntity<Object> rejected(Rejected rejected) {
         return Problems.response(HttpStatus.UNPROCESSABLE_CONTENT.value(), "model_key_rejected", rejected.getMessage(),
                 HttpHeaders.EMPTY);
+    }
+
+    /**
+     * A key its provider could not check now (point 53-4 decision 3): model_unavailable, with the wait the provider asked
+     * for, or {@link #UNCHECKED_RETRY_AFTER}. Why it could not, which may name classes of the engine's libraries, is in
+     * the log alone.
+     */
+    @ExceptionHandler(Unchecked.class)
+    ResponseEntity<Object> unchecked(Unchecked unchecked) {
+        return Problems.response(HttpStatus.SERVICE_UNAVAILABLE.value(), "model_unavailable", unchecked.getMessage(),
+                retryAfter(unchecked.retryAfter));
+    }
+
+    /**
+     * The tenant has as many model calls under way here as it may (M3-6-3), so its key was not checked: rate_limited, with
+     * the wait of an answer, as for a message.
+     */
+    @ExceptionHandler(TenantFull.class)
+    ResponseEntity<Object> tenantFull(TenantFull full) {
+        return Problems.response(HttpStatus.TOO_MANY_REQUESTS.value(), full.getMessage(),
+                retryAfter(ConversationController.RETRY_AFTER));
+    }
+
+    private static HttpHeaders retryAfter(Duration wait) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.set(HttpHeaders.RETRY_AFTER, Long.toString(wait.toSeconds()));
+        return headers;
     }
 
     /** A key as the contract shows it: never the key itself, only its last four characters. */
@@ -182,12 +239,47 @@ class ModelKeysController implements ModelKeysApi {
         return Objects.requireNonNull((Owner) request.getAttribute(ApiKeyFilter.CALLER), "No caller on a /v1 request");
     }
 
-    /** A key that is not an API key, for {@link #rejected}. It carries no stack, and nothing of the key. */
+    /**
+     * A key that is not an API key, or that its provider refused, for {@link #rejected}. It carries no stack, and nothing of
+     * the key: the provider's refusal has its status and codes, never its message, which may quote the key.
+     */
     private static final class Rejected extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
 
         Rejected(NotAnApiKey kind) {
             super("The key looks like " + kind.description() + ", not an API key. Create an API key in the provider's "
                     + "console and place that", null, false, false);
+        }
+
+        Rejected(KeyRefused refused) {
+            super("The provider refused the key, so it was not placed: " + refused.reason() + ". Place an API key that the "
+                    + "provider takes and that may list its models", null, false, false);
+        }
+    }
+
+    /** A key its provider could not check now, for {@link #unchecked}. It carries no stack, and nothing of the key. */
+    private static final class Unchecked extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+
+        private final Duration retryAfter;
+
+        Unchecked(Duration retryAfter) {
+            super("The provider could not check the key now, so it was not placed. Place it again after Retry-After", null,
+                    false, false);
+            this.retryAfter = retryAfter;
+        }
+    }
+
+    /** A tenant with no place free for a check, for {@link #tenantFull}. It carries no stack, and nothing of the key. */
+    private static final class TenantFull extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+
+        TenantFull() {
+            super("The tenant has as many model calls under way as it may have at once, so the key was not checked or "
+                    + "placed. Place it again after Retry-After", null, false, false);
         }
     }
 }
