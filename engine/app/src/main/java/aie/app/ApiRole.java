@@ -160,7 +160,9 @@ class ApiRole {
                 context.registerBean(StreamLimit.class, () -> streamLimit);
                 // One bean for both of the gateway's interfaces: Gateway, which answers, and ModelKeyChecks, which
                 // checks a key that is placed (point 53-4-2-2). Spring matches a bean by its object once it is made,
-                // so the same object under two beans would give each interface two of them.
+                // so the same object under two beans would give each interface two of them, and the api would not
+                // start; under Gateway alone, ModelKeyChecks would find it only because it is made before the
+                // controllers. Under its own class, both find it, made or not.
                 context.registerBean(RoutingGateway.class, () -> gateway);
                 context.registerBean(TaskGate.class, () -> pack.policy().tasks()::contains);
                 context.registerBean(UsageReports.class, () -> new DatabaseUsageReports(database, pack.policy().timeZone(),
