@@ -165,6 +165,16 @@ final class Models {
      *     does not have, or naming the variable of a setting that is missing or wrong, never its value
      */
     static Adapters adapters(RegionPack pack, Function<String, Optional<String>> settings, SecretPort secrets) {
+        return adapters(pack, settings, secrets, ADAPTERS);
+    }
+
+    /**
+     * The same, made by these adapters by name, for a test that needs adapters which note that they were closed: that a
+     * thread of a model's library ended shows only that nothing reaches the adapter any more, as the JDK ends the thread
+     * of a Timer that nothing reaches.
+     */
+    static Adapters adapters(RegionPack pack, Function<String, Optional<String>> settings, SecretPort secrets,
+            Map<String, Adapter> byName) {
         Set<String> routed = new TreeSet<>();
         pack.routes().values().forEach(route -> routed.addAll(route.models()));
         Map<String, ModelPort> made = new LinkedHashMap<>();
@@ -175,7 +185,7 @@ final class Models {
                 if (spec == null) {
                     throw new IllegalArgumentException("A route names the model " + id + ", which is not among the models");
                 }
-                Adapter adapter = ADAPTERS.get(spec.adapter());
+                Adapter adapter = byName.get(spec.adapter());
                 if (adapter == null) {
                     throw new IllegalArgumentException("The model " + id + " needs the adapter " + spec.adapter()
                             + ", which this engine does not have");
@@ -189,7 +199,7 @@ final class Models {
                     checkers.put(provider, (ModelPort.KeyChecker) made.get(called.get()));
                     return;
                 }
-                Adapter adapter = ADAPTERS.get(provider);
+                Adapter adapter = byName.get(provider);
                 if (adapter == null) {
                     throw new IllegalArgumentException("The model " + ids.getFirst() + " needs the adapter " + provider
                             + ", which this engine does not have");

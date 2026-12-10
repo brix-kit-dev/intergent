@@ -31,6 +31,7 @@ import aie.core.trust.api.DataClass;
 import aie.core.trust.internal.TrustChecks;
 import aie.modules.conversation.api.Answers;
 import aie.ports.ModelPort;
+import aie.ports.SecretPort;
 import aie.ports.TelemetryPort;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
@@ -554,9 +555,9 @@ class ModelsTest {
 
     /**
      * Point 53-4-2-1: each provider whose models a tenant may pay for gets the adapter that checks its keys, made by the
-     * provider's own adapter. When one cannot be made, the one made before it for another provider is closed, and its
-     * thread ends; and a pack made by hand, which no check of a pack passed, cannot name an adapter the engine does not
-     * have.
+     * provider's own adapter. When one cannot be made, no thread is left of the one made before it for another provider
+     * (that it is closed, {@link #aFailedCheckingAdapterClosesEveryAdapterMadeBeforeIt} shows); and a pack made by hand,
+     * which no check of a pack passed, cannot name an adapter the engine does not have.
      */
     @Test
     void aFailedCheckingAdapterClosesThoseMadeBeforeIt() throws InterruptedException {
@@ -578,6 +579,46 @@ class ModelsTest {
         }
         assertThatThrownBy(() -> adapters(tenantKeyPack("bedrock-eu/claude-test"), Map.of()))
                 .hasMessage("The model bedrock-eu/claude-test needs the adapter bedrock, which this engine does not have");
+    }
+
+    /**
+     * Point 53-4-2-1: when the adapter that checks a tenant's key for one provider cannot be made, every adapter made
+     * before it is closed, the routed models' and the one that checks keys for another provider alike. The adapters are
+     * the test's own and note that they were closed, which no thread can show: the JDK ends the thread of a Timer that
+     * nothing reaches any more, so a library's thread ends with an adapter that was dropped, closed or not.
+     */
+    @Test
+    void aFailedCheckingAdapterClosesEveryAdapterMadeBeforeIt() {
+        List<String> closed = new ArrayList<>();
+        Models.Adapter noting = new Models.Adapter() {
+            @Override
+            public void check(String id, Map<String, Object> options) {
+            }
+
+            @Override
+            public ModelPort make(String id, Map<String, Object> options, Function<String, Optional<String>> settings,
+                    SecretPort secrets) {
+                return new Closing(id, closed, false);
+            }
+
+            @Override
+            public ModelPort.KeyChecker checking(String id, Function<String, Optional<String>> settings) {
+                if (id.endsWith("/refused")) {
+                    throw new IllegalArgumentException("The address of " + id + " is wrong");
+                }
+                return new Closing(id, closed, false);
+            }
+        };
+        RegionPack pack = new RegionPack("test", Map.of("aa-x/routed", model("aa-x/routed", "aa", ModelSpec.Payer.PLATFORM),
+                "bb-x/checks", model("bb-x/checks", "bb", ModelSpec.Payer.TENANT),
+                "cc-x/refused", model("cc-x/refused", "cc", ModelSpec.Payer.TENANT)), Map.of(),
+                Map.of(Answers.TASK, new Route(List.of("aa-x/routed"), Duration.ofMinutes(2), CheckMode.SENTENCE,
+                        TestApi.prompts(List.of("aa-x/routed")))), CHAT);
+
+        assertThatThrownBy(() -> Models.adapters(pack, TestApi.NO_SETTINGS, TestApi.NO_SECRETS,
+                Map.of("aa", noting, "bb", noting, "cc", noting)))
+                .isInstanceOf(IllegalArgumentException.class).hasMessage("The address of cc-x/refused is wrong");
+        assertThat(closed).containsExactlyInAnyOrder("aa-x/routed", "bb-x/checks");
     }
 
     /** M3-11-2, M3-9-3: a - of a deployment is a _ in the names of its settings, whichever its adapter. */
@@ -897,6 +938,12 @@ class ModelsTest {
         }
         return new RegionPack("test", models, Map.of(), Map.of(Answers.TASK, new Route(List.of(FakeModel.MODEL),
                 Duration.ofMinutes(2), CheckMode.SENTENCE, TestApi.prompts(List.of(FakeModel.MODEL)))), CHAT);
+    }
+
+    /** A model of an adapter of a test's own, which this payer pays for. */
+    private static ModelSpec model(String id, String adapter, ModelSpec.Payer payer) {
+        return new ModelSpec(id, adapter, "claude", "global", 30, false, DataClass.INTERNAL, Set.of(ModelSpec.Capability.TEXT),
+                new ModelSpec.Price(BigDecimal.ONE, BigDecimal.TEN), Set.of(payer));
     }
 
     /** A model adapter that closes, or fails to, and notes that it was asked to; it checks no key. */
