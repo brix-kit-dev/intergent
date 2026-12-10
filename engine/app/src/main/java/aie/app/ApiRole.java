@@ -116,6 +116,7 @@ class ApiRole {
         SecretPort secrets = new EnvironmentSecrets(settings::optional);
         byte[] auditMasterKey = AuditKeys.masterKey(secrets);
         byte[] modelKeysMasterKey = ModelKeysMaster.masterKey(secrets, auditMasterKey);
+        byte[] previousModelKeysMasterKey = ModelKeysMaster.previousMasterKey(secrets, modelKeysMasterKey, auditMasterKey);
         BigDecimal defaultBudget = MonthlyBudgets.defaultLimit(settings);
         StreamLimit streamLimit = streamLimit(settings);
         int tenantCalls = tenantCalls(settings);
@@ -147,7 +148,8 @@ class ApiRole {
                 context.registerBean(Models.Adapters.class, () -> adapters);
                 context.registerBean(ApiKeyLookup.class, () -> new DatabaseApiKeyLookup(database));
                 context.registerBean(ApiKeyManagement.class, () -> new DatabaseApiKeyManagement(database));
-                context.registerBean(ModelKeys.class, () -> new DatabaseModelKeys(database, modelKeysMasterKey));
+                context.registerBean(ModelKeys.class,
+                        () -> new DatabaseModelKeys(database, modelKeysMasterKey, previousModelKeysMasterKey));
                 context.registerBean(ModelKeyProviders.class, () -> pack.tenantKeyProviders()::contains);
                 context.registerBean(IdempotencyKeys.class, () -> new DatabaseIdempotencyKeys(database));
                 context.registerBean(LowerTenants.class, () -> new DatabaseLowerTenants(database));

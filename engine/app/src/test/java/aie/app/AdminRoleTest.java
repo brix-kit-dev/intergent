@@ -5,18 +5,26 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import aie.adapters.storepg.PgRuntime;
 import aie.adapters.storepg.TestDatabase;
+import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.ApiKeys;
 import aie.core.tenancy.api.ApiVersion;
+import aie.core.tenancy.api.ModelKey;
+import aie.core.tenancy.api.ModelKeys.PlacedKey;
+import aie.core.tenancy.api.Provisioning;
 import aie.core.tenancy.api.SiteKeys;
+import aie.core.tenancy.internal.DatabaseModelKeys;
+import aie.core.tenancy.internal.DatabaseProvisioning;
 import aie.core.trust.api.Audit;
 import aie.core.trust.api.DataClass;
 import aie.core.trust.internal.DatabaseAudit;
+import aie.ports.DatabasePort;
 import java.io.IOException;
 import java.sql.SQLException;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -758,5 +766,148 @@ class AdminRoleTest {
 
         assertThat(output.getErr()).containsAnyOf("set-budget needs --tenant.", "set-budget needs --monthly.", "budget needs --tenant.",
                 "budget does not take --monthly.", "set-budget does not take --application.");
+    }
+
+    /** The master key that follows the tests' own (point 53-3). */
+    private static final byte[] NEW_MASTER_KEY = TestApi.sessionKey(41);
+    private static final String REWRAP = "rewrap-model-keys";
+    /** Every row's master key and sealed key, as the superuser reads them, to show that nothing changed. */
+    private static final String SEALED = "SELECT concat_ws(' ', model_key_id, master_key_id, sealed) FROM engine.tenancy_model_keys"
+            + " ORDER BY model_key_id";
+
+    private static String base64(byte[] key) {
+        return Base64.getEncoder().encodeToString(key);
+    }
+
+    private static String masterKey(byte[] key) {
+        return "--engine.model.keys.master.key=" + base64(key);
+    }
+
+    private static String previousMasterKey(byte[] key) {
+        return "--engine.model.keys.previous.master.key=" + base64(key);
+    }
+
+    /** An application of a new tenant, with an Anthropic key of its own sealed by the master key given. */
+    private record Placed(Owner owner, PlacedKey key, ModelKey modelKey) {
+
+        static Placed by(byte[] masterKey, long seed) {
+            DatabasePort database = PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD);
+            Provisioning provisioning = new DatabaseProvisioning(database);
+            String tenant = provisioning.createTenant("jp1", null);
+            String application = provisioning.createApplication(tenant, "test", "internal");
+            Owner owner = new Owner(provisioning.createKey(tenant, application).keyId(), tenant, application);
+            ModelKey modelKey = ModelKey.of(FakeModelKeys.anthropic(seed));
+            return new Placed(owner, new DatabaseModelKeys(database, masterKey).place(owner, "anthropic", modelKey, "2026-12-08"),
+                    modelKey);
+        }
+
+        boolean opensWith(byte[] masterKey) {
+            return new DatabaseModelKeys(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD), masterKey)
+                    .open(owner.tenantId(), owner.applicationId(), "anthropic").map(ModelKey::reveal)
+                    .map(modelKey.reveal()::equals).orElse(false);
+        }
+    }
+
+    /**
+     * Point 53-3: rewrap-model-keys seals the keys of the previous master key again with the master key, in every tenant,
+     * and prints one line of JSON: both master keys' IDs, how many keys it sealed again, of how many tenants, and how
+     * many it left. Run again, it seals none. Neither master key is shown.
+     */
+    @Test
+    void rewrapModelKeysSealsTheKeysAgainAndPrintsOneLineOfJson(CapturedOutput output) throws Exception {
+        Placed first = Placed.by(TestApi.MODEL_KEYS_MASTER_KEY, 60);
+        Placed second = Placed.by(TestApi.MODEL_KEYS_MASTER_KEY, 61);
+        String newId = TenantKeyProbe.masterKeyId(NEW_MASTER_KEY);
+        String previousId = TenantKeyProbe.masterKeyId(TestApi.MODEL_KEYS_MASTER_KEY);
+
+        assertThat(created(output, REWRAP, masterKey(NEW_MASTER_KEY), previousMasterKey(TestApi.MODEL_KEYS_MASTER_KEY)))
+                .isEqualTo("{\"master_key_id\":\"" + newId + "\",\"previous_master_key_id\":\"" + previousId
+                        + "\",\"rewrapped\":2,\"tenants\":2,\"left\":0}");
+        assertThat(rows("SELECT DISTINCT master_key_id FROM engine.tenancy_model_keys")).containsExactly(newId);
+        assertThat(first.opensWith(NEW_MASTER_KEY) && second.opensWith(NEW_MASTER_KEY)).isTrue();
+        List<String> once = rows(SEALED);
+
+        assertThat(created(output, REWRAP, masterKey(NEW_MASTER_KEY), previousMasterKey(TestApi.MODEL_KEYS_MASTER_KEY)))
+                .isEqualTo("{\"master_key_id\":\"" + newId + "\",\"previous_master_key_id\":\"" + previousId
+                        + "\",\"rewrapped\":0,\"tenants\":0,\"left\":0}");
+        assertThat(rows(SEALED)).isEqualTo(once);
+        assertThat(output.toString()).doesNotContain(base64(NEW_MASTER_KEY), base64(TestApi.MODEL_KEYS_MASTER_KEY));
+    }
+
+    /**
+     * Keys still sealed by a master key the run was not given fail it, by that key's ID and how many, so that the api
+     * keeps the master key they need; the line of JSON counts them, and no key changes.
+     */
+    @Test
+    void rewrapModelKeysFailsWhileAMasterKeyItWasNotGivenSealsKeys(CapturedOutput output) throws Exception {
+        Placed.by(TestApi.MODEL_KEYS_MASTER_KEY, 62);
+        Placed.by(TestApi.MODEL_KEYS_MASTER_KEY, 63);
+        List<String> before = rows(SEALED);
+        int printed = output.getOut().length();
+
+        assertThat(admin(REWRAP, masterKey(NEW_MASTER_KEY))).isEqualTo(EngineApplication.EXIT_FAILED);
+
+        assertThat(output.getOut().substring(printed).strip()).isEqualTo("{\"master_key_id\":\""
+                + TenantKeyProbe.masterKeyId(NEW_MASTER_KEY) + "\",\"previous_master_key_id\":null,\"rewrapped\":0,"
+                + "\"tenants\":0,\"left\":2}");
+        assertThat(output.getErr()).contains("Admin failed: model keys are still sealed by a master key this run was not "
+                + "given: 2 by " + TenantKeyProbe.masterKeyId(TestApi.MODEL_KEYS_MASTER_KEY) + ". Give that master key as "
+                + "ENGINE_MODEL_KEYS_PREVIOUS_MASTER_KEY, to the api as well, and run rewrap-model-keys again.");
+        assertThat(rows(SEALED)).isEqualTo(before);
+    }
+
+    /** A key that does not open with the master key its row names fails the run by the key's ID, and stays as it was. */
+    @Test
+    void rewrapModelKeysFailsOnAKeyThatDoesNotOpen(CapturedOutput output) throws Exception {
+        Placed placed = Placed.by(TestApi.MODEL_KEYS_MASTER_KEY, 64);
+        TestDatabase.asAdmin(DATABASE, "UPDATE engine.tenancy_model_keys SET sealed = overlay(sealed PLACING CASE WHEN"
+                + " substr(sealed, 30, 1) = 'A' THEN 'B' ELSE 'A' END FROM 30 FOR 1)");
+        List<String> before = rows(SEALED);
+
+        assertThat(admin(REWRAP, masterKey(NEW_MASTER_KEY), previousMasterKey(TestApi.MODEL_KEYS_MASTER_KEY)))
+                .isEqualTo(EngineApplication.EXIT_FAILED);
+
+        assertThat(output.getErr()).contains("Admin failed: The model key " + placed.key().modelKeyId() + " of application "
+                + placed.owner().applicationId() + " does not open with the master key");
+        assertThat(rows(SEALED)).isEqualTo(before);
+    }
+
+    /**
+     * The master keys are refused as the api refuses them, by their variables, before the database, and never shown:
+     * none, not base64, not 32 bytes, or a previous one that is the master key.
+     */
+    @Test
+    void rewrapModelKeysRefusesItsMasterKeysBeforeTheDatabase(CapturedOutput output) {
+        String shortKey = base64(TestApi.sessionKey(44, 16));
+        String longKey = base64(TestApi.sessionKey(44, 33));
+        String wrongPassword = "--engine.app.password=wrong-secret-value";
+
+        for (List<String> keys : List.of(List.<String>of(), List.of("--engine.model.keys.master.key=not*base64*master"),
+                List.of("--engine.model.keys.master.key=" + shortKey),
+                List.of(masterKey(NEW_MASTER_KEY), "--engine.model.keys.previous.master.key=" + longKey),
+                List.of(masterKey(NEW_MASTER_KEY), previousMasterKey(NEW_MASTER_KEY)))) {
+            List<String> args = new ArrayList<>(List.of(REWRAP, wrongPassword));
+            args.addAll(keys);
+            assertThat(admin(args.toArray(String[]::new))).as(keys.toString()).isEqualTo(EngineApplication.EXIT_FAILED);
+        }
+
+        assertThat(output.getErr()).contains(
+                "Admin failed: ENGINE_MODEL_KEYS_MASTER_KEY is required. Make one with: openssl rand -base64 32",
+                "Admin failed: ENGINE_MODEL_KEYS_MASTER_KEY is not base64",
+                "Admin failed: ENGINE_MODEL_KEYS_MASTER_KEY must hold 32 bytes, and this one holds 16. Make one with: "
+                        + "openssl rand -base64 32",
+                "Admin failed: ENGINE_MODEL_KEYS_PREVIOUS_MASTER_KEY must hold 32 bytes, and this one holds 33.",
+                "Admin failed: ENGINE_MODEL_KEYS_PREVIOUS_MASTER_KEY is the same as ENGINE_MODEL_KEYS_MASTER_KEY. It holds the "
+                        + "master key before that one, and only while admin rewrap-model-keys seals the keys it sealed again.")
+                .doesNotContain("password authentication failed");
+        assertThat(output.toString()).doesNotContain("not*base64*master", shortKey, longKey, base64(NEW_MASTER_KEY));
+    }
+
+    @Test
+    void rewrapModelKeysTakesNoOption(CapturedOutput output) {
+        assertThat(admin(REWRAP, "--tenant=ten_x", masterKey(NEW_MASTER_KEY))).isEqualTo(EngineApplication.EXIT_USAGE);
+
+        assertThat(output.getErr()).contains("rewrap-model-keys does not take --tenant.", "Usage: --role=admin <command>",
+                "  rewrap-model-keys");
     }
 }

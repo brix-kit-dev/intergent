@@ -2587,6 +2587,66 @@ class ApiRoleTest {
         assertThat(modelKeys.open(tenant, application, "anthropic").map(ModelKey::reveal).map(key.reveal()::equals)).contains(true);
     }
 
+    /**
+     * Point 53-3: while the model keys' master key changes, the role opens the keys that the previous one sealed, and
+     * seals the keys placed since by the new one.
+     */
+    @Test
+    void whileTheMasterKeyChangesTheRoleOpensTheKeysOfThePreviousOne() throws Exception {
+        Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
+        String tenant = provisioning.createTenant("jp1", null);
+        String application = provisioning.createApplication(tenant, "test", "internal");
+        Owner owner = new Owner(provisioning.createKey(tenant, application).keyId(), tenant, application);
+        ModelKey before = ModelKey.of(FakeModelKeys.anthropic(65));
+        ModelKey after = ModelKey.of(FakeModelKeys.anthropic(66));
+        byte[] newMasterKey = TestApi.sessionKey(41);
+        context.getBean(ModelKeys.class).place(owner, "anthropic", before, "2026-12-08");
+
+        try (ConfigurableApplicationContext changing = ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD),
+                TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING,
+                "--engine.model.keys.master.key=" + base64(newMasterKey),
+                "--engine.model.keys.previous.master.key=" + base64(TestApi.MODEL_KEYS_MASTER_KEY))) {
+            ModelKeys modelKeys = changing.getBean(ModelKeys.class);
+            modelKeys.place(owner, "openai", after, "2026-12-08");
+
+            assertThat(modelKeys.open(tenant, application, "anthropic").map(ModelKey::reveal).map(before.reveal()::equals))
+                    .contains(true);
+            assertThat(modelKeys.open(tenant, application, "openai").map(ModelKey::reveal).map(after.reveal()::equals))
+                    .contains(true);
+        }
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT concat_ws(' ', provider, master_key_id) FROM engine.tenancy_model_keys"
+                + " WHERE tenant_id = '" + tenant + "' ORDER BY provider")).containsExactly(
+                "anthropic " + TenantKeyProbe.masterKeyId(TestApi.MODEL_KEYS_MASTER_KEY),
+                "openai " + TenantKeyProbe.masterKeyId(newMasterKey));
+    }
+
+    /**
+     * Point 53-3: a previous master key that is not base64, not 32 bytes, the master key itself, or the audit's, is refused
+     * by its variable before the database, and never shown.
+     */
+    @Test
+    void aPreviousModelKeysMasterKeyThatIsNot32BytesTheMasterKeyOrTheAuditsIsRefusedWithoutPrintingIt(CapturedOutput output) {
+        String shortKey = base64(TestApi.sessionKey(44, 16));
+        String masterKey = base64(TestApi.MODEL_KEYS_MASTER_KEY);
+        String auditKey = base64(TestApi.AUDIT_MASTER_KEY);
+
+        for (String key : List.of("not*base64*previous", shortKey, masterKey, auditKey)) {
+            assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING,
+                    TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, "--engine.model.keys.previous.master.key=" + key))
+                    .isEqualTo(EngineApplication.EXIT_FAILED);
+        }
+
+        assertThat(output.getErr()).contains("Startup refused: ENGINE_MODEL_KEYS_PREVIOUS_MASTER_KEY is not base64",
+                "Startup refused: ENGINE_MODEL_KEYS_PREVIOUS_MASTER_KEY must hold 32 bytes, and this one holds 16. Make one with: "
+                        + "openssl rand -base64 32",
+                "Startup refused: ENGINE_MODEL_KEYS_PREVIOUS_MASTER_KEY is the same as ENGINE_MODEL_KEYS_MASTER_KEY. It holds the "
+                        + "master key before that one, and only while admin rewrap-model-keys seals the keys it sealed again.",
+                "Startup refused: ENGINE_MODEL_KEYS_PREVIOUS_MASTER_KEY must differ from ENGINE_AUDIT_MASTER_KEY, so that one key "
+                        + "that leaks does not open what the other keeps. Make one with: openssl rand -base64 32")
+                .doesNotContain("password authentication failed");
+        assertThat(output.toString()).doesNotContain("not*base64*previous", shortKey, masterKey, auditKey);
+    }
+
     @Test
     void aShortPreviousKeyIsRefusedByName(CapturedOutput output) {
         assertThat(ApiRole.run(address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING,

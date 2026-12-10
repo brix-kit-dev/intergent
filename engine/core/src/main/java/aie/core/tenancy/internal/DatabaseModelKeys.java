@@ -16,8 +16,11 @@ import java.time.format.DateTimeParseException;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.regex.Pattern;
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
@@ -29,6 +32,9 @@ import javax.crypto.spec.SecretKeySpec;
  * the key's tenant, application, provider and row, so a sealed key moved to another row does not open. It works in the
  * caller's tenant transaction, so row-level security hides other tenants' keys, and the statements name the caller's
  * application, which hides the tenant's other applications.
+ *
+ * <p>The master key can change (point 53-3). While it does, the one before it is given too: it opens the keys it sealed
+ * and seals none, until {@link #rewrap()} has sealed each of them again with the master key.
  */
 public final class DatabaseModelKeys implements ModelKeys {
 
@@ -69,19 +75,60 @@ public final class DatabaseModelKeys implements ModelKeys {
             SELECT model_key_id, master_key_id, sealed FROM tenancy_model_keys
             WHERE application_id = ? AND provider = ? AND ended_at IS NULL
             """;
+    /**
+     * The tenants with a key in use that another master key sealed, from the system function of tenancy's V17. Rewrapping
+     * goes tenant by tenant, each in a transaction of its own (blueprint 7.6).
+     */
+    private static final String TENANTS_TO_REWRAP = "SELECT tenant_id FROM tenancy_find_tenants_to_rewrap(?)";
+    /** The tenant's keys in use that another master key sealed. */
+    private static final String SEALED_BY_ANOTHER = """
+            SELECT model_key_id, application_id, provider, master_key_id, sealed FROM tenancy_model_keys
+            WHERE ended_at IS NULL AND master_key_id <> ?
+            ORDER BY model_key_id
+            """;
+    /**
+     * Seals a key again, unless it was replaced or removed since it was read: the UPDATE waits for a placement that holds
+     * the row, and then finds the row ended.
+     */
+    private static final String RESEAL = """
+            UPDATE tenancy_model_keys SET master_key_id = ?, sealed = ?
+            WHERE model_key_id = ? AND master_key_id = ? AND ended_at IS NULL
+            """;
 
     private final DatabasePort database;
     private final SecretKeySpec master;
     private final String masterKeyId;
+    /** The master key before this one, and its ID, or null without one. */
+    private final SecretKeySpec previous;
+    private final String previousKeyId;
 
     /** @throws IllegalArgumentException for a master key that is not 32 bytes */
     public DatabaseModelKeys(DatabasePort database, byte[] masterKey) {
+        this(database, masterKey, null);
+    }
+
+    /**
+     * With the master key before this one, which opens the keys it sealed until {@link #rewrap()} seals them again. Every
+     * key placed is sealed by the master key.
+     *
+     * @param previousMasterKey the master key before this one, or null without one
+     * @throws IllegalArgumentException for a master key that is not 32 bytes, or a previous one that is not or is the same
+     */
+    public DatabaseModelKeys(DatabasePort database, byte[] masterKey, byte[] previousMasterKey) {
         if (masterKey == null || masterKey.length != MASTER_KEY_BYTES) {
             throw new IllegalArgumentException("The model keys' master key holds " + MASTER_KEY_BYTES + " bytes");
+        }
+        if (previousMasterKey != null && previousMasterKey.length != MASTER_KEY_BYTES) {
+            throw new IllegalArgumentException("The model keys' previous master key holds " + MASTER_KEY_BYTES + " bytes");
+        }
+        if (previousMasterKey != null && MessageDigest.isEqual(previousMasterKey, masterKey)) {
+            throw new IllegalArgumentException("The model keys' previous master key is the master key itself");
         }
         this.database = database;
         this.master = new SecretKeySpec(masterKey.clone(), "AES");
         this.masterKeyId = idOf(masterKey);
+        this.previous = previousMasterKey == null ? null : new SecretKeySpec(previousMasterKey.clone(), "AES");
+        this.previousKeyId = previousMasterKey == null ? null : idOf(previousMasterKey);
     }
 
     /** A master key's ID: the first 8 bytes of its SHA-256, in hex, as the audit's master key's is made. */
@@ -141,6 +188,43 @@ public final class DatabaseModelKeys implements ModelKeys {
                 .stream().findFirst();
     }
 
+    /**
+     * Seals every key in use that the previous master key sealed again with the master key, tenant by tenant, so that the
+     * previous one can go (point 53-3). A key that another master key sealed is left as it is, and counted. Run again, it
+     * finds nothing more to do. A key that its application replaces or removes meanwhile is not sealed again.
+     *
+     * @throws IllegalStateException for a key that does not open with the previous master key, whose ID it carries
+     */
+    public Rewrapped rewrap() {
+        List<String> tenants = database.inSystemTx(tx -> tx.query(TENANTS_TO_REWRAP, row -> row.string("tenant_id"), masterKeyId));
+        int keys = 0;
+        int tenantsRewrapped = 0;
+        Map<String, Integer> left = new TreeMap<>();
+        for (String tenantId : tenants) {
+            TenantRewrap rewrapped = database.inTenantTx(tenantId, tx -> {
+                int sealedAgain = 0;
+                Map<String, Integer> notOpened = new TreeMap<>();
+                for (Sealed key : tx.query(SEALED_BY_ANOTHER, row -> new Sealed(row.string("model_key_id"),
+                        row.string("application_id"), row.string("provider"), row.string("master_key_id"), row.string("sealed")),
+                        masterKeyId)) {
+                    if (!key.sealedBy().equals(previousKeyId)) {
+                        notOpened.merge(key.sealedBy(), 1, Integer::sum);
+                        continue;
+                    }
+                    ModelKey opened = unseal(tenantId, key.applicationId(), key.provider(), key.modelKeyId(), key.sealedBy(),
+                            key.sealed());
+                    sealedAgain += tx.update(RESEAL, masterKeyId, seal(tenantId, key.applicationId(), key.provider(),
+                            key.modelKeyId(), opened), key.modelKeyId(), key.sealedBy());
+                }
+                return new TenantRewrap(sealedAgain, notOpened);
+            });
+            keys += rewrapped.keys();
+            tenantsRewrapped += rewrapped.keys() > 0 ? 1 : 0;
+            rewrapped.left().forEach((sealedBy, count) -> left.merge(sealedBy, count, Integer::sum));
+        }
+        return new Rewrapped(masterKeyId, previousKeyId, keys, tenantsRewrapped, left);
+    }
+
     private static boolean isDate(String version) {
         if (version == null || !VERSION.matcher(version).matches()) {
             return false;
@@ -173,15 +257,12 @@ public final class DatabaseModelKeys implements ModelKeys {
 
     private ModelKey unseal(String tenantId, String applicationId, String provider, String modelKeyId, String sealedBy,
             String sealed) {
-        if (!masterKeyId.equals(sealedBy)) {
-            throw new IllegalStateException("The model key " + modelKeyId + " of application " + applicationId
-                    + " was sealed by the master key " + sealedBy + ", not by this one, " + masterKeyId);
-        }
+        SecretKeySpec opener = sealer(applicationId, modelKeyId, sealedBy);
         byte[] bytes = Base64.getDecoder().decode(sealed);
         byte[] plain = null;
         try {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, master, new GCMParameterSpec(TAG_BITS, bytes, 0, NONCE_BYTES));
+            cipher.init(Cipher.DECRYPT_MODE, opener, new GCMParameterSpec(TAG_BITS, bytes, 0, NONCE_BYTES));
             cipher.updateAAD(boundTo(tenantId, applicationId, provider, modelKeyId));
             plain = cipher.doFinal(bytes, NONCE_BYTES, bytes.length - NONCE_BYTES);
             return ModelKey.of(new String(plain, StandardCharsets.US_ASCII));
@@ -195,8 +276,47 @@ public final class DatabaseModelKeys implements ModelKeys {
         }
     }
 
+    /** The master key that sealed a key, by the ID its row keeps: this one, or the one before it. */
+    private SecretKeySpec sealer(String applicationId, String modelKeyId, String sealedBy) {
+        if (masterKeyId.equals(sealedBy)) {
+            return master;
+        }
+        if (previousKeyId != null && previousKeyId.equals(sealedBy)) {
+            return previous;
+        }
+        throw new IllegalStateException("The model key " + modelKeyId + " of application " + applicationId
+                + " was sealed by the master key " + sealedBy + ", not by this one, " + masterKeyId
+                + (previousKeyId == null ? "" : ", nor by the previous one, " + previousKeyId));
+    }
+
     /** What a sealed key is bound to: its purpose, tenant, application, provider and row. */
     private static byte[] boundTo(String tenantId, String applicationId, String provider, String modelKeyId) {
         return String.join("\0", "model-key", tenantId, applicationId, provider, modelKeyId).getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * What {@link #rewrap()} did: how many keys it sealed again with the master key, of how many tenants, and how many it
+     * left sealed by each master key it was not given, by that key's ID.
+     *
+     * @param previousMasterKeyId the ID of the master key before this one, or null without one
+     */
+    public record Rewrapped(String masterKeyId, String previousMasterKeyId, int keys, int tenants, Map<String, Integer> left) {
+
+        public Rewrapped {
+            left = Collections.unmodifiableMap(new TreeMap<>(left));
+        }
+
+        /** How many keys are left sealed by a master key that was not given. */
+        public int leftKeys() {
+            return left.values().stream().mapToInt(Integer::intValue).sum();
+        }
+    }
+
+    /** One tenant's part of a rewrap. */
+    private record TenantRewrap(int keys, Map<String, Integer> left) {
+    }
+
+    /** A key in use as its row keeps it, sealed. */
+    private record Sealed(String modelKeyId, String applicationId, String provider, String sealedBy, String sealed) {
     }
 }

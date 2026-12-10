@@ -103,13 +103,15 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_OWNER_PASSWO
 
 **改已有的系统函数：** 函数归 `engine_system` 所有，`engine_owner` 改不了它。照 [V6__revoke_api_keys.sql](engine/core/src/main/resources/db/migration/tenancy/V6__revoke_api_keys.sql) 写：先临时授予 schema 的 `CREATE`，`SET ROLE engine_system` 后用 `CREATE OR REPLACE` 改写，再 `RESET ROLE`，收回授权。`CREATE OR REPLACE` 保留所有者和 `EXECUTE` 授权，但 `SECURITY DEFINER` 和 `search_path` 要重新写上，漏了目录检查会失败。函数读到新列时，记得给 `engine_system` 加这一列的读权限。
 
-现有三个系统函数，`engine_system` 只能读它们用到的列，而且只能读不能写：
+现有四个系统函数，`engine_system` 只能读它们用到的列，而且只能读不能写：
 
 | 函数 | 做什么 | 读哪些列 |
 | --- | --- | --- |
 | `tenancy_find_api_key` | 按哈希找到正在使用的密钥属于哪个租户和应用，已吊销和已过期的都找不到 | 密钥表六列 |
 | `tenancy_find_lower_applications` | 判断一个租户是不是调用方的直接下级，并列出它在某个环境的应用，给 `On-Behalf-Of` 用 | 租户表两列、应用表三列 |
 | `tenancy_find_site_key` | 按哈希找到正在使用的站点键属于哪个租户和应用，再说明请求的来源在不在它的名单里。来源名单本身不出数据库。已吊销的找不到，和没发过的一样 | 站点键表六列 |
+| `tenancy_find_tenants_to_rewrap` | 列出还有在用的模型密钥不是给定主密钥加密的租户，`admin rewrap-model-keys` 再一个租户一个租户地重新加密（第 53-3 点）。只给租户号：不给应用、厂商和密钥，也不说是哪把主密钥加密的 | 模型密钥表两列 |
+
 测试函数自己固定的 `search_path` 时，要先给 `engine_app` 临时放开建临时表的权限。[create-roles.sql](deploy/db/create-roles.sql) 已经收回了这个权限，这是第一层防护；不放开的话，测到的只是这一层。
 
 **改租户表的数据：** 表所有者也受 `FORCE` 限制，所以 `migrate` 连接设了 `row_security = off`，忘了解除时直接报错，不会静默更新 0 行。在同一个脚本里先 `NO FORCE`，改完再 `FORCE`。
@@ -229,10 +231,29 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 
 - **和审计主密钥分开：** 两把不能一样，一把泄露时不连累另一把。
 - **启动时检查：** 没给、不是 base64、不是 32 个字节、和审计主密钥一样，`api` 都拒绝启动，退出码 1，在连数据库之前。报错里写变量名和实际字节数，不写密钥本身。
-- **只有 `api` 要：** `migrate` 和 `admin` 不用它。
-- **开发环境：** 由 `up.sh` 生成，`api.sh` 读出来交给 `api`。
+- **`api` 要，`admin` 只有一条命令要：** `admin rewrap-model-keys` 也读它，见下面的换主密钥。`migrate` 和别的 `admin` 命令不用它。
+- **开发环境：** 由 `up.sh` 生成，`api.sh` 和 `admin.sh` 读出来交给 `api` 和 `admin`。
 - **不和数据库放在一起：** 数据库和它的备份里只有密文，有这把主密钥才打得开。所以它不能和数据库、备份放在同一个地方（蓝图 7.7）。主密钥和数据库在同一台机器上时，防不了整台机器被攻破；以后换成 KMS，只换 `SecretPort` 的适配器。
-- **不能随便换：** 换了以后，已经放的模型密钥一把也打不开。换主密钥是第 53-3 点。
+- **不能直接换：** 直接换一把，已经放的模型密钥一把也打不开。要按下面的步骤换。
+
+**换模型密钥的主密钥（第 53-3 点）：** `ENGINE_MODEL_KEYS_PREVIOUS_MASTER_KEY` 放换下来的那把，只在换的时候给。有它的时候，`api` 也用它打开它加密的密钥，但新放的密钥一律用 `ENGINE_MODEL_KEYS_MASTER_KEY` 加密。一个 `api` 时按这几步换：
+
+1. 把现在的主密钥挪到 `ENGINE_MODEL_KEYS_PREVIOUS_MASTER_KEY`，给 `ENGINE_MODEL_KEYS_MASTER_KEY` 生成一把新的（`openssl rand -base64 32`），重启 `api`。
+2. 用同样的两个变量运行 `admin rewrap-model-keys`：还用旧主密钥加密的密钥，全部用新主密钥重新加密。
+3. 它退出码 0、输出里的 `left` 是 0 以后，去掉 `ENGINE_MODEL_KEYS_PREVIOUS_MASTER_KEY`，再重启一次 `api`。
+
+- **启动时检查：** 旧主密钥不是 base64、不是 32 个字节、和新主密钥相同、和审计主密钥相同，`api` 都拒绝启动，退出码 1，在连数据库之前。报错里写变量名，不写密钥本身。
+- **输出：** `rewrap-model-keys` 打印一行 JSON，字段和顺序固定：`master_key_id`（新主密钥的号）、`previous_master_key_id`（旧主密钥的号，没给是 `null`）、`rewrapped`（这次重新加密了几把）、`tenants`（是几个租户的）、`left`（还剩几把是别的主密钥加密的）。主密钥的号是它 SHA-256 的前 8 个字节，写成十六进制，和表里的 `master_key_id` 一样；主密钥本身不出现。
+- **还剩的时候：** `left` 不是 0，说明还有密钥是这次没给的主密钥加密的。退出码 1，标准错误里按主密钥的号写出各剩几把。把那把主密钥给 `ENGINE_MODEL_KEYS_PREVIOUS_MASTER_KEY`，`api` 也给，再运行一次。在这之前别去掉它，否则那些密钥打不开。
+- **跑几次都一样：** 已经是新主密钥加密的不再动，可以随时再跑。中途失败时，做完的租户留着，再跑一次接着做。打不开的密钥（密文被改过）也算失败，报错里写那把密钥和应用的号。
+- **怎么做的：** 系统函数 `tenancy_find_tenants_to_rewrap` 只列出要重新加密的租户（见[数据库迁移](#数据库迁移)里的系统表和系统函数），然后一个租户一个短事务：读出它还用别的主密钥加密的密钥，用旧主密钥打开，再用新主密钥加密，写回同一行。随机数换新的，绑定的内容不变。写回时这一行要还在用、还是旧主密钥加密的：正好被换掉或删掉的不写，保持抹掉。
+- **不读审计主密钥：** `admin` 不拿审计主密钥，所以不检查新旧主密钥和它是否相同；第 1 步重启 `api` 时，`api` 会检查。两个变量要和 `api` 的完全一样：新主密钥给错了，密钥会被加密到 `api` 没有的主密钥下。
+- **换之前的备份：** 里面的密钥是旧主密钥加密的。从这样的备份恢复时，把旧主密钥给 `ENGINE_MODEL_KEYS_PREVIOUS_MASTER_KEY`，`api` 和 `admin` 都给，再按第 2、3 步做。所以只要还留着换之前的备份，就把旧主密钥也留着，和新主密钥一样不和数据库、备份放在一起（蓝图 7.7）。因为泄露才换的那把不用留：那时放着的密钥，应用都已经到厂商那里作废了，见下面的泄露。
+- **开发环境：** `api.sh` 和 `admin.sh` 都从 `deploy/dev/.env` 读这两个变量；`.env` 里没写旧主密钥，就不传。
+
+有多个 `api` 时，滚动重启的那段时间里，还没重启的实例打不开新主密钥加密的密钥。要避免这一点，就多加一步：先把新主密钥作为 `ENGINE_MODEL_KEYS_PREVIOUS_MASTER_KEY` 发给所有实例（`ENGINE_MODEL_KEYS_MASTER_KEY` 不变），等它们都认得以后，再按上面三步切换。第 2 步要等第 1 步的滚动重启全部做完再跑。
+
+**模型密钥的主密钥泄露了：** 马上按上面的步骤换，重新加密以后立刻去掉旧主密钥。但这还不够：拿到旧主密钥、又有任何一份旧数据库或备份的人，已经能打开那时放着的所有模型密钥，重新加密挡不住。所以还要请每个放了密钥的应用，到厂商的控制台作废那把密钥、开一把新的，再用 `PUT /v1/model-keys/{provider}` 放进来。
 
 **默认每月预算（M3-6-2）：** `ENGINE_DEFAULT_MONTHLY_BUDGET_USD` 是必填项：没单独设预算的租户，每月最多花这么多美元调用模型，见“计量”里的预算。这样每个租户都有上限（`T-4`），新开的租户也不用先设预算。
 
@@ -301,8 +322,9 @@ read -r KEY_ID API_KEY <<< "$(deploy/dev/admin.sh create-key --tenant="$TENANT" 
 | `audit` | `--tenant`：必填；`--from`、`--to`：RFC 3339 时间，都可以不写 | 这个租户的审计记录，一条一行 JSON，按时间先后（M3-5-2） |
 | `set-budget` | `--tenant`、`--monthly=<美元>`：都必填 | 设好以后这个租户本月的情况，一行 JSON，和 `budget` 一样（M3-6-2） |
 | `budget` | `--tenant`：必填 | 这个租户本月的情况，一行 JSON：月份、上限、上限是不是它自己的、已经花了多少（M3-6-2） |
+| `rewrap-model-keys` | 没有选项；读 `ENGINE_MODEL_KEYS_MASTER_KEY` 和 `ENGINE_MODEL_KEYS_PREVIOUS_MASTER_KEY` | 一行 JSON：新旧主密钥的号、重新加密了几把、是几个租户的、还剩几把（第 53-3 点），见[启动](#启动)里的换模型密钥的主密钥 |
 
-- **输出：** 标准输出只有新 ID，或者读出来的审计记录、预算情况，脚本可以直接接住。出错写到标准错误，退出码 1；命令或选项写错，退出码 2。
+- **输出：** 标准输出只有新 ID，或者读出来的审计记录、预算情况、重新加密的结果，脚本可以直接接住。出错写到标准错误，退出码 1；命令或选项写错，退出码 2。
 - **查审计（M3-5-2）：** `audit` 按数据库的时间先后打印租户的审计记录，同一时间的按记录号排，一条一行 JSON，方便用 `jq` 筛选，比如 `deploy/dev/admin.sh audit --tenant="$TENANT" | jq 'select(.event == "input_blocked")'`。审计本身见“信任层”的审计。
   - **字段：** 每行的字段和顺序都固定：`record_id`、`created_at`、`request_id`、`tenant_id`、`application_id`、`end_user_id`、`conversation_id`、`message_id`、`task`、`event`、`data_class`、`model`、`prompt`、`rule`、`question_hmac`、`answer_hmac`、`key_id`，没有的写 `null`。最后三个只有 `sensitive` 的记录才有（M3-5-3）。`created_at` 是数据库记下的时间，用 UTC，按 RFC 3339 写。表里的会话号一列叫 `conv_id`，输出里叫 `conversation_id`。
   - **时间窗：** 从 `--from` 那一刻起（包括它），到 `--to` 之前（不包括它），都可以不写。时间只认 RFC 3339，和契约读时间一样严格（第 46 点），时区随意，比如 `2026-11-21T09:00:00+09:00`。格式不对，或者 `--to` 不在 `--from` 之后，都算命令写错，退出码 2，这时还没连数据库。
@@ -361,6 +383,7 @@ read -r KEY_ID API_KEY <<< "$(deploy/dev/admin.sh create-key --tenant="$TENANT" 
   - **换和删：** 换一把或删一把，都在同一个事务里抹掉旧的密文和主密钥号，记下结束时间。那一行留着，只剩号、厂商、末 4 位、谁放的和时间。同一个应用的改动一个接一个做（先锁住应用那一行），所以同时放两把，也只留最后放的那把。
   - **权限：** `engine_app` 只能加行，和改装着密钥的三列（`master_key_id`、`sealed`、`ended_at`）；别的列改不了，行也删不了。表的约束保证：在用的行有密文和主密钥号，结束的行两样都没有。
   - **旧的行版本：** PostgreSQL 改一行时，旧的行版本在 VACUUM 之前还在磁盘上，WAL 和备份里也有，里面是抹掉之前的密文。没有主密钥打不开，所以主密钥不能和数据库、备份放在一起。
+  - **换主密钥（第 53-3 点）：** `admin rewrap-model-keys` 用新主密钥重新加密，写回同一行的 `master_key_id` 和 `sealed`，见[启动](#启动)里的换模型密钥的主密钥。旧的行版本里还是旧主密钥加密的密文，所以泄露的主密钥换掉以后，各应用还要到厂商那里换密钥。
 
 真实单元这样运行：
 

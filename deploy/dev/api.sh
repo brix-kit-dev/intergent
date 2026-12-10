@@ -19,6 +19,11 @@ export ENGINE_AUDIT_MASTER_KEY
 # Seals the applications' own model keys (point 53-2-1). It must differ from the audit's.
 ENGINE_MODEL_KEYS_MASTER_KEY=$(sed -n 's/^ENGINE_MODEL_KEYS_MASTER_KEY=//p' .env)
 export ENGINE_MODEL_KEYS_MASTER_KEY
+# Only while that master key changes (point 53-3): the one before it, which opens the keys it sealed and seals none.
+ENGINE_MODEL_KEYS_PREVIOUS_MASTER_KEY=$(sed -n 's/^ENGINE_MODEL_KEYS_PREVIOUS_MASTER_KEY=//p' .env)
+if [ -n "$ENGINE_MODEL_KEYS_PREVIOUS_MASTER_KEY" ]; then
+  export ENGINE_MODEL_KEYS_PREVIOUS_MASTER_KEY
+fi
 # The region pack the api loads. The dev server is no cell: it runs the dev pack, which is jp's with every route on the
 # engine's stand-in model, so it needs no model key and spends nothing (M3-11-2).
 export DEPLOY_REGION=dev
