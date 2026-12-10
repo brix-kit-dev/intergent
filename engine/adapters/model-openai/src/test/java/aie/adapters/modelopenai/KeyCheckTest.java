@@ -290,6 +290,10 @@ class KeyCheckTest {
         assertThat(api.exchanges()).isEmpty();
     }
 
+    /**
+     * The library's OkHttp client refuses a request once it is closed, before sending it, which the adapter leaves to it:
+     * a library that sent it would fail here.
+     */
     @Test
     void aClosedAdapterChecksNothing() {
         model.close();

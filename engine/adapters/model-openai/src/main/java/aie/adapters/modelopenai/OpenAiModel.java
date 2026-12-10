@@ -133,7 +133,6 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
     private final OpenAIClient client;
     /** The checks' client, on an OkHttp client of its own that takes no answer after a redirect. */
     private final OpenAIClient checker;
-    private volatile boolean closed;
 
     /**
      * An adapter for one model, ready to call it and to check keys: the library has read its first chunk already.
@@ -210,9 +209,7 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
         if (timeout == null || timeout.isNegative() || timeout.isZero()) {
             throw new IllegalArgumentException("A check needs a timeout above zero, not " + timeout);
         }
-        if (closed) {
-            throw new IllegalStateException("This adapter of " + id + " is closed");
-        }
+        // Once the adapter is closed, the library's OkHttp client refuses the request itself, before sending it.
         try {
             // The list itself is read, so that an answer of 200 that is no list of models is no answer about the key.
             checker.withOptions(options -> options.apiKey(key)).models()
@@ -247,7 +244,6 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
     /** Ends the adapter's connections and threads. A call or a check after this fails. */
     @Override
     public void close() {
-        closed = true;
         // Each client has its OkHttp client and executors; the timer they share closes twice harmlessly.
         try {
             checker.close();
