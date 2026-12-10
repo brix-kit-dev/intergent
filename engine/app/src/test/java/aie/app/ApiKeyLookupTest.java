@@ -229,6 +229,8 @@ class ApiKeyLookupTest {
                 "tenancy_applications.application_id SELECT",
                 "tenancy_applications.environment SELECT",
                 "tenancy_applications.tenant_id SELECT",
+                "tenancy_model_keys.master_key_id SELECT",
+                "tenancy_model_keys.tenant_id SELECT",
                 "tenancy_site_keys.application_id SELECT",
                 "tenancy_site_keys.key_hash SELECT",
                 "tenancy_site_keys.origins SELECT",
