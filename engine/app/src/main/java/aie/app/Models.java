@@ -21,10 +21,13 @@ import aie.ports.TelemetryPort;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
@@ -35,7 +38,9 @@ import java.util.regex.Pattern;
  * The adapters this engine has, the tasks it asks the gateway for, and the gateway built from a region pack (blueprint
  * 8.3 and 8.4) with the trust layer's checks (blueprint 9.1). Which models a region uses and how each task is routed is
  * the region pack's, not this class's (M3-1). Where a model's service is and the key it takes are the role's settings, by
- * the model's deployment, so that the packs in the repository hold neither (M3-11-2).
+ * the model's deployment, so that the packs in the repository hold neither (M3-11-2). A deployment whose models a tenant
+ * may pay for needs its address, where the keys that applications bring are checked, and the platform's key only when a
+ * route calls one of its models (point 53-4 decision 4).
  */
 final class Models {
 
@@ -73,29 +78,46 @@ final class Models {
          */
         ModelPort make(String id, Map<String, Object> options, Function<String, Optional<String>> settings,
                 SecretPort secrets);
+
+        /**
+         * A new adapter that only checks the keys that applications bring for a model that passed {@link #check}, which
+         * no route calls (point 53-4-2-1): it needs the model's address and no key.
+         *
+         * @param settings the role's setting of a name, or empty when it is missing or blank
+         * @throws IllegalArgumentException for an address that is missing or wrong, naming its variable and never its value
+         */
+        ModelPort.KeyChecker checking(String id, Function<String, Optional<String>> settings);
     }
 
     /**
-     * The adapters of the models that a pack's routes use, by model ID. The role closes them as it stops, since one may
-     * hold connections and threads, as one behind OpenAI's or Anthropic's library does from the moment it is made.
+     * The adapters of the models that a pack's routes use, by model ID, and the adapter that checks a tenant's key for each
+     * provider that takes one (point 53-4-2-1). The role closes them as it stops, since one may hold connections and
+     * threads, as one behind OpenAI's or Anthropic's library does from the moment it is made.
      *
      * @param byModel each routed model's adapter
+     * @param keyCheckers by the provider, such as anthropic: the adapter of a routed model of its deployment, or one that
+     *     only checks keys
      */
-    record Adapters(Map<String, ModelPort> byModel) implements AutoCloseable {
+    record Adapters(Map<String, ModelPort> byModel, Map<String, ModelPort.KeyChecker> keyCheckers) implements AutoCloseable {
 
         Adapters {
             byModel = Map.copyOf(byModel);
+            keyCheckers = Map.copyOf(keyCheckers);
         }
 
         /**
-         * Closes every adapter that can be closed, each even when another fails to.
+         * Closes every adapter that can be closed, each once, though a routed model's may check keys too, and each even when
+         * another fails to.
          *
          * @throws IllegalStateException when one or more failed to close, with their failures as suppressed
          */
         @Override
         public void close() {
             IllegalStateException failed = new IllegalStateException("A model adapter did not close");
-            for (ModelPort adapter : byModel.values()) {
+            Set<Object> adapters = Collections.newSetFromMap(new IdentityHashMap<>());
+            adapters.addAll(byModel.values());
+            adapters.addAll(keyCheckers.values());
+            for (Object adapter : adapters) {
                 if (adapter instanceof AutoCloseable closeable) {
                     try {
                         closeable.close();
@@ -132,8 +154,10 @@ final class Models {
 
     /**
      * The adapter of each model that the pack's routes use, each new and made with its deployment's settings (M3-11-2),
-     * so that a setting that is missing or wrong stops the role before it serves. A model that no route uses gets none and
-     * needs no settings. When one cannot be made, those made before it are closed.
+     * so that a setting that is missing or wrong stops the role before it serves. Then the adapter that checks a tenant's
+     * key for each provider that takes one (point 53-4-2-1): a routed model's of the provider's deployment, or else a new
+     * one that only checks keys, made with the deployment's address alone (point 53-4 decision 4). Any other model that no
+     * route uses gets none and needs no settings. When one cannot be made, those made before it are closed.
      *
      * @param settings the role's setting of a name, or empty when it is missing or blank
      * @param secrets where the models' keys come from
@@ -144,6 +168,7 @@ final class Models {
         Set<String> routed = new TreeSet<>();
         pack.routes().values().forEach(route -> routed.addAll(route.models()));
         Map<String, ModelPort> made = new LinkedHashMap<>();
+        Map<String, ModelPort.KeyChecker> checkers = new TreeMap<>();
         try {
             for (String id : routed) {
                 ModelSpec spec = pack.models().get(id);
@@ -157,16 +182,31 @@ final class Models {
                 }
                 made.put(id, adapter.make(id, pack.options().getOrDefault(id, Map.of()), settings, secrets));
             }
+            pack.tenantKeyModels().forEach((provider, ids) -> {
+                Optional<String> called = ids.stream().filter(made::containsKey).findFirst();
+                if (called.isPresent()) {
+                    // Each adapter of this engine checks keys as well (point 53-4-1), and a routed model's has the address.
+                    checkers.put(provider, (ModelPort.KeyChecker) made.get(called.get()));
+                    return;
+                }
+                Adapter adapter = ADAPTERS.get(provider);
+                if (adapter == null) {
+                    throw new IllegalArgumentException("The model " + ids.getFirst() + " needs the adapter " + provider
+                            + ", which this engine does not have");
+                }
+                checkers.put(provider, adapter.checking(ids.getFirst(), settings));
+            });
         } catch (RuntimeException e) {
-            new Adapters(made).closeAfter(e);
+            new Adapters(made, checkers).closeAfter(e);
             throw e;
         }
-        return new Adapters(made);
+        return new Adapters(made, checkers);
     }
 
     /**
      * The gateway of a region pack: each model its routes use called through its adapter, with the highest class of data
-     * its contract lets it take, and its routes, behind the trust layer's checks and with its audit.
+     * its contract lets it take, and its routes, behind the trust layer's checks and with its audit. It checks a tenant's
+     * key for each provider that takes one with that provider's adapter among those given (point 53-4-2-1).
      *
      * @param adapters the adapters of the models the pack's routes use, from {@link #adapters}
      * @param audit the trust layer's audit, which the gateway adds its entries to (M3-5-1): the role's database
@@ -178,14 +218,15 @@ final class Models {
      *     call (A-14): {@code insideTx} of the role's pool
      * @throws IllegalArgumentException for a route to a model that has no adapter among those given
      */
-    static Gateway gateway(RegionPack pack, Adapters adapters, Audit audit, Metering metering, Budgets budgets,
+    static RoutingGateway gateway(RegionPack pack, Adapters adapters, Audit audit, Metering metering, Budgets budgets,
             TelemetryPort telemetry, int tenantCalls, BooleanSupplier insideTx) {
         Map<String, RoutingGateway.Model> registry = new LinkedHashMap<>();
         adapters.byModel().forEach((id, adapter) -> {
             ModelSpec spec = pack.models().get(id);
             registry.put(id, new RoutingGateway.Model(adapter, spec.maxDataClass(), spec.price()));
         });
-        return new RoutingGateway(registry, pack.routes(), checks(), audit, metering, budgets, telemetry, tenantCalls, insideTx);
+        return new RoutingGateway(registry, adapters.keyCheckers(), pack.routes(), checks(), audit, metering, budgets, telemetry,
+                tenantCalls, insideTx);
     }
 
     /**
@@ -204,6 +245,11 @@ final class Models {
         @Override
         public ModelPort make(String id, Map<String, Object> options, Function<String, Optional<String>> settings,
                 SecretPort secrets) {
+            return new FakeModel(id);
+        }
+
+        @Override
+        public ModelPort.KeyChecker checking(String id, Function<String, Optional<String>> settings) {
             return new FakeModel(id);
         }
     }
@@ -248,11 +294,10 @@ final class Models {
         public final ModelPort make(String id, Map<String, Object> options, Function<String, Optional<String>> settings,
                 SecretPort secrets) {
             String deployment = deployment(id).replace('-', '_');
-            String addressSetting = "engine.model." + deployment + ".base.url";
+            String addressVariable = RoleSettings.variable(addressSetting(deployment));
             String keySetting = "engine.model." + deployment + ".api.key";
-            String addressVariable = RoleSettings.variable(addressSetting);
             String keyVariable = EnvironmentSecrets.variable(keySetting);
-            String address = settings.apply(addressSetting).orElseThrow(() -> new IllegalArgumentException(
+            String address = settings.apply(addressSetting(deployment)).orElseThrow(() -> new IllegalArgumentException(
                     addressVariable + " is required for the model " + id + ": the address of its API, such as " + example));
             byte[] key = secrets.secret(keySetting).orElseThrow(() -> new IllegalArgumentException(
                     keyVariable + " is required for the model " + id + ": the key of its API, in base64"));
@@ -261,13 +306,7 @@ final class Models {
                 throw new IllegalArgumentException(keyVariable + " must hold the key of the API in base64, which is printable"
                         + " characters without spaces");
             }
-            URI baseUrl;
-            try {
-                baseUrl = new URI(address.strip());
-            } catch (URISyntaxException notAnAddress) {
-                // Its message quotes the address, whose user or query may hold a key.
-                throw new IllegalArgumentException(addressVariable + " " + addressRule);
-            }
+            URI baseUrl = address(address, addressVariable);
             O checked = options(options);
             try {
                 return model(id, baseUrl, text, checked);
@@ -275,6 +314,37 @@ final class Models {
                 // The ID, the key and the options passed above, so the address is what the adapter refused, as its own
                 // message says without quoting it.
                 throw new IllegalArgumentException(addressVariable + " " + addressRule, e);
+            }
+        }
+
+        @Override
+        public final ModelPort.KeyChecker checking(String id, Function<String, Optional<String>> settings) {
+            String deployment = deployment(id).replace('-', '_');
+            String addressVariable = RoleSettings.variable(addressSetting(deployment));
+            String address = settings.apply(addressSetting(deployment)).orElseThrow(() -> new IllegalArgumentException(
+                    addressVariable + " is required for the model " + id + ", as the keys that applications bring for it are"
+                            + " checked there: the address of its API, such as " + example));
+            URI baseUrl = address(address, addressVariable);
+            try {
+                return checkingModel(id, baseUrl);
+            } catch (IllegalArgumentException e) {
+                // The ID passed above, so the address is what the adapter refused, as its message says without quoting it.
+                throw new IllegalArgumentException(addressVariable + " " + addressRule, e);
+            }
+        }
+
+        /** The setting of a deployment's address, by the deployment as its variable writes it, with _ for -. */
+        private static String addressSetting(String deployment) {
+            return "engine.model." + deployment + ".base.url";
+        }
+
+        /** An address as a URI, or the address's rule when it is none, never quoting it. */
+        private URI address(String address, String addressVariable) {
+            try {
+                return new URI(address.strip());
+            } catch (URISyntaxException notAnAddress) {
+                // Its message quotes the address, whose user or query may hold a key.
+                throw new IllegalArgumentException(addressVariable + " " + addressRule);
             }
         }
 
@@ -291,6 +361,13 @@ final class Models {
          * @throws IllegalArgumentException for an address the adapter cannot call, without quoting it
          */
         abstract ModelPort model(String id, URI address, String key, O options);
+
+        /**
+         * A new adapter that only checks keys for the model, with no key of the platform's (point 53-4-2-1).
+         *
+         * @throws IllegalArgumentException for an address the adapter cannot call, without quoting it
+         */
+        abstract ModelPort.KeyChecker checkingModel(String id, URI address);
 
         /** The deployment of a model's ID, which names its settings. */
         private String deployment(String id) {
@@ -354,6 +431,11 @@ final class Models {
         ModelPort model(String id, URI address, String key, OpenAiModel.Options options) {
             return new OpenAiModel(id, address, key, options);
         }
+
+        @Override
+        ModelPort.KeyChecker checkingModel(String id, URI address) {
+            return OpenAiModel.checkingKeys(id, address);
+        }
     }
 
     /**
@@ -396,10 +478,20 @@ final class Models {
 
         @Override
         ModelPort model(String id, URI address, String key, AnthropicModel.Options options) {
+            return new AnthropicModel(id, unversioned(address), key, options);
+        }
+
+        @Override
+        ModelPort.KeyChecker checkingModel(String id, URI address) {
+            return AnthropicModel.checkingKeys(id, unversioned(address));
+        }
+
+        /** An address that does not end in a version of the API, which the library adds itself. */
+        private static URI unversioned(URI address) {
             if (address.getRawPath() != null && VERSIONED.matcher(address.getRawPath()).matches()) {
                 throw new IllegalArgumentException("The API's address ends in a version, which the library adds itself");
             }
-            return new AnthropicModel(id, address, key, options);
+            return address;
         }
     }
 }

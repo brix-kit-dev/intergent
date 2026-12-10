@@ -134,9 +134,9 @@ public interface Gateway {
     /**
      * The tenant has as many model calls under way on this instance as it may have at once (M3-6-3), so the text, which
      * passed its check, gets no receipt: nothing of it may be stored or sent now. A place comes free as soon as one of the
-     * tenant's answers ends.
+     * tenant's answers ends. A key that an application of the tenant brings is not checked then either (point 53-4-2-1).
      */
-    record TooManyCalls() implements InputCheck {
+    record TooManyCalls() implements InputCheck, ModelKeyChecks.KeyCheck {
     }
 
     /**

@@ -3,12 +3,14 @@ package aie.app;
 import aie.core.gateway.api.ModelSpec;
 import aie.core.gateway.internal.Route;
 import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.stream.Collectors;
+import java.util.TreeMap;
 
 /**
  * A region pack as the api role loads it (blueprint 12.2): the models this region may use, each with what its contract
@@ -40,10 +42,28 @@ record RegionPack(String region, Map<String, ModelSpec> models, Map<String, Map<
      * models that a tenant may pay for, by their paid_by. Any other provider is not found for a tenant's key.
      */
     Set<String> tenantKeyProviders() {
-        return models.values().stream()
+        return Set.copyOf(tenantKeyModels().keySet());
+    }
+
+    /**
+     * The models that a tenant may pay for, by their paid_by, by the provider: the adapter of each. {@link RegionPacks}
+     * has checked that each provider's are in one deployment, whose address checks a tenant's key for it (point
+     * 53-4-2-1). Each provider's models are in the order of their IDs.
+     */
+    Map<String, List<String>> tenantKeyModels() {
+        Map<String, List<String>> byProvider = new TreeMap<>();
+        models.values().stream()
                 .filter(model -> model.paidBy().contains(ModelSpec.Payer.TENANT))
-                .map(ModelSpec::adapter)
-                .collect(Collectors.toUnmodifiableSet());
+                .sorted(Comparator.comparing(ModelSpec::id))
+                .forEach(model -> byProvider.computeIfAbsent(model.adapter(), provider -> new ArrayList<>()).add(model.id()));
+        byProvider.replaceAll((provider, ids) -> List.copyOf(ids));
+        return byProvider;
+    }
+
+    /** A model's deployment: its ID up to the first /, or the whole ID when it has none, as the stand-in's fake does. */
+    static String deployment(String id) {
+        int slash = id.indexOf('/');
+        return slash < 0 ? id : id.substring(0, slash);
     }
 
     /**

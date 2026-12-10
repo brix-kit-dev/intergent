@@ -27,6 +27,11 @@ fi
 # The region pack the api loads. The dev server is no cell: it runs the dev pack, which is jp's with every route on the
 # engine's stand-in model, so it needs no model key and spends nothing (M3-11-2).
 export DEPLOY_REGION=dev
+# Where the engine checks the keys that applications bring for Claude (point 53-4-2-1): the dev pack lets a tenant pay
+# for Claude, so the api needs the address of its deployment, though no route of dev calls it, and no key of the
+# platform's. A check asks Anthropic itself to list its models, which costs nothing. Give another address to check keys
+# elsewhere, such as at a stand-in of Anthropic's API.
+export ENGINE_MODEL_ANTHROPIC_BASE_URL="${ENGINE_MODEL_ANTHROPIC_BASE_URL:-https://api.anthropic.com}"
 # What a tenant without a budget of its own may spend on models each month, in US dollars (M3-6-2). admin.sh gives the
 # same, so that both tell the same limit. The stand-in model is free, so the dev server never spends it.
 export ENGINE_DEFAULT_MONTHLY_BUDGET_USD="${ENGINE_DEFAULT_MONTHLY_BUDGET_USD:-100}"

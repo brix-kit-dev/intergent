@@ -25,7 +25,8 @@ models:
     max_data_class: sensitive
     capabilities: [text]
     price: { input: 0, output: 0 }
-  # As in jp. No route uses these here, so the dev server needs neither their address nor their key.
+  # As in jp. No route uses these here, so the dev server needs none of their keys. A tenant may pay for Claude, whose
+  # keys the engine checks at its deployment's address, so the dev server needs that address alone (point 53-4-2-1).
   - id: openai/gpt-6-luna
     adapter: openai
     family: gpt

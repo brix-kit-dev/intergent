@@ -20,8 +20,10 @@ import aie.core.gateway.api.Gateway.Role;
 import aie.core.gateway.api.Gateway.Turn;
 import aie.core.gateway.api.Gateway.Usage;
 import aie.core.gateway.api.Gateway;
+import aie.core.gateway.api.ModelKeyChecks;
 import aie.core.gateway.api.ModelSpec;
 import aie.core.gateway.internal.Route;
+import aie.core.gateway.internal.RoutingGateway;
 import aie.core.metering.api.Metering;
 import aie.core.trust.api.Audit;
 import aie.core.trust.api.CheckMode;
@@ -47,6 +49,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -79,6 +82,9 @@ class ModelsTest {
     /** The dev pack's fallback for the stand-in (M3-12-1). */
     private static final String FAKE_BACKUP = "fake/backup";
 
+    /** The adapters that {@link #gateway} made in the test, which it closes after. */
+    private final List<Models.Adapters> opened = new ArrayList<>();
+
     /** The conversation module names its task, so every region pack has to route that very name. */
     @Test
     void theEngineAsksForTheTaskTheConversationModuleNames() {
@@ -101,17 +107,19 @@ class ModelsTest {
     }
 
     /**
-     * M3-11-2: only a model that a route uses gets an adapter, so the dev pack, which has jp's OpenAI models and Claude
-     * (M3-9-3) but routes nothing to them, needs neither their addresses nor their keys. Its stand-in and the stand-in's
-     * fallback each get one of their own (M3-12-1).
+     * M3-11-2: only a model that a route uses gets an adapter that calls it, so the dev pack, which has jp's OpenAI models
+     * and Claude (M3-9-3) but routes nothing to them, needs none of their keys. Its stand-in and the stand-in's fallback
+     * each get one of their own (M3-12-1). Claude, which a tenant may pay for, gets one that only checks the keys that
+     * applications bring, so dev needs its address, and only that (point 53-4-2-1).
      */
     @Test
     void onlyTheModelsThatTheRoutesUseGetAnAdapter() {
-        Models.Adapters adapters = Models.adapters(DEV, TestApi.NO_SETTINGS, TestApi.NO_SECRETS);
-
-        assertThat(DEV.models()).containsKeys(FakeModel.MODEL, FAKE_BACKUP, GPT, CLAUDE, GPT_FALLBACK);
-        assertThat(adapters.byModel()).containsOnlyKeys(FakeModel.MODEL, FAKE_BACKUP);
-        assertThat(adapters.byModel().values()).hasOnlyElementsOfType(FakeModel.class).doesNotHaveDuplicates();
+        try (Models.Adapters adapters = Models.adapters(DEV, TestApi.DEV_SETTINGS, TestApi.NO_SECRETS)) {
+            assertThat(DEV.models()).containsKeys(FakeModel.MODEL, FAKE_BACKUP, GPT, CLAUDE, GPT_FALLBACK);
+            assertThat(adapters.byModel()).containsOnlyKeys(FakeModel.MODEL, FAKE_BACKUP);
+            assertThat(adapters.byModel().values()).hasOnlyElementsOfType(FakeModel.class).doesNotHaveDuplicates();
+            assertThat(adapters.keyCheckers()).containsOnlyKeys("anthropic");
+        }
     }
 
     /**
@@ -216,6 +224,9 @@ class ModelsTest {
             assertThat(adapters.byModel().get(CLAUDE)).isInstanceOf(AnthropicModel.class);
             assertThat(adapters.byModel().get(GPT_FALLBACK)).isInstanceOf(OpenAiModel.class);
             assertThat(adapters.byModel().values()).doesNotHaveDuplicates();
+            // Point 53-4-2-1: a tenant may pay for Claude, whose routed adapter checks the keys that applications bring.
+            assertThat(adapters.keyCheckers()).containsOnlyKeys("anthropic");
+            assertThat(adapters.keyCheckers().get("anthropic")).isSameAs(adapters.byModel().get(CLAUDE));
             assertThat(result).isEqualTo(new Completed(new Usage(StandInOpenAi.INPUT_TOKENS, StandInOpenAi.OUTPUT_TOKENS)));
             assertThat(String.join("", pieces)).isEqualTo(String.join("", StandInOpenAi.PIECES));
             assertThat(gateway.ceiling(Answers.TASK)).isEqualTo(DataClass.INTERNAL);
@@ -459,6 +470,116 @@ class ModelsTest {
         assertThat(TestApi.allEnd(left)).isTrue();
     }
 
+    /**
+     * Point 53-4-2-1: the dev pack routes nothing to its Claude, which a tenant may pay for, so the adapter that checks a
+     * tenant's key for anthropic is one of its own, made with the deployment's address alone. It checks keys there, as a
+     * routed adapter would, with the key it is given and no other; it calls no model; and it holds the library's timer
+     * until the adapters are closed.
+     */
+    @Test
+    void aProviderWhoseModelsNoRouteCallsChecksKeysWithAnAdapterOfItsOwn() throws IOException, InterruptedException {
+        String taken = FakeModelKeys.anthropic(1);
+        String refused = FakeModelKeys.anthropic("refused", 2);
+        Set<Thread> before = TestApi.libraryTimers();
+        Set<Thread> made;
+        try (StandInAnthropic claude = new StandInAnthropic();
+                Models.Adapters adapters = adapters(DEV, Map.of("engine.model.anthropic.base.url", claude.baseUrl()))) {
+            made = new HashSet<>(TestApi.libraryTimers());
+            made.removeAll(before);
+            ModelPort.KeyChecker checker = adapters.keyCheckers().get("anthropic");
+
+            assertThat(adapters.byModel()).containsOnlyKeys(FakeModel.MODEL, FAKE_BACKUP);
+            assertThat(adapters.keyCheckers()).containsOnlyKeys("anthropic");
+            assertThat(checker).isInstanceOf(AnthropicModel.class);
+            assertThat(made).hasSize(1);
+            assertThat(checker.checkKey(taken, Duration.ofSeconds(5))).isEqualTo(new ModelPort.KeyTaken());
+            assertThat(checker.checkKey(refused, Duration.ofSeconds(5))).isInstanceOf(ModelPort.KeyRefused.class);
+            assertThatThrownBy(() -> ((ModelPort) checker).generate(new ModelPort.Request(CLAUDE, "Be brief.",
+                    List.of(new ModelPort.Turn(ModelPort.Role.USER, "Hi")), Duration.ofSeconds(5), () -> false, null), piece -> { }))
+                    .isInstanceOf(IllegalStateException.class);
+            assertThat(claude.received()).extracting(StandInAnthropic.Received::method, StandInAnthropic.Received::path,
+                            StandInAnthropic.Received::apiKey, StandInAnthropic.Received::authorization)
+                    .containsExactly(tuple("GET", "/v1/models", taken, null), tuple("GET", "/v1/models", refused, null));
+        }
+        assertThat(TestApi.allEnd(made)).isTrue();
+    }
+
+    /**
+     * Point 53-4-2-1: the gateway of a pack checks a tenant's key with the adapter that checks the provider's keys, and
+     * knows no provider whose models no tenant may pay for.
+     */
+    @Test
+    void theGatewayOfAPackChecksATenantsKeyWithTheProvidersAdapter() throws IOException {
+        String taken = FakeModelKeys.anthropic(3);
+        try (StandInAnthropic claude = new StandInAnthropic();
+                Models.Adapters adapters = adapters(DEV, Map.of("engine.model.anthropic.base.url", claude.baseUrl()))) {
+            RoutingGateway gateway = Models.gateway(DEV, adapters, NO_AUDIT, NO_METERING, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
+                    TestApi.TENANT_CALLS, () -> false);
+
+            assertThat(gateway.checkKey("ten_a", "anthropic", taken)).isEqualTo(new ModelKeyChecks.KeyTaken());
+            assertThat(gateway.checkKey("ten_a", "anthropic", FakeModelKeys.anthropic("refused", 4)))
+                    .isInstanceOf(ModelKeyChecks.KeyRefused.class);
+            assertThatThrownBy(() -> gateway.checkKey("ten_a", "openai", taken)).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("No model here takes a tenant's key for the provider openai");
+            assertThat(claude.received()).extracting(StandInAnthropic.Received::path).containsExactly("/v1/models", "/v1/models");
+        }
+    }
+
+    /**
+     * Point 53-4-2-1: the address where a tenant's key is checked is as required as a routed model's, and a wrong one is
+     * as wrong, so either stops the role by its variable and never shows its value; no thread of the library is left.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "-", textBlock = """
+            -                                       | ENGINE_MODEL_ANTHROPIC_BASE_URL is required for the model anthropic/claude-haiku-5-5, as the keys that applications bring for it are checked there: the address of its API, such as https://api.anthropic.com
+            http://127.0.0.1:9?key=sk-secret-key    | ENGINE_MODEL_ANTHROPIC_BASE_URL must be the address of the API without its version, http(s)://host[:port][/path], with no user, query or fragment
+            https://sk-secret-key@127.0.0.1         | ENGINE_MODEL_ANTHROPIC_BASE_URL must be the address of the API without its version, http(s)://host[:port][/path], with no user, query or fragment
+            http://127.0.0.1 sk-secret-key          | ENGINE_MODEL_ANTHROPIC_BASE_URL must be the address of the API without its version, http(s)://host[:port][/path], with no user, query or fragment
+            ftp://127.0.0.1                         | ENGINE_MODEL_ANTHROPIC_BASE_URL must be the address of the API without its version, http(s)://host[:port][/path], with no user, query or fragment
+            https://api.anthropic.com/v1            | ENGINE_MODEL_ANTHROPIC_BASE_URL must be the address of the API without its version, http(s)://host[:port][/path], with no user, query or fragment
+            https://gateway.example/anthropic/v2/   | ENGINE_MODEL_ANTHROPIC_BASE_URL must be the address of the API without its version, http(s)://host[:port][/path], with no user, query or fragment
+            """)
+    void theAddressWhereATenantsKeyIsCheckedIsRequiredAndNamedWithoutItsValue(String address, String reason)
+            throws InterruptedException {
+        Map<String, String> settings = address == null ? Map.of() : Map.of("engine.model.anthropic.base.url", address);
+        Set<Thread> before = TestApi.libraryTimers();
+
+        assertThatThrownBy(() -> adapters(DEV, settings))
+                .isInstanceOf(IllegalArgumentException.class).hasMessage(reason)
+                .message().doesNotContain("secret");
+        Set<Thread> left = new HashSet<>(TestApi.libraryTimers());
+        left.removeAll(before);
+        assertThat(TestApi.allEnd(left)).isTrue();
+    }
+
+    /**
+     * Point 53-4-2-1: each provider whose models a tenant may pay for gets the adapter that checks its keys, made by the
+     * provider's own adapter. When one cannot be made, the one made before it for another provider is closed, and its
+     * thread ends; and a pack made by hand, which no check of a pack passed, cannot name an adapter the engine does not
+     * have.
+     */
+    @Test
+    void aFailedCheckingAdapterClosesThoseMadeBeforeIt() throws InterruptedException {
+        RegionPack pack = tenantKeyPack("anthropic-eu/claude-test", "openai-eu/test-model");
+        Set<Thread> before = TestApi.libraryTimers();
+
+        assertThatThrownBy(() -> adapters(pack, Map.of("engine.model.anthropic_eu.base.url", NOWHERE)))
+                .hasMessage("ENGINE_MODEL_OPENAI_EU_BASE_URL is required for the model openai-eu/test-model, as the keys that"
+                        + " applications bring for it are checked there: the address of its API, such as https://api.openai.com/v1");
+        Set<Thread> left = new HashSet<>(TestApi.libraryTimers());
+        left.removeAll(before);
+        assertThat(TestApi.allEnd(left)).isTrue();
+        try (Models.Adapters both = adapters(pack, Map.of("engine.model.anthropic_eu.base.url", NOWHERE,
+                "engine.model.openai_eu.base.url", NOWHERE + "/v1"))) {
+            assertThat(both.byModel()).containsOnlyKeys(FakeModel.MODEL);
+            assertThat(both.keyCheckers()).containsOnlyKeys("anthropic", "openai");
+            assertThat(both.keyCheckers().get("anthropic")).isInstanceOf(AnthropicModel.class);
+            assertThat(both.keyCheckers().get("openai")).isInstanceOf(OpenAiModel.class);
+        }
+        assertThatThrownBy(() -> adapters(tenantKeyPack("bedrock-eu/claude-test"), Map.of()))
+                .hasMessage("The model bedrock-eu/claude-test needs the adapter bedrock, which this engine does not have");
+    }
+
     /** M3-11-2, M3-9-3: a - of a deployment is a _ in the names of its settings, whichever its adapter. */
     @Test
     void theSettingsOfADeploymentWithADashHaveAnUnderscore() {
@@ -508,13 +629,16 @@ class ModelsTest {
     @Test
     void closingTheAdaptersClosesEachEvenWhenOneFails() {
         List<String> closed = new ArrayList<>();
-        Models.Adapters adapters = new Models.Adapters(Map.of("a", new Closing("a", closed, true), "b", new Closing("b", closed, false),
-                "fake", new FakeModel()));
+        Closing a = new Closing("a", closed, true);
+        Models.Adapters adapters = new Models.Adapters(Map.of("a", a, "b", new Closing("b", closed, false), "fake", new FakeModel()),
+                Map.of("anthropic", a, "openai", new Closing("c", closed, false), "other", new Closing("c", closed, false)));
 
         assertThatThrownBy(adapters::close).isInstanceOf(IllegalStateException.class)
                 .satisfies(failed -> assertThat(failed.getSuppressed()).extracting(Throwable::getMessage)
                         .containsExactly("a would not close"));
-        assertThat(closed).containsExactlyInAnyOrder("a", "b");
+        // Point 53-4-2-1: a routed adapter that checks keys too is closed once, and each adapter that only checks keys is
+        // closed as well, even one that equals another.
+        assertThat(closed).containsExactlyInAnyOrder("a", "b", "c", "c");
     }
 
     /**
@@ -526,7 +650,8 @@ class ModelsTest {
         List<String> closed = new ArrayList<>();
         IllegalArgumentException failure = new IllegalArgumentException("The pool did not open");
 
-        new Models.Adapters(Map.of("a", new Closing("a", closed, true), "b", new Closing("b", closed, false))).closeAfter(failure);
+        new Models.Adapters(Map.of("a", new Closing("a", closed, true)), Map.of("anthropic", new Closing("b", closed, false)))
+                .closeAfter(failure);
 
         assertThat(closed).containsExactlyInAnyOrder("a", "b");
         assertThat(failure).hasMessage("The pool did not open");
@@ -534,7 +659,7 @@ class ModelsTest {
             assertThat(closing).hasMessage("A model adapter did not close");
             assertThat(closing.getSuppressed()).extracting(Throwable::getMessage).containsExactly("a would not close");
         });
-        new Models.Adapters(Map.of("b", new Closing("b", closed, false))).closeAfter(failure);
+        new Models.Adapters(Map.of("b", new Closing("b", closed, false)), Map.of()).closeAfter(failure);
         assertThat(failure.getSuppressed()).hasSize(1);
     }
 
@@ -700,10 +825,20 @@ class ModelsTest {
         assertThat(gateway.checkInput(TestApi.CALLER, Answers.TASK, "Hello again")).isInstanceOf(Checked.class);
     }
 
-    /** The gateway of a pack whose routes need no setting, as the dev pack's need none. */
-    private static Gateway gateway(RegionPack pack, Metering metering, TelemetryPort telemetry, int tenantCalls) {
-        return Models.gateway(pack, Models.adapters(pack, TestApi.NO_SETTINGS, TestApi.NO_SECRETS), NO_AUDIT, metering,
-                TestApi.WITHIN_BUDGET, telemetry, tenantCalls, () -> false);
+    /**
+     * The gateway of the tests' pack, which needs only the address where its Claude checks the keys that applications
+     * bring (point 53-4-2-1). Its adapters are closed after the test, as the one that checks keys holds a thread.
+     */
+    private Gateway gateway(RegionPack pack, Metering metering, TelemetryPort telemetry, int tenantCalls) {
+        Models.Adapters adapters = Models.adapters(pack, TestApi.DEV_SETTINGS, TestApi.NO_SECRETS);
+        opened.add(adapters);
+        return Models.gateway(pack, adapters, NO_AUDIT, metering, TestApi.WITHIN_BUDGET, telemetry, tenantCalls, () -> false);
+    }
+
+    /** Closes the adapters that the test's gateways were made with. */
+    @AfterEach
+    void closeTheAdaptersMade() {
+        opened.forEach(Models.Adapters::close);
     }
 
     /** The gateway's receipt for "Hello", as a request for it needs (M3-4-1). */
@@ -748,11 +883,33 @@ class ModelsTest {
                 CheckMode.SENTENCE, TestApi.prompts(List.of(ids)))), CHAT);
     }
 
-    /** A model adapter that closes, or fails to, and notes that it was asked to. */
-    private record Closing(String name, List<String> closed, boolean fails) implements ModelPort, AutoCloseable {
+    /**
+     * A pack whose one route goes to the stand-in, with these models besides, which no route calls and only a tenant's key
+     * may, each of the adapter its deployment begins with (point 53-4-2-1).
+     */
+    private static RegionPack tenantKeyPack(String... ids) {
+        Map<String, ModelSpec> models = new HashMap<>(Map.of(FakeModel.MODEL, DEV.models().get(FakeModel.MODEL)));
+        for (String id : ids) {
+            String adapter = id.substring(0, id.indexOf('-'));
+            models.put(id, new ModelSpec(id, adapter, adapter.equals("openai") ? "gpt" : "claude", "global", 30, false,
+                    DataClass.INTERNAL, Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(BigDecimal.ONE, BigDecimal.TEN),
+                    Set.of(ModelSpec.Payer.TENANT)));
+        }
+        return new RegionPack("test", models, Map.of(), Map.of(Answers.TASK, new Route(List.of(FakeModel.MODEL),
+                Duration.ofMinutes(2), CheckMode.SENTENCE, TestApi.prompts(List.of(FakeModel.MODEL)))), CHAT);
+    }
+
+    /** A model adapter that closes, or fails to, and notes that it was asked to; it checks no key. */
+    private record Closing(String name, List<String> closed, boolean fails) implements ModelPort, ModelPort.KeyChecker,
+            AutoCloseable {
 
         @Override
         public ModelPort.Result generate(ModelPort.Request request, ModelPort.Output output) {
+            throw new UnsupportedOperationException("No test calls it");
+        }
+
+        @Override
+        public ModelPort.KeyCheck checkKey(String apiKey, Duration timeout) {
             throw new UnsupportedOperationException("No test calls it");
         }
 

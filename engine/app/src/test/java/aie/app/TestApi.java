@@ -100,7 +100,20 @@ final class TestApi {
     static final String REGION = "dev";
     /** The region pack for tests that start the real api role, which needs one (M3-1). */
     static final String REGION_SETTING = "--deploy.region=" + REGION;
-    /** No setting, for tests that make the adapters of a pack whose routes need none, as dev's need none (M3-11-2). */
+    /**
+     * Where the tests' pack checks a tenant's key for anthropic (point 53-4-2-1): its Claude takes one, though no route
+     * calls it, so the api needs the address of its deployment, and only that. Nothing listens there.
+     */
+    static final String ANTHROPIC_ADDRESS = "http://127.0.0.1:9";
+    /** That address, for tests that start the real api role, which makes the adapter that checks those keys. */
+    static final String ANTHROPIC_ADDRESS_SETTING = "--engine.model.anthropic.base.url=" + ANTHROPIC_ADDRESS;
+    /** That address and nothing else, for tests that make the adapters of the tests' pack themselves. */
+    static final Function<String, Optional<String>> DEV_SETTINGS = name -> name.equals("engine.model.anthropic.base.url")
+            ? Optional.of(ANTHROPIC_ADDRESS) : Optional.empty();
+    /**
+     * No setting, for tests that make the adapters of a pack whose routes need none and whose models take no tenant's key
+     * (M3-11-2, point 53-4-2-1).
+     */
     static final Function<String, Optional<String>> NO_SETTINGS = name -> Optional.empty();
     /** No secret, for the same tests. */
     static final SecretPort NO_SECRETS = name -> Optional.empty();

@@ -51,7 +51,7 @@ class EvalRunnerTest {
 
     @BeforeAll
     static void start() throws IOException, InterruptedException {
-        api = EvalRunner.Api.start(DATABASE, TestApi.REGION, FakeModel.MODEL);
+        api = EvalRunner.Api.start(DATABASE, TestApi.REGION, FakeModel.MODEL, TestApi.ANTHROPIC_ADDRESS_SETTING);
         runner = new EvalRunner(api, RegionPacks.read(TestApi.REGION));
     }
 
@@ -264,7 +264,7 @@ class EvalRunnerTest {
 
         try (PostgreSQLContainer database = TestDatabase.container()) {
             database.start();
-            try (EvalRunner.Api backup = EvalRunner.Api.start(database, TestApi.REGION, BACKUP);
+            try (EvalRunner.Api backup = EvalRunner.Api.start(database, TestApi.REGION, BACKUP, TestApi.ANTHROPIC_ADDRESS_SETTING);
                     EvalRunner backupRunner = new EvalRunner(backup, RegionPacks.read(TestApi.REGION))) {
                 Sample sample = backupRunner.run(cases, 1, results).getFirst();
 

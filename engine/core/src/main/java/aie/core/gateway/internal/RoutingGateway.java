@@ -2,6 +2,7 @@ package aie.core.gateway.internal;
 
 import aie.core.LogContext;
 import aie.core.gateway.api.Gateway;
+import aie.core.gateway.api.ModelKeyChecks;
 import aie.core.gateway.api.ModelSpec;
 import aie.core.metering.api.Budgets;
 import aie.core.metering.api.Metering;
@@ -60,8 +61,13 @@ import org.slf4j.MDC;
  * model has a breaker on this instance (M3-12-3): once more than half of at least 10 calls of it in the last 60 s failed
  * as model errors or ran out of time, answers skip it for 30 s and go on to the next model of the route; then one trial
  * call tells whether it is called again.
+ *
+ * <p>It also checks the keys that applications bring (point 53-4-2-1), each with the adapter of its provider's deployment
+ * whose models take a tenant's key, within 10 s. A check holds one of the tenant's places while it is under way, as a
+ * model call does, but it is no model call: it is not metered, it counts against no budget, no breaker hears of it and
+ * the audit gets no entry. The log notes its outcome by the tenant and the provider, never by the key.
  */
-public final class RoutingGateway implements Gateway {
+public final class RoutingGateway implements Gateway, ModelKeyChecks {
 
     private static final Logger LOG = LoggerFactory.getLogger(RoutingGateway.class);
 
@@ -94,8 +100,12 @@ public final class RoutingGateway implements Gateway {
     private static final Duration LONGEST_WAIT = Duration.ofSeconds(2);
     /** How often a wait before a retry looks whether the answer is to stop. */
     private static final Duration LOOK = Duration.ofMillis(10);
+    /** How long a check of a key may take, all of it (point 53-4 decision 2). */
+    static final Duration KEY_CHECK_LIMIT = Duration.ofSeconds(10);
 
     private final Map<String, Model> models;
+    /** The adapter that checks a tenant's key for each provider that takes one, by the provider (point 53-4-2-1). */
+    private final Map<String, ModelPort.KeyChecker> keyCheckers;
     private final Map<String, Route> routes;
     /** Each task's ceiling: the highest class a model of its route takes. */
     private final Map<String, DataClass> ceilings;
@@ -134,6 +144,20 @@ public final class RoutingGateway implements Gateway {
         this(Backoff.FULL_JITTER, models, routes, checks, audit, metering, budgets, telemetry, tenantCalls, insideTx);
     }
 
+    /**
+     * A gateway that also checks the keys that applications bring (point 53-4-2-1), with the adapter given for each
+     * provider. The rest is as above.
+     *
+     * @param keyCheckers the adapter that checks a tenant's key for each provider that takes one, by the provider: the
+     *     name of the adapter of its models in the region pack, such as anthropic
+     */
+    public RoutingGateway(Map<String, Model> models, Map<String, ModelPort.KeyChecker> keyCheckers, Map<String, Route> routes,
+            Checks checks, Audit audit, Metering metering, Budgets budgets, TelemetryPort telemetry, int tenantCalls,
+            BooleanSupplier insideTx) {
+        this(Backoff.FULL_JITTER, System::nanoTime, models, keyCheckers, routes, checks, audit, metering, budgets, telemetry,
+                tenantCalls, insideTx);
+    }
+
     /** A gateway that waits before a retry as this backoff says, for tests that may not wait at random (M3-12-2). */
     RoutingGateway(Backoff backoff, Map<String, Model> models, Map<String, Route> routes, Checks checks, Audit audit,
             Metering metering, Budgets budgets, TelemetryPort telemetry, int tenantCalls, BooleanSupplier insideTx) {
@@ -146,6 +170,12 @@ public final class RoutingGateway implements Gateway {
      */
     RoutingGateway(Backoff backoff, LongSupplier clock, Map<String, Model> models, Map<String, Route> routes, Checks checks,
             Audit audit, Metering metering, Budgets budgets, TelemetryPort telemetry, int tenantCalls, BooleanSupplier insideTx) {
+        this(backoff, clock, models, Map.of(), routes, checks, audit, metering, budgets, telemetry, tenantCalls, insideTx);
+    }
+
+    private RoutingGateway(Backoff backoff, LongSupplier clock, Map<String, Model> models,
+            Map<String, ModelPort.KeyChecker> keyCheckers, Map<String, Route> routes, Checks checks, Audit audit,
+            Metering metering, Budgets budgets, TelemetryPort telemetry, int tenantCalls, BooleanSupplier insideTx) {
         Objects.requireNonNull(backoff, "A gateway needs to know how long to wait before a retry (M3-12-2)");
         Objects.requireNonNull(clock, "A gateway's breakers need a clock (M3-12-3)");
         Objects.requireNonNull(checks, "A gateway calls no model without the trust layer's checks (A-15)");
@@ -165,6 +195,7 @@ public final class RoutingGateway implements Gateway {
             }
         }));
         this.models = Map.copyOf(models);
+        this.keyCheckers = Map.copyOf(keyCheckers);
         this.routes = Map.copyOf(routes);
         Map<String, DataClass> ceilings = new HashMap<>();
         this.routes.forEach((task, route) -> ceilings.put(task, route.models().stream()
@@ -620,6 +651,52 @@ public final class RoutingGateway implements Gateway {
             metering.record(use);
         } catch (RuntimeException e) {
             LOG.error("Metering could not record {}, so this line keeps it", use, e);
+        }
+    }
+
+    /**
+     * Refuses a check from inside a transaction first, as it calls a service. Then the check takes one of the tenant's
+     * places, or there is no check now ({@link TooManyCalls}), and gives it back once the check has ended, however it
+     * ended. The log notes the outcome by the tenant and the provider, with the adapter's reason, which holds no key and no
+     * message of the provider.
+     */
+    @Override
+    public KeyCheck checkKey(String tenantId, String provider, String apiKey) {
+        if (insideTx.getAsBoolean()) {
+            throw new IllegalStateException("No key is checked inside a database transaction (A-14), so end it first");
+        }
+        if (tenantId == null || tenantId.isBlank()) {
+            throw new IllegalArgumentException("A check of a key needs the tenant whose application brings it");
+        }
+        ModelPort.KeyChecker checker = provider == null ? null : keyCheckers.get(provider);
+        if (checker == null) {
+            throw new IllegalArgumentException("No model here takes a tenant's key for the provider " + provider);
+        }
+        if (!hold(tenantId)) {
+            LOG.info("The tenant {} has {} model call(s) under way here, as many as it may have at once, so its key for {} is"
+                    + " not checked now", tenantId, tenantCalls, provider);
+            return new TooManyCalls();
+        }
+        try {
+            return switch (checker.checkKey(apiKey, KEY_CHECK_LIMIT)) {
+                case ModelPort.KeyTaken taken -> {
+                    LOG.info("The provider {} took the key that an application of the tenant {} brings", provider, tenantId);
+                    yield new KeyTaken();
+                }
+                case ModelPort.KeyRefused refused -> {
+                    LOG.info("The provider {} refused the key that an application of the tenant {} brings: {}", provider,
+                            tenantId, refused.reason());
+                    yield new KeyRefused(refused.reason());
+                }
+                case ModelPort.KeyUnchecked unchecked -> {
+                    LOG.info("The provider {} said nothing about the key that an application of the tenant {} brings: {}{}",
+                            provider, tenantId, unchecked.reason(), unchecked.retryAfter() == null ? ""
+                                    : ", and asked to wait " + unchecked.retryAfter().toSeconds() + " s");
+                    yield new KeyUnchecked(unchecked.reason(), unchecked.retryAfter());
+                }
+            };
+        } finally {
+            giveBack(tenantId);
         }
     }
 

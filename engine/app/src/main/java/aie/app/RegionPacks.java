@@ -22,6 +22,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -240,6 +241,18 @@ final class RegionPacks {
                 options.put(id, set);
             }
         }
+        // A tenant's key for a provider is checked at the address of the deployment whose models take it (point 53-4-2-1),
+        // so they are all of one deployment.
+        Map<String, Set<String>> deployments = new TreeMap<>();
+        models.values().stream().filter(spec -> spec.paidBy().contains(ModelSpec.Payer.TENANT)).forEach(spec -> deployments
+                .computeIfAbsent(spec.adapter(), adapter -> new TreeSet<>()).add(RegionPack.deployment(spec.id())));
+        deployments.forEach((adapter, named) -> {
+            if (named.size() > 1) {
+                throw new IllegalArgumentException(where + ": the models of the adapter " + adapter + " that a tenant may pay"
+                        + " for are in the deployments " + String.join(" and ", named) + ", though a tenant's key for them is"
+                        + " checked at one deployment's address, so they must all be in one");
+            }
+        });
         return models;
     }
 

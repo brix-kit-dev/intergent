@@ -13,6 +13,7 @@ import aie.core.gateway.api.Gateway.Request;
 import aie.core.gateway.api.Gateway.Result;
 import aie.core.gateway.api.Gateway.Role;
 import aie.core.gateway.api.Gateway.Turn;
+import aie.core.gateway.internal.RoutingGateway;
 import aie.core.trust.api.DataClass;
 import aie.modules.conversation.api.Answers;
 import java.io.IOException;
@@ -45,7 +46,9 @@ class GatewayInTransactionTest {
     private static final PostgreSQLContainer DATABASE = TestDatabase.container();
 
     private static PgPool pool;
-    private static Gateway gateway;
+    /** The adapters of the tests' pack, among them the one that checks a tenant's key for anthropic (point 53-4-2-1). */
+    private static Models.Adapters adapters;
+    private static RoutingGateway gateway;
     /** The gateway's receipt for the question, checked outside any transaction (M3-4-1). */
     private static Gateway.Checked hello;
 
@@ -59,19 +62,32 @@ class GatewayInTransactionTest {
                 .getExitCode()).isZero();
         pool = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, 1);
         RegionPack dev = RegionPacks.read(TestApi.REGION);
-        gateway = Models.gateway(dev, Models.adapters(dev, TestApi.NO_SETTINGS, TestApi.NO_SECRETS), (entry, content) -> { }, use -> { },
-                TestApi.WITHIN_BUDGET, TestApi.TELEMETRY, TestApi.TENANT_CALLS, pool::insideTx);
+        adapters = Models.adapters(dev, TestApi.DEV_SETTINGS, TestApi.NO_SECRETS);
+        gateway = Models.gateway(dev, adapters, (entry, content) -> { }, use -> { }, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
+                TestApi.TENANT_CALLS, pool::insideTx);
         hello = (Gateway.Checked) gateway.checkInput(TestApi.CALLER, Answers.TASK, "Hello");
     }
 
     @AfterAll
-    static void closeThePool() {
+    static void closeThePoolAndTheAdapters() {
         pool.close();
+        adapters.close();
     }
 
     private Result ask() {
         return gateway.answer(
                 new Request(Answers.TASK, List.of(new Turn(Role.USER, "Hello")), () -> false, DataClass.PUBLIC, hello, "msg_1"), pieces::add);
+    }
+
+    /**
+     * Point 53-4-2-1: a check of the key that an application brings calls its provider, so it is refused inside a
+     * transaction too, before anything goes out.
+     */
+    @Test
+    void aCheckOfAKeyFromInsideATransactionIsRefused() {
+        assertThatThrownBy(() -> pool.inTenantTx(TENANT, tx -> gateway.checkKey(TENANT, "anthropic", FakeModelKeys.anthropic(7))))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("No key is checked inside a database transaction (A-14), so end it first");
     }
 
     /** M3-4-1: the input check may come to call a service, so it is refused inside a transaction too. */

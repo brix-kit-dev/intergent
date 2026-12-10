@@ -315,6 +315,28 @@ class RegionPacksTest {
                 .containsExactly(CLAUDE);
     }
 
+    /**
+     * Point 53-4-2-1: the models that a tenant may pay for, by provider, in the order of their IDs, for the engine to check
+     * a tenant's key for each provider at the address of their deployment. A provider's may be several models, as long as
+     * they are of one deployment; a model of another deployment that only the platform pays for does not count. jp and dev
+     * let tenants bring their own key for Claude alone, so far.
+     */
+    @Test
+    void aProvidersModelsThatATenantMayPayForAreOfOneDeployment() {
+        String claude = ANTHROPIC.replace("models:\n", "");
+        String models = "models:\n" + claude.replace("claude-test", "claude-b") + "    paid_by: [tenant]\n"
+                + claude + "    paid_by: [platform, tenant]\n"
+                + claude.replace("anthropic/claude-test", "anthropic-eu/claude-test") + "    paid_by: [platform]\n";
+        RegionPack pack = RegionPacks.parse("test", models, ANTHROPIC_ROUTES, POLICY);
+
+        assertThat(pack.tenantKeyModels()).containsExactly(
+                Map.entry("anthropic", List.of("anthropic/claude-b", "anthropic/claude-test")));
+        assertThat(pack.tenantKeyProviders()).containsExactly("anthropic");
+        assertThat(RegionPacks.parse("test", MODELS, ROUTES, POLICY).tenantKeyModels()).isEmpty();
+        assertThat(RegionPacks.read("jp").tenantKeyModels()).containsExactly(Map.entry("anthropic", List.of(CLAUDE)));
+        assertThat(RegionPacks.read("dev").tenantKeyModels()).containsExactly(Map.entry("anthropic", List.of(CLAUDE)));
+    }
+
     /** Each mistake is refused with the file and the model or the task, so the operator knows what to fix. */
     static Stream<Arguments> mistakes() {
         String models = "regions/test/models.yaml";
@@ -476,7 +498,12 @@ class RegionPacksTest {
                         models + ": the model fake: paid_by must be a list of at least one item"),
                 arguments(MODELS + "    paid_by: [7]\n", ROUTES, POLICY, models + ": the model fake: each payer of paid_by must be text, not 7"),
                 arguments(MODELS + "    paid_by: [tenant]\n", ROUTES, POLICY, routes + ": the route of customer_chat names the model fake,"
-                        + " whose paid_by leaves the platform out, so the platform's own key may not call it"));
+                        + " whose paid_by leaves the platform out, so the platform's own key may not call it"),
+                arguments(ANTHROPIC + "    paid_by: [tenant]\n" + ANTHROPIC.replace("models:\n", "")
+                        .replace("anthropic/claude-test", "anthropic-eu/claude-test") + "    paid_by: [platform, tenant]\n",
+                        ANTHROPIC_ROUTES, POLICY, models + ": the models of the adapter anthropic that a tenant may pay for are in"
+                                + " the deployments anthropic and anthropic-eu, though a tenant's key for them is checked at one"
+                                + " deployment's address, so they must all be in one"));
     }
 
     @ParameterizedTest

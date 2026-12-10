@@ -84,9 +84,14 @@ final class EvalRunner implements AutoCloseable {
         /**
          * Starts the api role on a fresh database with a region pack, every route that names the model cut down to it
          * (M3-9-5), and the models' settings from the environment, as an operator gives them (M3-11-2). Only the model's
-         * own deployment needs its settings then.
+         * own deployment needs its settings then, and the address of each deployment where the keys that applications
+         * bring are checked (point 53-4-2-1).
+         *
+         * @param settings more settings of the role, which come before the environment's, such as such an address for a
+         *     test
          */
-        static Api start(PostgreSQLContainer database, String region, String model) throws IOException, InterruptedException {
+        static Api start(PostgreSQLContainer database, String region, String model, String... settings)
+                throws IOException, InterruptedException {
             ExecResult roles = TestDatabase.createRoles(database, "owner_password=" + TestDatabase.OWNER_PASSWORD,
                     "app_password=" + TestDatabase.APP_PASSWORD);
             if (roles.getExitCode() != 0) {
@@ -96,9 +101,11 @@ final class EvalRunner implements AutoCloseable {
             if (MigrateRole.run(address, "--engine.owner.password=" + TestDatabase.OWNER_PASSWORD) != 0) {
                 throw new IllegalStateException("The database could not be migrated");
             }
-            ConfigurableApplicationContext context = ApiRole.startWithOnly(model, "--server.port=0", address,
+            List<String> args = new ArrayList<>(List.of("--server.port=0", address,
                     "--engine.app.password=" + TestDatabase.APP_PASSWORD, TestApi.SESSION_KEY_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING,
-                    "--engine.default.monthly.budget.usd=" + BUDGET_USD, "--deploy.region=" + region);
+                    "--engine.default.monthly.budget.usd=" + BUDGET_USD, "--deploy.region=" + region));
+            args.addAll(List.of(settings));
+            ConfigurableApplicationContext context = ApiRole.startWithOnly(model, args.toArray(String[]::new));
             try {
                 int port = ((ServletWebServerApplicationContext) context).getWebServer().getPort();
                 Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(database.getJdbcUrl(),
