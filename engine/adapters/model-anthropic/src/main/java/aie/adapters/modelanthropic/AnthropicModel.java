@@ -9,6 +9,7 @@ import com.anthropic.core.ClientOptions;
 import com.anthropic.core.LogLevel;
 import com.anthropic.core.ObjectMappers;
 import com.anthropic.core.RequestOptions;
+import com.anthropic.core.http.HttpClient;
 import com.anthropic.core.http.StreamResponse;
 import com.anthropic.errors.AnthropicException;
 import com.anthropic.errors.AnthropicInvalidDataException;
@@ -26,6 +27,7 @@ import com.anthropic.models.messages.TextDelta;
 import com.anthropic.models.messages.ThinkingConfigAdaptive;
 import com.anthropic.models.messages.ThinkingConfigBetweenTools;
 import com.anthropic.models.messages.ThinkingConfigDisabled;
+import com.anthropic.models.models.ModelListParams;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import java.io.InterruptedIOException;
@@ -38,6 +40,7 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 
@@ -69,12 +72,19 @@ import java.util.concurrent.Executors;
  *       each message and {@link #REPLY_TOKENS} for the reply. A request the service refused with a status, or that never
  *       reached it, used no input.
  * </ul>
- * It takes nothing from the environment: the address and the key come only from here, never from {@code ANTHROPIC_*}
+ * It also checks the keys that applications bring (point 53-4). A check asks the API for its list of models, the first
+ * model alone, with the key in {@code x-api-key} and no other key: the platform's goes with the calls only. It goes
+ * through the library's OkHttp client itself, synchronous, so OkHttp's call timeout bounds each check whole. A 401 or a
+ * 403 refuses the key; anything else is no answer about it, a redirect too, which is not followed, since OkHttp would
+ * send {@code x-api-key} on to any address. One made by {@link #checkingKeys}, without the platform's key, as for a
+ * deployment whose models the platform calls with none of its own, only checks keys.
+ *
+ * <p>It takes nothing from the environment: the address and the key come only from here, never from {@code ANTHROPIC_*}
  * variables or a login, and the library's log is off, which would print every request and answer to stderr when
  * {@code ANTHROPIC_LOG} asks for it. Its own spans are off too, as the engine traces the call itself. And it sends nothing
  * about this machine: the library's headers of the operating system, the CPU and the runtimes say {@value #UNKNOWN}.
  */
-public final class AnthropicModel implements ModelPort, AutoCloseable {
+public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, AutoCloseable {
 
     /** How often a call's watcher looks at the cancel and the clock, which bounds how late a stop comes. */
     static final Duration LOOK = Duration.ofMillis(10);
@@ -96,8 +106,12 @@ public final class AnthropicModel implements ModelPort, AutoCloseable {
             "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\".\"}}",
             "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},"
                     + "\"usage\":{\"output_tokens\":1}}");
+    /** The header that carries a key to check, the one Anthropic's API documents for its keys. */
+    private static final String API_KEY = "x-api-key";
     /** The error code of the monthly spend limit, which comes with a 429 and lasts until the limit resets (V-4). */
     private static final String SPEND_LIMIT = "enforced_spend_limit_reached";
+    private static final int UNAUTHORIZED = 401;
+    private static final int FORBIDDEN = 403;
     private static final int TOO_MANY_REQUESTS = 429;
     private static final int REQUEST_TIMEOUT = 408;
     private static final int LONGEST_WORD = 64;
@@ -129,44 +143,74 @@ public final class AnthropicModel implements ModelPort, AutoCloseable {
     private final String id;
     private final String name;
     private final Options options;
+    /** The calls' client, with the platform's key; null without it. */
     private final AnthropicClient client;
+    /** The checks' client, with no key of its own, on the same OkHttp client without this adapter's layer. */
+    private final AnthropicClient checker;
     private volatile boolean closed;
 
     /**
-     * An adapter for one model, ready to call it: the library has read its first events already.
+     * An adapter for one model, ready to call it and to check keys: the library has read its first events already.
      *
      * @param id the model's ID in the registry, "deployment/model"
      * @param baseUrl the API's address, such as {@code https://api.anthropic.com}
-     * @param apiKey the key the API takes, which this adapter never writes anywhere else
+     * @param apiKey the platform's key, which the calls take and this adapter never writes anywhere else
      * @param options what each request to the model sends besides the conversation
      */
     public AnthropicModel(String id, URI baseUrl, String apiKey, Options options) {
+        this(id, baseUrl, Optional.of(keyIn(apiKey)), require(options, "options, with max_tokens at least"));
+    }
+
+    /**
+     * An adapter that only checks the keys that applications bring, for a model the platform calls with no key of its
+     * own (point 53-4): its {@link #generate} throws.
+     *
+     * @param id the model's ID in the registry, "deployment/model"
+     * @param baseUrl the API's address, such as {@code https://api.anthropic.com}
+     */
+    public static AnthropicModel checkingKeys(String id, URI baseUrl) {
+        return new AnthropicModel(id, baseUrl, Optional.empty(), null);
+    }
+
+    private AnthropicModel(String id, URI baseUrl, Optional<String> apiKey, Options options) {
         this.id = id;
         this.name = nameIn(id);
-        this.options = require(options, "options, with max_tokens at least");
+        this.options = options;
         // Built as AnthropicOkHttpClient builds it, which takes no HTTP client of its own, with this adapter's layer
-        // around the library's OkHttp client. The backend gives the address and the key; nothing reads the environment.
-        AnthropicBackend backend = AnthropicBackend.builder().baseUrl(checked(baseUrl)).apiKey(keyIn(apiKey)).build();
+        // around the library's OkHttp client. The backend gives the address and the key; nothing reads the environment,
+        // and a backend without a key has no credentials at all.
+        AnthropicBackend.Builder backed = AnthropicBackend.builder().baseUrl(checked(baseUrl));
+        apiKey.ifPresent(backed::apiKey);
+        AnthropicBackend backend = backed.build();
         OkHttpClient http = OkHttpClient.builder()
                 .backend(backend)
                 .dispatcherExecutorService(Executors.newCachedThreadPool(
                         Thread.ofPlatform().daemon().name("anthropic-call-", 0).factory()))
                 .build();
-        ClientOptions.Builder built = ClientOptions.builder()
-                .httpClient(new StoppableHttpClient(http))
-                .baseUrl(backend.baseUrl())
-                .maxRetries(0)
-                .logLevel(LogLevel.OFF)
-                .openTelemetry(false);
-        MACHINE_HEADERS.forEach(header -> built.replaceHeaders(header, UNKNOWN));
-        backend.applyCredentials(http, built);
-        this.client = new AnthropicClientImpl(built.build());
+        ClientOptions.Builder checks = options(http, backend.baseUrl());
+        if (apiKey.isPresent()) {
+            ClientOptions.Builder calling = options(new StoppableHttpClient(http), backend.baseUrl());
+            backend.applyCredentials(http, calling);
+            ClientOptions calls = calling.build();
+            this.client = new AnthropicClientImpl(calls);
+            // The library starts a timer thread for each client's options, which waits for retries, and neither client
+            // retries: the checks take the calls' timer, so that the adapter holds one thread of it, as before checks.
+            checks.sleeper(calls.sleeper());
+        } else {
+            this.client = null;
+        }
+        this.checker = new AnthropicClientImpl(checks.build());
         warmUp();
     }
 
-    /** @throws IllegalStateException once the adapter is closed */
+    /**
+     * @throws IllegalStateException for an adapter that only checks keys, or once the adapter is closed
+     */
     @Override
     public Result generate(Request request, Output output) {
+        if (client == null) {
+            throw new IllegalStateException("This adapter of " + id + " has no key of the platform's, so it only checks keys");
+        }
         check(request);
         if (closed) {
             // The library would still send it, with no thread left to give the answer to.
@@ -175,11 +219,89 @@ public final class AnthropicModel implements ModelPort, AutoCloseable {
         return new Call(request, output).run();
     }
 
-    /** Ends the adapter's connections and threads. A call after this is a mistake. */
+    /** See the class: a 401 or a 403 refuses the key, and anything else, a redirect too, is no answer about it. */
+    @Override
+    public KeyCheck checkKey(String apiKey, Duration timeout) {
+        String key = keyToCheck(apiKey);
+        if (timeout == null || timeout.isNegative() || timeout.isZero()) {
+            throw new IllegalArgumentException("A check needs a timeout above zero, not " + timeout);
+        }
+        if (closed) {
+            throw new IllegalStateException("This adapter of " + id + " is closed");
+        }
+        RequestOptions within = RequestOptions.builder().timeout(timeout).followRedirects(false).build();
+        try {
+            // The list itself is read, so that an answer of 200 that is no list of models is no answer about the key.
+            checker.withOptions(options -> options.replaceHeaders(API_KEY, key)).models()
+                    .list(ModelListParams.builder().limit(1L).build(), within).response().data();
+            return new KeyTaken();
+        } catch (AnthropicServiceException refused) {
+            int status = refused.statusCode();
+            String reason = "The service answered " + status + " " + codes(refused);
+            if (status == UNAUTHORIZED || status == FORBIDDEN) {
+                return new KeyRefused(reason);
+            }
+            return new KeyUnchecked(reason + (status >= 300 && status < 400 ? ", a redirect, which a check does not follow"
+                    : ""), retryAfter(refused.headers().values("retry-after")));
+        } catch (AnthropicException failed) {
+            // The time can run out while the library reads the answer, which it then calls unreadable: the causes tell.
+            if (causedBy(failed, InterruptedIOException.class)) {
+                return new KeyUnchecked("No answer within " + timeout + ": " + classes(failed), null);
+            }
+            if (causedBy(failed, ConnectException.class) || causedBy(failed, UnknownHostException.class)) {
+                return new KeyUnchecked("The service could not be reached: " + classes(failed), null);
+            }
+            if (failed instanceof AnthropicInvalidDataException) {
+                return new KeyUnchecked("The service sent what the library cannot read: " + classes(failed), null);
+            }
+            return new KeyUnchecked("The check broke off: " + classes(failed), null);
+        }
+    }
+
+    /** Ends the adapter's connections and threads. A call or a check after this is a mistake. */
     @Override
     public void close() {
         closed = true;
-        client.close();
+        // The clients share the OkHttp client and the timer, which close twice harmlessly, and each has its own executors.
+        try {
+            checker.close();
+        } finally {
+            if (client != null) {
+                client.close();
+            }
+        }
+    }
+
+    /** The options both clients share: the address, no retries, no log, no spans, and nothing about this machine. */
+    private static ClientOptions.Builder options(HttpClient http, String baseUrl) {
+        ClientOptions.Builder built = ClientOptions.builder()
+                .httpClient(http)
+                .baseUrl(baseUrl)
+                .maxRetries(0)
+                .logLevel(LogLevel.OFF)
+                .openTelemetry(false);
+        MACHINE_HEADERS.forEach(header -> built.replaceHeaders(header, UNKNOWN));
+        return built;
+    }
+
+    /**
+     * A key to check goes into a request header as it is, so it is printable ASCII without spaces: anything else would
+     * break the header, and OkHttp's message about it would quote the key.
+     */
+    private static String keyToCheck(String apiKey) {
+        if (apiKey == null || apiKey.isEmpty() || !apiKey.chars().allMatch(c -> c > ' ' && c < 0x7F)) {
+            throw new IllegalArgumentException("A key to check is printable ASCII without spaces");
+        }
+        return apiKey;
+    }
+
+    /** How long the service asked to wait: the first Retry-After, in seconds; null for none or another form. */
+    static Duration retryAfter(List<String> values) {
+        if (values.isEmpty()) {
+            return null;
+        }
+        String value = values.getFirst().trim();
+        return value.matches("\\d{1,9}") ? Duration.ofSeconds(Long.parseLong(value)) : null;
     }
 
     private static String nameIn(String id) {

@@ -47,11 +47,23 @@ import java.util.stream.Collectors;
  * {@code down} comes before {@code fail-first}, which comes before the rest. It counts the turns as its input, not the
  * instructions.
  * A bracket it cannot read fails the answer as rejected, and its reason says why, quoting the bracket.
+ *
+ * <p>It checks the keys that applications bring as a real model's adapter does (point 53-4), but asks no service: it
+ * takes every key, refuses one that holds {@value #REFUSED_KEY} and gives no answer about one that holds
+ * {@value #UNCHECKED_KEY}, so that a test can have each.
  */
-public final class FakeModel implements ModelPort {
+public final class FakeModel implements ModelPort, ModelPort.KeyChecker {
 
     /** Its ID in the gateway's registry, unless it is made for another. */
     public static final String MODEL = "fake";
+    /** A key that holds this is refused, as a service refuses a key with 401. */
+    public static final String REFUSED_KEY = "-refused-";
+    /** A key that holds this gets no answer, as from a service that is busy, with {@link #UNCHECKED_RETRY_AFTER}. */
+    public static final String UNCHECKED_KEY = "-unchecked-";
+    /** How long the fake asks to wait after a key it gave no answer about. */
+    public static final Duration UNCHECKED_RETRY_AFTER = Duration.ofSeconds(7);
+    /** What a key to check may hold, as it would go into a request header as it is: printable ASCII without spaces. */
+    private static final Pattern KEY = Pattern.compile("[\\x21-\\x7E]+");
     /** What it says with {@code say=contact}: personal data of the kinds the output check masks. */
     public static final String CONTACT = "You can call us on 03-1234-5678 or write to help@example.com. ";
     /** The answer to {@code echo=traceparent} when the request carries no traceparent. */
@@ -106,6 +118,24 @@ public final class FakeModel implements ModelPort {
         }
         this.model = model;
         this.delay = delay;
+    }
+
+    /** It asks no service, and answers at once: see the class. */
+    @Override
+    public KeyCheck checkKey(String apiKey, Duration timeout) {
+        if (apiKey == null || !KEY.matcher(apiKey).matches()) {
+            throw new IllegalArgumentException("A key to check is printable ASCII without spaces");
+        }
+        if (timeout == null || timeout.isNegative() || timeout.isZero()) {
+            throw new IllegalArgumentException("A check needs a timeout above zero, not " + timeout);
+        }
+        if (apiKey.contains(REFUSED_KEY)) {
+            return new KeyRefused("The fake model was told to refuse the key");
+        }
+        if (apiKey.contains(UNCHECKED_KEY)) {
+            return new KeyUnchecked("The fake model was told to give no answer about the key", UNCHECKED_RETRY_AFTER);
+        }
+        return new KeyTaken();
     }
 
     @Override

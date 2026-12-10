@@ -8,6 +8,9 @@ import aie.ports.ModelPort.Cancellation;
 import aie.ports.ModelPort.Cancelled;
 import aie.ports.ModelPort.Completed;
 import aie.ports.ModelPort.Failed;
+import aie.ports.ModelPort.KeyRefused;
+import aie.ports.ModelPort.KeyTaken;
+import aie.ports.ModelPort.KeyUnchecked;
 import aie.ports.ModelPort.Request;
 import aie.ports.ModelPort.Result;
 import aie.ports.ModelPort.Role;
@@ -414,5 +417,33 @@ class FakeModelTest {
             assertThat(failed.reason()).contains("interrupted");
         });
         assertThat(stillInterrupted).isTrue();
+    }
+
+    /** It checks keys as a real model's adapter does, and a key tells it what to answer (point 53-4). */
+    @Test
+    void checksAKeyAsItsMarkerSays() {
+        FakeModel fake = new FakeModel();
+        Duration within = Duration.ofSeconds(10);
+
+        assertThat(fake.checkKey("sk-" + "any-key-of-the-tenant", within)).isEqualTo(new KeyTaken());
+        assertThat(fake.checkKey("sk-a" + FakeModel.REFUSED_KEY + "key", within))
+                .isEqualTo(new KeyRefused("The fake model was told to refuse the key"));
+        assertThat(fake.checkKey("sk-a" + FakeModel.UNCHECKED_KEY + "key", within)).isEqualTo(new KeyUnchecked(
+                "The fake model was told to give no answer about the key", FakeModel.UNCHECKED_RETRY_AFTER));
+        assertThat(FakeModel.UNCHECKED_RETRY_AFTER).isEqualTo(Duration.ofSeconds(7));
+    }
+
+    @Test
+    void aKeyThatCannotGoIntoAHeaderOrATimeoutBelowOneIsAMistake() {
+        FakeModel fake = new FakeModel();
+        for (String key : new String[] {null, "", "sk with-a-space", "sk\twith-a-tab", "sk-caf\u00e9", "sk\u007fdel"}) {
+            assertThatThrownBy(() -> fake.checkKey(key, Duration.ofSeconds(1))).as(String.valueOf(key))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("A key to check is printable ASCII without spaces");
+        }
+        for (Duration timeout : new Duration[] {null, Duration.ZERO, Duration.ofMillis(-1)}) {
+            assertThatThrownBy(() -> fake.checkKey("sk-any-key", timeout)).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("timeout above zero");
+        }
     }
 }

@@ -106,4 +106,56 @@ public interface ModelPort {
             INTERRUPTED
         }
     }
+
+    /**
+     * Asks a model's service whether it takes an API key that an application brings, before the engine keeps the key
+     * (point 53-4, ADR-0002), with the service's call that lists its models, which costs nothing. It is an interface of
+     * its own beside the port, which stays one call: an adapter of a service that takes such keys implements both.
+     */
+    @FunctionalInterface
+    interface KeyChecker {
+
+        /**
+         * Sends the service's call that lists its models, with this key alone, to the adapter's address; any key of the
+         * adapter's own stays out of it. A check never throws for what the service did, or for a service that gives no
+         * answer: that comes back as the result. An exception means a mistake in the call, and neither it nor a reason
+         * holds anything of the key.
+         *
+         * @param apiKey the key, printable ASCII without spaces, as it goes into a request header as it is
+         * @param timeout the longest the whole check may take
+         * @throws IllegalArgumentException for a key that is missing or holds a space or a character that is not printable
+         *     ASCII, or for a timeout that is not above zero
+         * @throws IllegalStateException once the adapter is closed
+         */
+        KeyCheck checkKey(String apiKey, Duration timeout);
+    }
+
+    /** What a model's service said about a key. */
+    sealed interface KeyCheck permits KeyTaken, KeyRefused, KeyUnchecked {
+    }
+
+    /** The service listed its models for the key: it takes the key. */
+    record KeyTaken() implements KeyCheck {
+    }
+
+    /**
+     * The service would not take the key: it answered 401 or 403.
+     *
+     * @param reason what the service said, for the logs: its status and its codes, never its message, which may quote
+     *     the key
+     */
+    record KeyRefused(String reason) implements KeyCheck {
+    }
+
+    /**
+     * The service said nothing about the key, so the key may be good: it failed or was busy, answered a status that is
+     * about something other than the key, redirected the request, sent what the adapter cannot read, could not be reached,
+     * or gave no answer within the time.
+     *
+     * @param reason what happened, for the logs: the status and the service's codes, or the exception's classes, never a
+     *     message
+     * @param retryAfter how long the service asked to wait before the next try, from its Retry-After in seconds; or null
+     */
+    record KeyUnchecked(String reason, Duration retryAfter) implements KeyCheck {
+    }
 }

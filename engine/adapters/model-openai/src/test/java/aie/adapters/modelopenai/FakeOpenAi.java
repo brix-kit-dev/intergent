@@ -90,6 +90,10 @@ final class FakeOpenAi implements AutoCloseable {
 
         private int status = 200;
         private String error;
+        /** Whether the answer is the body as it is, whatever its status, with no stream. */
+        private boolean whole;
+        /** Whether the fake hangs up on the request without a word, not even a status. */
+        private boolean hangUp;
         private final Map<String, String> statusHeaders = new LinkedHashMap<>();
         private List<String> pieces = List.of();
         private Duration think = Duration.ZERO;
@@ -117,6 +121,25 @@ final class FakeOpenAi implements AutoCloseable {
             script.error = "{\"error\":{\"message\":\"Incorrect API key provided: sk-fake********************1234. You can"
                     + " find your API key at the usual place.\",\"type\":" + quoted(type) + ",\"param\":null,\"code\":"
                     + quoted(code) + "}}";
+            return script;
+        }
+
+        /**
+         * An answer of this status with this body as it is, as application/json, with no stream: a list of models, say,
+         * for a check of a key. With a {@link #delay}, it waits that long after each byte of the body.
+         */
+        static Script json(int status, String body) {
+            Script script = new Script();
+            script.status = status;
+            script.error = body;
+            script.whole = true;
+            return script;
+        }
+
+        /** Hangs up on the request at once, without a word, as a service that drops the connection. */
+        static Script hangUp() {
+            Script script = new Script();
+            script.hangUp = true;
             return script;
         }
 
@@ -178,18 +201,35 @@ final class FakeOpenAi implements AutoCloseable {
         }
 
         private void play(Exchange exchange, OutputStream out) throws IOException, InterruptedException {
+            if (hangUp) {
+                exchange.finished = true;
+                return;
+            }
             if (!think.isZero() && exchange.awaitGone(think)) {
                 return;
             }
-            if (status != 200) {
-                exchange.finished = true;
+            if (status != 200 || whole) {
+                // A body that trickles is not finished until its last byte, so that the fake hears the client hang up.
+                boolean trickles = whole && !delay.isZero();
+                exchange.finished = !trickles;
                 byte[] body = error.getBytes(StandardCharsets.UTF_8);
                 StringBuilder head = new StringBuilder("HTTP/1.1 " + status + " Fake\r\nContent-Type: application/json\r\n"
                         + "Content-Length: " + body.length + "\r\nConnection: close\r\n");
                 statusHeaders.forEach((name, value) -> head.append(name).append(": ").append(value).append("\r\n"));
                 out.write(head.append("\r\n").toString().getBytes(StandardCharsets.US_ASCII));
-                out.write(body);
-                out.flush();
+                if (!trickles) {
+                    out.write(body);
+                    out.flush();
+                    return;
+                }
+                for (byte b : body) {
+                    out.write(b);
+                    out.flush();
+                    if (exchange.awaitGone(delay)) {
+                        return;
+                    }
+                }
+                exchange.finished = true;
                 return;
             }
             out.write(("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nTransfer-Encoding: chunked\r\n"
