@@ -40,6 +40,7 @@ import io.opentelemetry.sdk.metrics.data.MetricData;
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.data.SpanData;
+import java.lang.ref.Reference;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
@@ -266,6 +267,22 @@ final class TestApi {
             thread.join(Duration.ofSeconds(5));
         }
         return threads.stream().noneMatch(Thread::isAlive);
+    }
+
+    /**
+     * Whether each of these threads ends within 5 seconds while what holds them is still reachable. A model's library
+     * closes its timer, and the JDK ends a timer's thread, once a GC has found that nothing reaches them, so the thread of
+     * an adapter that nothing reaches may end though the adapter was never closed. Only while the adapter is reachable
+     * does its thread's end show that it was closed (point 53-4-2-1).
+     *
+     * @param holder what reaches the adapters whose threads these are, such as the adapters of a role
+     */
+    static boolean allEndWhileHeld(Set<Thread> threads, Object holder) throws InterruptedException {
+        try {
+            return allEnd(threads);
+        } finally {
+            Reference.reachabilityFence(holder);
+        }
     }
     /** Real tokens signed with {@link #SESSION_KEY}, which need no database, so a test can check what the api issued. */
     static final SessionTokens SESSION_TOKENS = new SignedSessionTokens(Clock.systemUTC(), SESSION_KEY, List.of());

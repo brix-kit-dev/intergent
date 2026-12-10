@@ -475,7 +475,7 @@ class ModelsTest {
      * Point 53-4-2-1: the dev pack routes nothing to its Claude, which a tenant may pay for, so the adapter that checks a
      * tenant's key for anthropic is one of its own, made with the deployment's address alone. It checks keys there, as a
      * routed adapter would, with the key it is given and no other; it calls no model; and it holds the library's timer
-     * until the adapters are closed.
+     * until the adapters are closed, which the test sees while it still holds them.
      */
     @Test
     void aProviderWhoseModelsNoRouteCallsChecksKeysWithAnAdapterOfItsOwn() throws IOException, InterruptedException {
@@ -483,8 +483,10 @@ class ModelsTest {
         String refused = FakeModelKeys.anthropic("refused", 2);
         Set<Thread> before = TestApi.libraryTimers();
         Set<Thread> made;
+        Models.Adapters held;
         try (StandInAnthropic claude = new StandInAnthropic();
                 Models.Adapters adapters = adapters(DEV, Map.of("engine.model.anthropic.base.url", claude.baseUrl()))) {
+            held = adapters;
             made = new HashSet<>(TestApi.libraryTimers());
             made.removeAll(before);
             ModelPort.KeyChecker checker = adapters.keyCheckers().get("anthropic");
@@ -502,7 +504,7 @@ class ModelsTest {
                             StandInAnthropic.Received::apiKey, StandInAnthropic.Received::authorization)
                     .containsExactly(tuple("GET", "/v1/models", taken, null), tuple("GET", "/v1/models", refused, null));
         }
-        assertThat(TestApi.allEnd(made)).isTrue();
+        assertThat(TestApi.allEndWhileHeld(made, held)).isTrue();
     }
 
     /**

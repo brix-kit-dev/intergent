@@ -2364,7 +2364,8 @@ class ApiRoleTest {
     /**
      * Point 53-4-2-1: an api of the dev pack, which routes nothing to Claude though a tenant may pay for it, makes the
      * adapter that checks the keys applications bring for it from its deployment's address alone, with no key of the
-     * platform's, and closes it as it closes, so the thread that the adapter holds ends with the api.
+     * platform's, and closes it as it closes, so the thread that the adapter holds ends with the api, though the test
+     * still holds the adapter.
      */
     @Test
     void theApiClosesTheAdapterThatOnlyChecksKeysAsItCloses() throws InterruptedException {
@@ -2374,11 +2375,12 @@ class ApiRoleTest {
                 TestApi.SESSION_KEY_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING,
                 TestApi.REGION_SETTING, TestApi.ANTHROPIC_ADDRESS_SETTING);
         Set<Thread> made;
+        Models.Adapters adapters;
         try {
             made = new HashSet<>(TestApi.libraryTimers());
             made.removeAll(before);
 
-            Models.Adapters adapters = dev.getBean(Models.Adapters.class);
+            adapters = dev.getBean(Models.Adapters.class);
             assertThat(adapters.byModel()).containsOnlyKeys("fake", "fake/backup");
             assertThat(adapters.keyCheckers()).containsOnlyKeys("anthropic");
             assertThat(adapters.keyCheckers().get("anthropic")).isInstanceOf(AnthropicModel.class);
@@ -2386,7 +2388,7 @@ class ApiRoleTest {
         } finally {
             dev.close();
         }
-        assertThat(TestApi.allEnd(made)).isTrue();
+        assertThat(TestApi.allEndWhileHeld(made, adapters)).isTrue();
         awaitOnlyTheClassPool();
     }
 
