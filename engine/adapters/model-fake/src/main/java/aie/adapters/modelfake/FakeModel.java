@@ -50,7 +50,8 @@ import java.util.stream.Collectors;
  *
  * <p>It checks the keys that applications bring as a real model's adapter does (point 53-4), but asks no service: it
  * takes every key, refuses one that holds {@value #REFUSED_KEY} and gives no answer about one that holds
- * {@value #UNCHECKED_KEY}, so that a test can have each.
+ * {@value #UNCHECKED_KEY}, so that a test can have each. No account pays for its answers, so a call that goes with a key
+ * of its own (point 53-5-1) is a mistake.
  */
 public final class FakeModel implements ModelPort, ModelPort.KeyChecker {
 
@@ -238,6 +239,10 @@ public final class FakeModel implements ModelPort, ModelPort.KeyChecker {
         }
         if (request.instructions() == null) {
             throw new IllegalArgumentException("A request needs its instructions, the prompt of the task");
+        }
+        if (request.key() != null) {
+            // Nobody's account pays for it, so a call that goes with a key of its own has been sent to the wrong model.
+            throw new IllegalArgumentException("The fake model " + model + " takes no key that a call goes with (point 53-5-1)");
         }
         List<Turn> turns = request.turns();
         if (turns == null || turns.isEmpty() || turns.getLast().role() != Role.USER || turns.getLast().text() == null) {

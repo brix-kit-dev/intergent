@@ -30,9 +30,54 @@ public interface ModelPort {
      * @param traceparent the span of this model call as a W3C traceparent header (M3-7-3-3), which an adapter sends on
      *     with its request wherever its service takes W3C Trace Context, so that the service's spans join the engine's
      *     trace; or null. It names a trace and a span, and holds nothing of what anyone said.
+     * @param key the key this call goes with, an application's own at the model's provider (point 53-5, ADR-0002),
+     *     which the adapter sends in place of any key of its own and with no other; or null for the adapter's own key,
+     *     the platform's
      */
     record Request(String model, String instructions, List<Turn> turns, Duration timeout, Cancellation cancellation,
-            String traceparent) {
+            String traceparent, ApiKey key) {
+
+        /** A request that goes with the adapter's own key, the platform's. */
+        public Request(String model, String instructions, List<Turn> turns, Duration timeout, Cancellation cancellation,
+                String traceparent) {
+            this(model, instructions, turns, timeout, cancellation, traceparent, null);
+        }
+    }
+
+    /**
+     * A key that one call goes with in place of the adapter's own: an application's own key at the model's provider
+     * (point 53-5, ADR-0002). It prints as {@code <masked>} wherever it goes, a request's own text included, so it reaches
+     * no log, trace or message by accident (S-6). Only {@link #reveal} gives the key, for the header of the request.
+     */
+    final class ApiKey {
+
+        private final String key;
+
+        private ApiKey(String key) {
+            this.key = key;
+        }
+
+        /**
+         * @throws IllegalArgumentException for a key that is missing or empty, or that holds a space or a character that is
+         *     not printable ASCII, since it goes into a request header as it is; the message never holds the key
+         */
+        public static ApiKey of(String key) {
+            if (key == null || key.isEmpty() || !key.chars().allMatch(c -> c > ' ' && c < 0x7F)) {
+                throw new IllegalArgumentException("A key that a call goes with is printable ASCII without spaces");
+            }
+            return new ApiKey(key);
+        }
+
+        /** The key itself, for the header of the request to the model's service and nothing else. */
+        public String reveal() {
+            return key;
+        }
+
+        /** Never the key. */
+        @Override
+        public String toString() {
+            return "<masked>";
+        }
     }
 
     /** One turn of the conversation. */
@@ -94,6 +139,13 @@ public interface ModelPort {
             TIMED_OUT,
             /** The model or its service would not take the request as it was, such as an answer of 400. */
             REJECTED,
+            /**
+             * The model's service would not take the key that the call went with: it answered 401, 402 or 403, or the
+             * key's account has reached a spend limit, which lasts until someone at the provider sees to it. It is kept
+             * apart from {@link #REJECTED} so that the gateway can tell an application that the provider refused its key
+             * (point 53-5).
+             */
+            KEY_REFUSED,
             /**
              * The model or its service would not answer what it was asked, such as when its content filter ended the
              * answer. It is kept apart from {@link #REJECTED} because the gateway asks no other model then: a refusal is

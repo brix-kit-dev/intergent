@@ -54,12 +54,12 @@ public interface Gateway {
      * call's entries keep the HMAC of the question and of what the output got of the answer, never their text (M3-5-3).
      *
      * <p>An answer may take more than one model call (blueprint 8.6, M3-12-1). When a call fails before anything of its
-     * answer went out to {@code output}, as a model error or a request its model would not take, the next model of the
-     * route that takes the call's class answers instead, in the route's order, with its own family's prompt and an output
-     * check of its own. That never happens after a refusal, once the time ran out, while the request's cancellation asks
-     * to stop, or once the route's time limit is up: the limit is the whole answer's, so a later call gets what is left of
-     * it. Each call has its own entries before and at its end, its own metering, span and metrics. The result is how the
-     * last call ended, with the usage of all of them.
+     * answer went out to {@code output}, as a model error, a request its model would not take or a key its service would not
+     * take, the next model of the route that takes the call's class answers instead, in the route's order, with its own
+     * family's prompt and an output check of its own. That never happens after a refusal, once the time ran out, while the
+     * request's cancellation asks to stop, or once the route's time limit is up: the limit is the whole answer's, so a later
+     * call gets what is left of it. Each call has its own entries before and at its end, its own metering, span and metrics.
+     * The result is how the last call ended, with the usage of all of them.
      *
      * @throws IllegalArgumentException for a task that no route answers, a request that is not well formed, one whose
      *     data class is above the task's {@link #ceiling}, one without this gateway's receipt for its question, or one

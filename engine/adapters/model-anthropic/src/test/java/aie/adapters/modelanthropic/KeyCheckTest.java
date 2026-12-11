@@ -105,26 +105,31 @@ class KeyCheckTest {
         assertThat(api.exchanges()).hasSize(1);
     }
 
-    /** An adapter for a deployment whose models the platform calls with no key of its own (point 53-4, decision 4). */
+    /**
+     * An adapter for a deployment whose models the platform calls with no key of its own (point 53-4, decision 4): it
+     * checks keys, and calls no model without a key that the call goes with (point 53-5-1).
+     */
     @Test
-    void anAdapterWithNoKeyOfThePlatformsChecksKeysAndCallsNoModel() throws Exception {
-        try (AnthropicModel checking = AnthropicModel.checkingKeys(ID, api.baseUrl())) {
+    void anAdapterWithNoKeyOfThePlatformsChecksKeysAndCallsNoModelWithoutAKeyOfTheCalls() throws Exception {
+        try (AnthropicModel checking = AnthropicModel.checkingKeys(ID, api.baseUrl(), OPTIONS)) {
             api.then(Script.json(401, error("authentication_error"))).then(Script.json(200, MODELS));
 
             assertThat(checking.checkKey("sk-" + "ant-another-key-of-the-tenant", WAIT)).isInstanceOf(KeyRefused.class);
             assertThat(checking.checkKey(KEY, WAIT)).isEqualTo(new KeyTaken());
             assertThatThrownBy(() -> checking.generate(new Request(ID, "Be brief.", List.of(new Turn(Role.USER, "Hi")),
                     WAIT, () -> false, null), piece -> { }))
-                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("only checks keys");
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("no key of the platform's");
 
             assertThat(api.exchanges()).as("the call sent nothing").hasSize(2);
             assertThat(api.exchange(1, WAIT).headers.get("x-api-key")).containsExactly(KEY);
             assertThat(api.exchange(1, WAIT).headers).doesNotContainKey("authorization");
         }
-        assertThatThrownBy(() -> AnthropicModel.checkingKeys("claude-test", api.baseUrl()))
+        assertThatThrownBy(() -> AnthropicModel.checkingKeys("claude-test", api.baseUrl(), OPTIONS))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("deployment/model");
-        assertThatThrownBy(() -> AnthropicModel.checkingKeys(ID, URI.create("http://user:" + KEY + "@127.0.0.1")))
+        assertThatThrownBy(() -> AnthropicModel.checkingKeys(ID, URI.create("http://user:" + KEY + "@127.0.0.1"), OPTIONS))
                 .isInstanceOf(IllegalArgumentException.class).message().doesNotContain(KEY);
+        assertThatThrownBy(() -> AnthropicModel.checkingKeys(ID, api.baseUrl(), null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("options");
     }
 
     @ParameterizedTest
@@ -220,7 +225,7 @@ class KeyCheckTest {
                 address = URI.create("http://127.0.0.1:" + socket.getLocalPort());
             }
         }
-        try (AnthropicModel nowhere = AnthropicModel.checkingKeys(ID, address)) {
+        try (AnthropicModel nowhere = AnthropicModel.checkingKeys(ID, address, OPTIONS)) {
             assertThat(nowhere.checkKey(KEY, WAIT)).isInstanceOfSatisfying(KeyUnchecked.class,
                     unchecked -> assertThat(unchecked.reason()).startsWith("The service could not be reached: ")
                             .doesNotContain(KEY));
@@ -282,7 +287,7 @@ class KeyCheckTest {
     void checksStartNoThreadAndClosingEndsEveryThreadOfTheAdapter() throws Exception {
         Set<Thread> before = Thread.getAllStackTraces().keySet();
         AnthropicModel calling = new AnthropicModel(ID, api.baseUrl(), PLATFORM_KEY, OPTIONS);
-        AnthropicModel checking = AnthropicModel.checkingKeys(ID, api.baseUrl());
+        AnthropicModel checking = AnthropicModel.checkingKeys(ID, api.baseUrl(), OPTIONS);
         api.then(Script.stream("ok"));
         assertThat(calling.generate(new Request(ID, "Be brief.", List.of(new Turn(Role.USER, "Hi")), WAIT, () -> false,
                 null), piece -> { })).isInstanceOf(Completed.class);

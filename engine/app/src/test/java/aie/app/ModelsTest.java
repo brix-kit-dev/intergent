@@ -474,8 +474,9 @@ class ModelsTest {
     /**
      * Point 53-4-2-1: the dev pack routes nothing to its Claude, which a tenant may pay for, so the adapter that checks a
      * tenant's key for anthropic is one of its own, made with the deployment's address alone. It checks keys there, as a
-     * routed adapter would, with the key it is given and no other; it calls no model; and it holds the library's timer
-     * until the adapters are closed, which the test sees while it still holds them.
+     * routed adapter would, with the key it is given and no other; it calls the model only with a key that the call goes
+     * with, and then with the pack's options (point 53-5-1); and it holds the library's timer until the adapters are
+     * closed, which the test sees while it still holds them.
      */
     @Test
     void aProviderWhoseModelsNoRouteCallsChecksKeysWithAnAdapterOfItsOwn() throws IOException, InterruptedException {
@@ -500,9 +501,20 @@ class ModelsTest {
             assertThatThrownBy(() -> ((ModelPort) checker).generate(new ModelPort.Request(CLAUDE, "Be brief.",
                     List.of(new ModelPort.Turn(ModelPort.Role.USER, "Hi")), Duration.ofSeconds(5), () -> false, null), piece -> { }))
                     .isInstanceOf(IllegalStateException.class);
+            assertThat(((ModelPort) checker).generate(new ModelPort.Request(CLAUDE, "Be brief.",
+                    List.of(new ModelPort.Turn(ModelPort.Role.USER, "Hi")), Duration.ofSeconds(5), () -> false, null,
+                    ModelPort.ApiKey.of(taken)), piece -> { }))
+                    .isEqualTo(new ModelPort.Completed(new ModelPort.Usage(StandInAnthropic.INPUT_TOKENS,
+                            StandInAnthropic.OUTPUT_TOKENS)));
             assertThat(claude.received()).extracting(StandInAnthropic.Received::method, StandInAnthropic.Received::path,
                             StandInAnthropic.Received::apiKey, StandInAnthropic.Received::authorization)
-                    .containsExactly(tuple("GET", "/v1/models", taken, null), tuple("GET", "/v1/models", refused, null));
+                    .containsExactly(tuple("GET", "/v1/models", taken, null), tuple("GET", "/v1/models", refused, null),
+                            tuple("POST", "/v1/messages", taken, null));
+            JsonMapper json = JsonMapper.builder().build();
+            JsonNode body = json.readTree(claude.received().getLast().body());
+            assertThat(body.get("model").asString()).isEqualTo("claude-haiku-5-5");
+            assertThat(body.get("max_tokens").asLong()).as("the pack's options").isEqualTo(1024);
+            assertThat(body.get("thinking")).isEqualTo(json.readTree("{\"type\":\"disabled\"}"));
         }
         assertThat(TestApi.allEndWhileHeld(made, held)).isTrue();
     }
@@ -604,7 +616,8 @@ class ModelsTest {
             }
 
             @Override
-            public ModelPort.KeyChecker checking(String id, Function<String, Optional<String>> settings) {
+            public ModelPort.KeyChecker checking(String id, Map<String, Object> options,
+                    Function<String, Optional<String>> settings) {
                 if (id.endsWith("/refused")) {
                     throw new IllegalArgumentException("The address of " + id + " is wrong");
                 }
@@ -928,17 +941,23 @@ class ModelsTest {
 
     /**
      * A pack whose one route goes to the stand-in, with these models besides, which no route calls and only a tenant's key
-     * may, each of the adapter its deployment begins with (point 53-4-2-1).
+     * may, each of the adapter its deployment begins with (point 53-4-2-1). One of Anthropic's has the longest answer that
+     * every request to its API gives, as a pack's check asks of it, since a call with a tenant's key sends it (point
+     * 53-5-1).
      */
     private static RegionPack tenantKeyPack(String... ids) {
         Map<String, ModelSpec> models = new HashMap<>(Map.of(FakeModel.MODEL, DEV.models().get(FakeModel.MODEL)));
+        Map<String, Map<String, Object>> options = new HashMap<>();
         for (String id : ids) {
             String adapter = id.substring(0, id.indexOf('-'));
             models.put(id, new ModelSpec(id, adapter, adapter.equals("openai") ? "gpt" : "claude", "global", 30, false,
                     DataClass.INTERNAL, Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(BigDecimal.ONE, BigDecimal.TEN),
                     Set.of(ModelSpec.Payer.TENANT)));
+            if (adapter.equals("anthropic")) {
+                options.put(id, Map.of("max_tokens", 1024));
+            }
         }
-        return new RegionPack("test", models, Map.of(), Map.of(Answers.TASK, new Route(List.of(FakeModel.MODEL),
+        return new RegionPack("test", models, options, Map.of(Answers.TASK, new Route(List.of(FakeModel.MODEL),
                 Duration.ofMinutes(2), CheckMode.SENTENCE, TestApi.prompts(List.of(FakeModel.MODEL)))), CHAT);
     }
 

@@ -7,6 +7,7 @@ import static org.junit.jupiter.params.provider.Arguments.arguments;
 import aie.adapters.modelopenai.FakeOpenAi.Exchange;
 import aie.adapters.modelopenai.FakeOpenAi.Script;
 import aie.adapters.modelopenai.OpenAiModel.Options;
+import aie.ports.ModelPort.ApiKey;
 import aie.ports.ModelPort.Cancellation;
 import aie.ports.ModelPort.Cancelled;
 import aie.ports.ModelPort.Completed;
@@ -647,6 +648,11 @@ class OpenAiModelTest {
                 null), piece -> { })).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> model.generate(new Request(ID, PROMPT, List.of(new Turn(Role.USER, null)), WAIT, NEVER,
                 null), piece -> { })).isInstanceOf(IllegalArgumentException.class);
+        // Point 53-5-1: the adapter has only the platform's key to call with, which never answers for an application's.
+        String key = "sk-" + "proj-key-of-an-application";
+        assertThatThrownBy(() -> model.generate(new Request(ID, PROMPT, List.of(hi), WAIT, NEVER, null, ApiKey.of(key)),
+                piece -> { })).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("platform's")
+                .message().doesNotContain(key);
         assertThat(api.exchanges()).isEmpty();
     }
 

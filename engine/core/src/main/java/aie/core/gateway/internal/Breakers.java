@@ -13,14 +13,14 @@ import org.slf4j.LoggerFactory;
 /**
  * The breakers of the models one gateway calls, one for each model, on this instance and in its memory alone (blueprint
  * 8.6, M3-12 decision 5): instances share none. A breaker counts its model's calls of the last 60 s, by the second, and
- * among them those that failed as a model error or ran out of time. A request the model would not take, a refusal, an
- * interrupt, a cancel or a call that threw tells nothing of the model's service, so it does not count at all. Once at
- * least 10 calls in the window have more than half of them failed, the breaker opens: for 30 s the gateway skips the
- * model and goes on to the next one of the route. Then it lets one trial call through, while the other answers still
- * skip the model. A trial that answers closes the breaker, and the count starts afresh; one that fails opens it for 30 s
- * more; one that tells nothing either way leaves the trial to the next call. A call that started before the breaker last
- * opened does not count, even once the breaker has closed again. The numbers are the engine's, in code. The log tells
- * each opening and closing, by the model and the counts, under the request whose call opened or closed it.
+ * among them those that failed as a model error or ran out of time. A request or a key the model would not take, a
+ * refusal, an interrupt, a cancel or a call that threw tells nothing of the model's service, so it does not count at
+ * all. Once at least 10 calls in the window have more than half of them failed, the breaker opens: for 30 s the gateway
+ * skips the model and goes on to the next one of the route. Then it lets one trial call through, while the other answers
+ * still skip the model. A trial that answers closes the breaker, and the count starts afresh; one that fails opens it
+ * for 30 s more; one that tells nothing either way leaves the trial to the next call. A call that started before the
+ * breaker last opened does not count, even once the breaker has closed again. The numbers are the engine's, in code. The
+ * log tells each opening and closing, by the model and the counts, under the request whose call opened or closed it.
  */
 final class Breakers {
 
@@ -43,7 +43,10 @@ final class Breakers {
         ANSWERED,
         /** The model failed as a model error, or ran out of time. */
         FAILED,
-        /** Neither: the model would not take the request or refused it, or the call was cancelled, interrupted or threw. */
+        /**
+         * Neither: the model would not take the request or its key, or refused it, or the call was cancelled, interrupted
+         * or threw.
+         */
         NEITHER
     }
 

@@ -1789,13 +1789,14 @@ class RoutingGatewayTest {
 
     /**
      * M3-12 decision 1: only a model error and a request the model would not take, such as one for a model its service no
-     * longer has, go to the next model, which may well take it. A model error goes to the same model twice more first
-     * (M3-12-2), as a service that broke may well answer the next time; a request the model would not take, it would not
-     * take the next time either. A refusal is an answer of its own (blueprint 8.6); the time running out is the whole
-     * answer's; an interrupt is this side's. The answer then fails as its model did.
+     * longer has, go to the next model, which may well take it; and a key the model's service would not take (point
+     * 53-5-1), as the next model goes with a key of its own. A model error goes to the same model twice more first
+     * (M3-12-2), as a service that broke may well answer the next time; a request or a key the model would not take, it
+     * would not take the next time either. A refusal is an answer of its own (blueprint 8.6); the time running out is the
+     * whole answer's; an interrupt is this side's. The answer then fails as its model did.
      */
     @Test
-    void onlyAModelErrorOrARequestTheModelWouldNotTakeGoesToTheNextModel() {
+    void onlyAModelErrorOrARequestOrAKeyTheModelWouldNotTakeGoesToTheNextModel() {
         for (ModelPort.Failed.Kind kind : ModelPort.Failed.Kind.values()) {
             calls.clear();
             Gateway gateway = new RoutingGateway(NO_WAIT, Map.of(
@@ -1811,7 +1812,7 @@ class RoutingGatewayTest {
                     assertThat(calls).as(kind.name()).extracting(ModelPort.Request::model)
                             .containsExactly("first", "first", "first", "second");
                 }
-                case REJECTED -> {
+                case REJECTED, KEY_REFUSED -> {
                     assertThat(result).as(kind.name()).isEqualTo(new Completed(new Usage(8, 2)));
                     assertThat(calls).as(kind.name()).extracting(ModelPort.Request::model).containsExactly("first", "second");
                 }
@@ -2187,9 +2188,9 @@ class RoutingGatewayTest {
     }
 
     /**
-     * M3-12 decision 1: only a model error is tried again on its model. A request the model would not take, it would not
-     * take the next time either; a refusal is an answer of its own; the time is up after a time-out; an interrupt is this
-     * side's.
+     * M3-12 decision 1: only a model error is tried again on its model. A request or a key the model would not take, it
+     * would not take the next time either; a refusal is an answer of its own; the time is up after a time-out; an interrupt
+     * is this side's.
      */
     @Test
     void onlyAModelErrorIsTriedAgain() {
@@ -2560,8 +2561,8 @@ class RoutingGatewayTest {
     }
 
     /**
-     * M3-12 decision 5: only a model error or a call that ran out of time counts against a model. A request it would not
-     * take, a refusal, an interrupt or a cancel counts not at all, so 12 of them leave its breaker closed.
+     * M3-12 decision 5: only a model error or a call that ran out of time counts against a model. A request or a key it
+     * would not take, a refusal, an interrupt or a cancel counts not at all, so 12 of them leave its breaker closed.
      */
     @Test
     void onlyAModelErrorOrATimeOutCountsAgainstAModel() {

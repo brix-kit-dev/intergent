@@ -80,13 +80,16 @@ final class Models {
                 SecretPort secrets);
 
         /**
-         * A new adapter that only checks the keys that applications bring for a model that passed {@link #check}, which
-         * no route calls (point 53-4-2-1): it needs the model's address and no key.
+         * A new adapter without the platform's key for a model that passed {@link #check}, which no route calls (point
+         * 53-4-2-1): it checks the keys that applications bring, and calls the model with no key but one that the call
+         * goes with (point 53-5-1). It needs the model's address and no key.
          *
+         * @param options what the model's entry sets under options, which a call with a key of its own sends; empty when
+         *     it sets none
          * @param settings the role's setting of a name, or empty when it is missing or blank
          * @throws IllegalArgumentException for an address that is missing or wrong, naming its variable and never its value
          */
-        ModelPort.KeyChecker checking(String id, Function<String, Optional<String>> settings);
+        ModelPort.KeyChecker checking(String id, Map<String, Object> options, Function<String, Optional<String>> settings);
     }
 
     /**
@@ -204,7 +207,8 @@ final class Models {
                     throw new IllegalArgumentException("The model " + ids.getFirst() + " needs the adapter " + provider
                             + ", which this engine does not have");
                 }
-                checkers.put(provider, adapter.checking(ids.getFirst(), settings));
+                checkers.put(provider, adapter.checking(ids.getFirst(), pack.options().getOrDefault(ids.getFirst(), Map.of()),
+                        settings));
             });
         } catch (RuntimeException e) {
             new Adapters(made, checkers).closeAfter(e);
@@ -259,7 +263,8 @@ final class Models {
         }
 
         @Override
-        public ModelPort.KeyChecker checking(String id, Function<String, Optional<String>> settings) {
+        public ModelPort.KeyChecker checking(String id, Map<String, Object> options,
+                Function<String, Optional<String>> settings) {
             return new FakeModel(id);
         }
     }
@@ -328,17 +333,20 @@ final class Models {
         }
 
         @Override
-        public final ModelPort.KeyChecker checking(String id, Function<String, Optional<String>> settings) {
+        public final ModelPort.KeyChecker checking(String id, Map<String, Object> options,
+                Function<String, Optional<String>> settings) {
             String deployment = deployment(id).replace('-', '_');
             String addressVariable = RoleSettings.variable(addressSetting(deployment));
             String address = settings.apply(addressSetting(deployment)).orElseThrow(() -> new IllegalArgumentException(
                     addressVariable + " is required for the model " + id + ", as the keys that applications bring for it are"
                             + " checked there: the address of its API, such as " + example));
             URI baseUrl = address(address, addressVariable);
+            O checked = options(options);
             try {
-                return checkingModel(id, baseUrl);
+                return checkingModel(id, baseUrl, checked);
             } catch (IllegalArgumentException e) {
-                // The ID passed above, so the address is what the adapter refused, as its message says without quoting it.
+                // The ID and the options passed above, so the address is what the adapter refused, as its message says
+                // without quoting it.
                 throw new IllegalArgumentException(addressVariable + " " + addressRule, e);
             }
         }
@@ -373,11 +381,12 @@ final class Models {
         abstract ModelPort model(String id, URI address, String key, O options);
 
         /**
-         * A new adapter that only checks keys for the model, with no key of the platform's (point 53-4-2-1).
+         * A new adapter for the model with no key of the platform's (point 53-4-2-1), which checks keys, and calls the
+         * model only with a key that the call goes with where the adapter can (point 53-5-1).
          *
          * @throws IllegalArgumentException for an address the adapter cannot call, without quoting it
          */
-        abstract ModelPort.KeyChecker checkingModel(String id, URI address);
+        abstract ModelPort.KeyChecker checkingModel(String id, URI address, O options);
 
         /** The deployment of a model's ID, which names its settings. */
         private String deployment(String id) {
@@ -443,7 +452,7 @@ final class Models {
         }
 
         @Override
-        ModelPort.KeyChecker checkingModel(String id, URI address) {
+        ModelPort.KeyChecker checkingModel(String id, URI address, OpenAiModel.Options options) {
             return OpenAiModel.checkingKeys(id, address);
         }
     }
@@ -492,8 +501,8 @@ final class Models {
         }
 
         @Override
-        ModelPort.KeyChecker checkingModel(String id, URI address) {
-            return AnthropicModel.checkingKeys(id, unversioned(address));
+        ModelPort.KeyChecker checkingModel(String id, URI address, AnthropicModel.Options options) {
+            return AnthropicModel.checkingKeys(id, unversioned(address), options);
         }
 
         /** An address that does not end in a version of the API, which the library adds itself. */

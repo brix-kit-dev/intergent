@@ -53,14 +53,14 @@ import org.slf4j.MDC;
  * model call (M3-6-2). Each model call has a span (M3-7-3-2), the child of the span that was current where its text was
  * checked, which is the request's that asked, even though the call runs on the answer's own thread; it holds the call's
  * metadata only (S-6), and the model's request names it as its parent (M3-7-3-3). Each model call also counts in the
- * metrics, by its tenant, task and model (M3-7-4-1). A call that fails before anything of its answer went out, as a model
- * error or a request its model would not take, leaves the answer to the next model of the route that takes the class,
- * within the time the route gives one answer (blueprint 8.6, M3-12-1); each such call is a call of its own, with its own
- * entries, metering, span and metrics. A model error leaves it to the same model again first, at most twice, after a
- * random wait of up to 0.5 s before the first retry and 1 s before the second, which a stop cuts short (M3-12-2). Each
- * model has a breaker on this instance (M3-12-3): once more than half of at least 10 calls of it in the last 60 s failed
- * as model errors or ran out of time, answers skip it for 30 s and go on to the next model of the route; then one trial
- * call tells whether it is called again.
+ * metrics, by its tenant, task and model (M3-7-4-1). A call that fails before anything of its answer went out, as a
+ * model error, a request its model would not take, or a key its service would not take (point 53-5-1), leaves the answer
+ * to the next model of the route that takes the class, within the time the route gives one answer (blueprint 8.6,
+ * M3-12-1); each such call is a call of its own, with its own entries, metering, span and metrics. A model error leaves
+ * it to the same model again first, at most twice, after a random wait of up to 0.5 s before the first retry and 1 s
+ * before the second, which a stop cuts short (M3-12-2). Each model has a breaker on this instance (M3-12-3): once more
+ * than half of at least 10 calls of it in the last 60 s failed as model errors or ran out of time, answers skip it for
+ * 30 s and go on to the next model of the route; then one trial call tells whether it is called again.
  *
  * <p>It also checks the keys that applications bring (point 53-4-2-1), each with the adapter of its provider's deployment
  * whose models take a tenant's key, within 10 s. A check holds one of the tenant's places while it is under way, as a
@@ -84,14 +84,16 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     /** No piece has come yet: any time since the call started is 0 or more. */
     private static final long NO_PIECE = -1;
     /**
-     * The failures after which the next model of the route answers instead (M3-12 decision 1): a model error, or a request
-     * the model would not take, which another model may well take.
+     * The failures after which the next model of the route answers instead (M3-12 decision 1): a model error, a request
+     * the model would not take, which another model may well take, or a key its service would not take (point 53-5-1),
+     * as the next model goes with another key.
      */
     private static final Set<ModelPort.Failed.Kind> FALLING_BACK =
-            EnumSet.of(ModelPort.Failed.Kind.MODEL_ERROR, ModelPort.Failed.Kind.REJECTED);
+            EnumSet.of(ModelPort.Failed.Kind.MODEL_ERROR, ModelPort.Failed.Kind.REJECTED, ModelPort.Failed.Kind.KEY_REFUSED);
     /**
      * How many times one answer tries a model again after a model error (M3-12 decision 2), so 3 calls of it at most. A
-     * request the model would not take is not tried again: it goes to the next model at once.
+     * request the model would not take is not tried again, nor a key its service would not take: it goes to the next model
+     * at once.
      */
     static final int RETRIES = 2;
     /** The wait before a retry is at most this, doubled with each retry: 0.5 s before the first, 1 s before the second. */
@@ -370,7 +372,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     /**
      * How a call went for its model's breaker (M3-12 decision 5): the model answered when it completed, or when the output
      * check stopped what it wrote, however the model then ended; it failed as a model error or once its time ran out; a
-     * request it would not take, a refusal, an interrupt or a cancel tells nothing of its service.
+     * request it would not take, a key it would not take, a refusal, an interrupt or a cancel tells nothing of its service.
      */
     private static Breakers.Outcome health(Call call) {
         if (call.result() instanceof OutputBlocked) {
@@ -405,15 +407,16 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     }
 
     /**
-     * What the answer does after a call (blueprint 8.6). Only a call that failed as a model error or a request its model
-     * would not take (M3-12 decision 1), with nothing of its answer gone out to the caller, so the caller never gets two
-     * answers, leaves the answer to another call: a refusal is an answer of its own, the time is up after a time-out, and
-     * an interrupt is this side's. A model error goes to the same model again while it has retries left (M3-12-2), after
-     * the backoff's wait, unless the model's breaker is open by now (M3-12-3); a request the model would not take, and a
-     * model error once the retries are spent or the breaker open, go to the next model (M3-12-1), when there is one, which
-     * the log tells once a breaker lets it through. Neither while the caller asks the answer to stop, as the instance does
-     * too when it stops, or the thread is interrupted; nor once the answer's time is up, or would be before the wait ends; a
-     * stop during the wait ends the answer too. Each of these is logged by the task and the models, never a text.
+     * What the answer does after a call (blueprint 8.6). Only a call that failed as a model error, a request its model would
+     * not take (M3-12 decision 1) or a key its service would not take (point 53-5-1), with nothing of its answer gone out to
+     * the caller, so the caller never gets two answers, leaves the answer to another call: a refusal is an answer of its
+     * own, the time is up after a time-out, and an interrupt is this side's. A model error goes to the same model again
+     * while it has retries left (M3-12-2), after the backoff's wait, unless the model's breaker is open by now (M3-12-3); a
+     * request or a key the model would not take, and a model error once the retries are spent or the breaker open, go to the
+     * next model (M3-12-1), when there is one, which the log tells once a breaker lets it through. Neither while the caller
+     * asks the answer to stop, as the instance does too when it stops, or the thread is interrupted; nor once the answer's
+     * time is up, or would be before the wait ends; a stop during the wait ends the answer too. Each of these is logged by
+     * the task and the models, never a text.
      */
     private Then after(Request request, Call call, String model, int retries, String next, Route route, Deadline deadline) {
         if (!(call.result() instanceof Failed) || !(call.outcome() instanceof ModelPort.Failed failed)

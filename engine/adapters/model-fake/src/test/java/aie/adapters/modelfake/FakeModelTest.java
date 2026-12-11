@@ -207,6 +207,12 @@ class FakeModelTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> generate(new Request(FakeModel.MODEL, null, List.of(hello), LONG, NEVER, TRACEPARENT)))
                 .isInstanceOf(IllegalArgumentException.class).hasMessage("A request needs its instructions, the prompt of the task");
+        // Point 53-5-1: no account pays for the fake's answers, so a call that goes with a key of its own came to the
+        // wrong model.
+        String key = "sk-" + "ant-key-of-an-application";
+        assertThatThrownBy(() -> generate(new Request(FakeModel.MODEL, INSTRUCTIONS, List.of(hello), LONG, NEVER, TRACEPARENT,
+                ModelPort.ApiKey.of(key))))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("takes no key").message().doesNotContain(key);
     }
 
     /** M3-12-1: a fake model may have another ID of the registry, such as a fallback's, and answers the requests for it alone. */

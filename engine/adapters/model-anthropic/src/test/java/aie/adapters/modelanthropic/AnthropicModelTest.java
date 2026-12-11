@@ -298,20 +298,23 @@ class AnthropicModelTest {
     static Stream<Arguments> refusals() {
         return Stream.of(
                 arguments(400, "invalid_request_error", null, Kind.REJECTED),
-                arguments(401, "authentication_error", null, Kind.REJECTED),
-                arguments(402, "billing_error", null, Kind.REJECTED),
-                arguments(403, "permission_error", null, Kind.REJECTED),
+                arguments(401, "authentication_error", null, Kind.KEY_REFUSED),
+                arguments(402, "billing_error", null, Kind.KEY_REFUSED),
+                arguments(403, "permission_error", null, Kind.KEY_REFUSED),
                 arguments(404, "not_found_error", null, Kind.REJECTED),
                 arguments(408, "timeout_error", null, Kind.MODEL_ERROR),
                 arguments(413, "request_too_large", null, Kind.REJECTED),
                 arguments(429, "rate_limit_error", null, Kind.MODEL_ERROR),
-                arguments(429, "rate_limit_error", "enforced_spend_limit_reached", Kind.REJECTED),
+                arguments(429, "rate_limit_error", "enforced_spend_limit_reached", Kind.KEY_REFUSED),
                 arguments(500, "api_error", null, Kind.MODEL_ERROR),
                 arguments(504, "timeout_error", null, Kind.MODEL_ERROR),
                 arguments(529, "overloaded_error", null, Kind.MODEL_ERROR));
     }
 
-    /** The monthly spend limit comes as a 429 too, but lasts until it resets, so no retry or wait gets through (V-4). */
+    /**
+     * The monthly spend limit comes as a 429 too, but lasts until it resets, so no retry or wait gets through (V-4): like a
+     * 401, a 402 or a 403, it is a key the service would not take (point 53-5-1), the platform's here.
+     */
     @ParameterizedTest(name = "{0} {1} {2}")
     @MethodSource("refusals")
     void aRefusalEndsAsItsKindUsesNothingAndNeverQuotesTheService(int status, String type, String code, Kind kind) {

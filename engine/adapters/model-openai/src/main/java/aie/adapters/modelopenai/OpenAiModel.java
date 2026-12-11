@@ -53,8 +53,11 @@ import java.util.concurrent.Executors;
  *       the library's line, as the library sends at most 64 requests of one adapter at once. The library never retries,
  *       since only the gateway does (blueprint 8.6). Only OkHttp, under it, sends a request once more at once when a 503
  *       says Retry-After: 0, and nothing outside OkHttp can turn that off.
- *   <li><b>Failures:</b> by status code, the service's error code and the exception, into the port's five kinds. A reason
- *       names the status, the codes and the exception's classes, never the service's message, which may quote the key.
+ *   <li><b>Failures:</b> by status code, the service's error code and the exception, into five of the port's kinds. A
+ *       reason names the status, the codes and the exception's classes, never the service's message, which may quote the
+ *       key.
+ *   <li><b>Keys:</b> a call goes with the platform's key alone, so one that goes with a key of its own (point 53-5-1) is
+ *       a mistake, which sends nothing.
  *   <li><b>Usage:</b> what the service counted, from the stream's last chunk. A call stopped or broken before that chunk
  *       has none, so it gets an estimate that would rather be high than low: the pieces received as the output, and the
  *       characters of the prompt and the turns as the input, each one that is not ASCII as a token and every four that
@@ -349,6 +352,11 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
         }
         if (request.instructions() == null) {
             throw new IllegalArgumentException("A request needs its instructions, the prompt of the task");
+        }
+        if (request.key() != null) {
+            // This adapter has only the platform's key to call with, which must never answer for an application's.
+            throw new IllegalArgumentException("This adapter of " + id + " calls its model with no key but the platform's,"
+                    + " not with one that the call goes with");
         }
         List<Turn> turns = request.turns();
         if (turns == null || turns.isEmpty() || turns.stream().anyMatch(turn -> turn == null || turn.role() == null
