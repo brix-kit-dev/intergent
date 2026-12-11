@@ -7,7 +7,6 @@ import static org.junit.jupiter.params.provider.Arguments.arguments;
 import aie.adapters.modelopenai.FakeOpenAi.Exchange;
 import aie.adapters.modelopenai.FakeOpenAi.Script;
 import aie.adapters.modelopenai.OpenAiModel.Options;
-import aie.ports.ModelPort.ApiKey;
 import aie.ports.ModelPort.Cancellation;
 import aie.ports.ModelPort.Cancelled;
 import aie.ports.ModelPort.Completed;
@@ -228,18 +227,31 @@ class OpenAiModelTest {
         assertThat(api.exchanges()).hasSize(2);
     }
 
+    /**
+     * Point 53-5-2: a 401, a 402 or a 403 is a key the service would not take, and so is each 429 that OpenAI's list of
+     * error codes gives for money that has run out, by its code or by its type; a 429 of any other code is a rate limit.
+     */
     static Stream<Arguments> refusals() {
         return Stream.of(
                 arguments(400, "invalid_value", "invalid_request_error", Kind.REJECTED),
-                arguments(401, "invalid_api_key", "invalid_request_error", Kind.REJECTED),
-                arguments(403, null, "permission_denied", Kind.REJECTED),
+                arguments(401, "invalid_api_key", "invalid_request_error", Kind.KEY_REFUSED),
+                arguments(402, null, "billing_error", Kind.KEY_REFUSED),
+                arguments(403, null, "permission_denied", Kind.KEY_REFUSED),
                 arguments(404, "model_not_found", "invalid_request_error", Kind.REJECTED),
                 arguments(408, null, "timeout", Kind.MODEL_ERROR),
                 arguments(422, null, "invalid_request_error", Kind.REJECTED),
                 arguments(429, "rate_limit_exceeded", "requests", Kind.MODEL_ERROR),
-                arguments(429, "insufficient_quota", "insufficient_quota", Kind.REJECTED),
-                arguments(429, "insufficient_quota", "requests", Kind.REJECTED),
-                arguments(429, null, "insufficient_quota", Kind.REJECTED),
+                arguments(429, "slow_down", "rate_limit_error", Kind.MODEL_ERROR),
+                arguments(429, null, "rate_limit_error", Kind.MODEL_ERROR),
+                arguments(429, "insufficient_quota", "insufficient_quota", Kind.KEY_REFUSED),
+                arguments(429, "insufficient_quota", "requests", Kind.KEY_REFUSED),
+                arguments(429, null, "insufficient_quota", Kind.KEY_REFUSED),
+                arguments(429, "rate_limit_exceeded", "insufficient_quota", Kind.KEY_REFUSED),
+                arguments(429, "credit_balance_exhausted", "rate_limit_error", Kind.KEY_REFUSED),
+                arguments(429, "organization_spend_limit_exceeded", "rate_limit_error", Kind.KEY_REFUSED),
+                arguments(429, "project_spend_limit_exceeded", "rate_limit_error", Kind.KEY_REFUSED),
+                arguments(429, "api_key_spend_limit_exceeded", "rate_limit_error", Kind.KEY_REFUSED),
+                arguments(429, "organization_usage_limit_exceeded", "rate_limit_error", Kind.KEY_REFUSED),
                 arguments(500, null, "server_error", Kind.MODEL_ERROR),
                 arguments(502, null, "server_error", Kind.MODEL_ERROR),
                 arguments(503, null, "server_error", Kind.MODEL_ERROR));
@@ -648,11 +660,6 @@ class OpenAiModelTest {
                 null), piece -> { })).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> model.generate(new Request(ID, PROMPT, List.of(new Turn(Role.USER, null)), WAIT, NEVER,
                 null), piece -> { })).isInstanceOf(IllegalArgumentException.class);
-        // Point 53-5-1: the adapter has only the platform's key to call with, which never answers for an application's.
-        String key = "sk-" + "proj-key-of-an-application";
-        assertThatThrownBy(() -> model.generate(new Request(ID, PROMPT, List.of(hi), WAIT, NEVER, null, ApiKey.of(key)),
-                piece -> { })).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("platform's")
-                .message().doesNotContain(key);
         assertThat(api.exchanges()).isEmpty();
     }
 

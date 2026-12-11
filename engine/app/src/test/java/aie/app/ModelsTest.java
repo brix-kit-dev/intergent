@@ -520,6 +520,46 @@ class ModelsTest {
     }
 
     /**
+     * Point 53-5-2: OpenAI's adapter that checks a tenant's key for a deployment no route calls, made with the
+     * deployment's address alone, calls its model only with a key that the call goes with, and then with the pack's
+     * options; it holds the library's timer until the adapters are closed, as Anthropic's does.
+     */
+    @Test
+    void openAisAdapterWithoutThePlatformsKeyCallsItsModelWithTheKeyOfTheCallAndThePacksOptions() throws IOException,
+            InterruptedException {
+        String model = "openai-eu/test-model";
+        String key = FakeModelKeys.openAi("proj", 5);
+        Set<Thread> before = TestApi.libraryTimers();
+        Set<Thread> made;
+        Models.Adapters held;
+        try (StandInOpenAi api = new StandInOpenAi();
+                Models.Adapters adapters = adapters(tenantKeyPack(model), Map.of("engine.model.openai_eu.base.url",
+                        api.baseUrl()))) {
+            held = adapters;
+            made = new HashSet<>(TestApi.libraryTimers());
+            made.removeAll(before);
+            ModelPort checker = (ModelPort) adapters.keyCheckers().get("openai");
+
+            assertThat(adapters.keyCheckers()).containsOnlyKeys("openai");
+            assertThat(checker).isInstanceOf(OpenAiModel.class);
+            assertThat(made).hasSize(1);
+            assertThatThrownBy(() -> checker.generate(new ModelPort.Request(model, "Be brief.", List.of(new ModelPort.Turn(
+                    ModelPort.Role.USER, "Hi")), Duration.ofSeconds(5), () -> false, null), piece -> { }))
+                    .isInstanceOf(IllegalStateException.class);
+            assertThat(checker.generate(new ModelPort.Request(model, "Be brief.", List.of(new ModelPort.Turn(ModelPort.Role.USER,
+                    "Hi")), Duration.ofSeconds(5), () -> false, null, ModelPort.ApiKey.of(key)), piece -> { }))
+                    .isEqualTo(new ModelPort.Completed(new ModelPort.Usage(StandInOpenAi.INPUT_TOKENS,
+                            StandInOpenAi.OUTPUT_TOKENS)));
+            assertThat(api.received()).extracting(StandInOpenAi.Received::method, StandInOpenAi.Received::path,
+                    StandInOpenAi.Received::authorization).containsExactly(tuple("POST", "/v1/chat/completions", "Bearer " + key));
+            JsonNode body = JsonMapper.builder().build().readTree(api.received().getLast().body());
+            assertThat(body.get("model").asString()).isEqualTo("test-model");
+            assertThat(body.get("max_completion_tokens").asLong()).as("the pack's options").isEqualTo(333);
+        }
+        assertThat(TestApi.allEndWhileHeld(made, held)).isTrue();
+    }
+
+    /**
      * Point 53-4-2-1: the gateway of a pack checks a tenant's key with the adapter that checks the provider's keys, and
      * knows no provider whose models no tenant may pay for.
      */
@@ -943,7 +983,7 @@ class ModelsTest {
      * A pack whose one route goes to the stand-in, with these models besides, which no route calls and only a tenant's key
      * may, each of the adapter its deployment begins with (point 53-4-2-1). One of Anthropic's has the longest answer that
      * every request to its API gives, as a pack's check asks of it, since a call with a tenant's key sends it (point
-     * 53-5-1).
+     * 53-5-1); one of OpenAI's has a longest answer too, which such a call sends as well (point 53-5-2).
      */
     private static RegionPack tenantKeyPack(String... ids) {
         Map<String, ModelSpec> models = new HashMap<>(Map.of(FakeModel.MODEL, DEV.models().get(FakeModel.MODEL)));
@@ -955,6 +995,8 @@ class ModelsTest {
                     Set.of(ModelSpec.Payer.TENANT)));
             if (adapter.equals("anthropic")) {
                 options.put(id, Map.of("max_tokens", 1024));
+            } else if (adapter.equals("openai")) {
+                options.put(id, Map.of("max_completion_tokens", 333));
             }
         }
         return new RegionPack("test", models, options, Map.of(Answers.TASK, new Route(List.of(FakeModel.MODEL),

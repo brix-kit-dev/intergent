@@ -104,25 +104,30 @@ class KeyCheckTest {
         assertThat(api.exchanges()).hasSize(1);
     }
 
-    /** An adapter for a deployment whose models the platform calls with no key of its own (point 53-4, decision 4). */
+    /**
+     * An adapter for a deployment whose models the platform calls with no key of its own (point 53-4, decision 4): it
+     * checks keys, and calls no model without a key that the call goes with (point 53-5-2).
+     */
     @Test
-    void anAdapterWithNoKeyOfThePlatformsChecksKeysAndCallsNoModel() throws Exception {
-        try (OpenAiModel checking = OpenAiModel.checkingKeys(ID, api.baseUrl())) {
+    void anAdapterWithNoKeyOfThePlatformsChecksKeysAndCallsNoModelWithoutAKeyOfTheCalls() throws Exception {
+        try (OpenAiModel checking = OpenAiModel.checkingKeys(ID, api.baseUrl(), Options.NONE)) {
             api.then(Script.json(401, error("invalid_api_key", "invalid_request_error"))).then(Script.json(200, MODELS));
 
             assertThat(checking.checkKey("sk-" + "proj-another-key-of-the-tenant", WAIT)).isInstanceOf(KeyRefused.class);
             assertThat(checking.checkKey(KEY, WAIT)).isEqualTo(new KeyTaken());
             assertThatThrownBy(() -> checking.generate(new Request(ID, "Be brief.", List.of(new Turn(Role.USER, "Hi")),
                     WAIT, () -> false, null), piece -> { }))
-                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("only checks keys");
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("no key of the platform's");
 
             assertThat(api.exchanges()).as("the call sent nothing").hasSize(2);
             assertThat(api.exchange(1, WAIT).headers.get("authorization")).containsExactly("Bearer " + KEY);
         }
-        assertThatThrownBy(() -> OpenAiModel.checkingKeys("gpt-test", api.baseUrl()))
+        assertThatThrownBy(() -> OpenAiModel.checkingKeys("gpt-test", api.baseUrl(), Options.NONE))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("deployment/model");
-        assertThatThrownBy(() -> OpenAiModel.checkingKeys(ID, URI.create("http://user:" + KEY + "@127.0.0.1/v1")))
-                .isInstanceOf(IllegalArgumentException.class).message().doesNotContain(KEY);
+        assertThatThrownBy(() -> OpenAiModel.checkingKeys(ID, URI.create("http://user:" + KEY + "@127.0.0.1/v1"),
+                Options.NONE)).isInstanceOf(IllegalArgumentException.class).message().doesNotContain(KEY);
+        assertThatThrownBy(() -> OpenAiModel.checkingKeys(ID, api.baseUrl(), null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("options");
     }
 
     /** A 403 is also a key without the permission to read models, which a restricted key may lack. */
@@ -245,7 +250,7 @@ class KeyCheckTest {
                 address = URI.create("http://127.0.0.1:" + socket.getLocalPort() + "/v1");
             }
         }
-        try (OpenAiModel nowhere = OpenAiModel.checkingKeys(ID, address)) {
+        try (OpenAiModel nowhere = OpenAiModel.checkingKeys(ID, address, Options.NONE)) {
             assertThat(nowhere.checkKey(KEY, WAIT)).isInstanceOfSatisfying(KeyUnchecked.class,
                     unchecked -> assertThat(unchecked.reason()).startsWith("The service could not be reached: ")
                             .doesNotContain(KEY));
@@ -311,7 +316,7 @@ class KeyCheckTest {
     void checksStartNoThreadAndClosingEndsEveryThreadOfTheAdapter() throws Exception {
         Set<Thread> before = Thread.getAllStackTraces().keySet();
         OpenAiModel calling = new OpenAiModel(ID, api.baseUrl(), PLATFORM_KEY, Options.NONE);
-        OpenAiModel checking = OpenAiModel.checkingKeys(ID, api.baseUrl());
+        OpenAiModel checking = OpenAiModel.checkingKeys(ID, api.baseUrl(), Options.NONE);
         api.then(Script.stream("ok"));
         assertThat(calling.generate(new Request(ID, "Be brief.", List.of(new Turn(Role.USER, "Hi")), WAIT, () -> false,
                 null), piece -> { })).isInstanceOf(Completed.class);

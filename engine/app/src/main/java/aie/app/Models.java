@@ -82,7 +82,7 @@ final class Models {
         /**
          * A new adapter without the platform's key for a model that passed {@link #check}, which no route calls (point
          * 53-4-2-1): it checks the keys that applications bring, and calls the model with no key but one that the call
-         * goes with (point 53-5-1). It needs the model's address and no key.
+         * goes with (points 53-5-1 and 53-5-2). It needs the model's address and no key.
          *
          * @param options what the model's entry sets under options, which a call with a key of its own sends; empty when
          *     it sets none
@@ -382,7 +382,7 @@ final class Models {
 
         /**
          * A new adapter for the model with no key of the platform's (point 53-4-2-1), which checks keys, and calls the
-         * model only with a key that the call goes with where the adapter can (point 53-5-1).
+         * model only with a key that the call goes with (points 53-5-1 and 53-5-2).
          *
          * @throws IllegalArgumentException for an address the adapter cannot call, without quoting it
          */
@@ -453,7 +453,7 @@ final class Models {
 
         @Override
         ModelPort.KeyChecker checkingModel(String id, URI address, OpenAiModel.Options options) {
-            return OpenAiModel.checkingKeys(id, address);
+            return OpenAiModel.checkingKeys(id, address, options);
         }
     }
 
