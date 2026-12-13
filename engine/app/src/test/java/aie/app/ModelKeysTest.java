@@ -108,7 +108,7 @@ class ModelKeysTest {
     }
 
     private static Optional<String> opened(Owner owner, String provider) {
-        return keys.open(owner.tenantId(), owner.applicationId(), provider).map(ModelKey::reveal);
+        return keys.open(owner.tenantId(), owner.applicationId(), provider).map(opened -> opened.key().reveal());
     }
 
     /**
@@ -161,6 +161,10 @@ class ModelKeysTest {
         assertThat(placed.createdAt()).isNotNull();
         assertThat(keys.list(owner)).containsExactly(placed);
         assertThat(opensTo(owner, ANTHROPIC, key)).isTrue();
+        assertThat(keys.open(owner.tenantId(), owner.applicationId(), ANTHROPIC)).get()
+                .as("opened with its ID, and printed without the key (point 53-5-3-3)")
+                .returns(placed.modelKeyId(), ModelKeys.Opened::modelKeyId)
+                .hasToString("Opened[modelKeyId=" + placed.modelKeyId() + ", key=<masked>]");
         assertThat(opened(owner, OPENAI)).isEmpty();
     }
 
@@ -209,6 +213,8 @@ class ModelKeysTest {
 
         assertThat(keys.list(owner)).containsExactly(placed);
         assertThat(opensTo(owner, ANTHROPIC, second)).isTrue();
+        assertThat(keys.open(owner.tenantId(), owner.applicationId(), ANTHROPIC).map(ModelKeys.Opened::modelKeyId))
+                .as("the ID of the key in use").contains(placed.modelKeyId());
         assertThat(rows(owner)).containsExactly(
                 ANTHROPIC + " " + first.last4() + " wiped ended",
                 ANTHROPIC + " " + second.last4() + " sealed in use");
@@ -466,8 +472,8 @@ class ModelKeysTest {
     }
 
     private static boolean opensTo(ModelKeys store, Owner owner, String provider, ModelKey key) {
-        return store.open(owner.tenantId(), owner.applicationId(), provider).map(ModelKey::reveal).map(key.reveal()::equals)
-                .orElse(false);
+        return store.open(owner.tenantId(), owner.applicationId(), provider).map(opened -> opened.key().reveal())
+                .map(key.reveal()::equals).orElse(false);
     }
 
     /** Point 53-3: while the master key changes, the one before it opens the keys it sealed, and seals none. */

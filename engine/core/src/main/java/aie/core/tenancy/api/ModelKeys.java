@@ -33,13 +33,28 @@ public interface ModelKeys {
     List<PlacedKey> list(Owner caller);
 
     /**
-     * The application's key in use for a provider, opened, or empty when it has none.
+     * The application's key in use for a provider, opened, with its ID, or empty when it has none. The gateway sends a
+     * call with it, and records the ID with the call (point 53-5-3-3).
      *
      * @throws IllegalStateException for a key that does not open with the master key; the message never holds the key
      */
-    Optional<ModelKey> open(String tenantId, String applicationId, String provider);
+    Optional<Opened> open(String tenantId, String applicationId, String provider);
 
     /** A key in use, as it may be shown: never the key itself. */
     record PlacedKey(String modelKeyId, String provider, String last4, Instant createdAt) {
+    }
+
+    /**
+     * A key in use, opened: its ID, which may be shown and recorded, and the key, which prints as {@code <masked>}, so the
+     * pair does too.
+     */
+    record Opened(String modelKeyId, ModelKey key) {
+
+        /** @throws IllegalArgumentException for an ID or a key that is missing */
+        public Opened {
+            if (modelKeyId == null || key == null) {
+                throw new IllegalArgumentException("An opened key has its ID and the key");
+            }
+        }
     }
 }

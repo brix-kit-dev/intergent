@@ -61,10 +61,16 @@ public interface Gateway {
      * call gets what is left of it. Each call has its own entries before and at its end, its own metering, span and metrics.
      * The result is how the last call ended, with the usage of all of them.
      *
+     * <p>An application that placed its own key for a provider whose models the region pack lets a tenant pay for pays for
+     * its own calls (point 53-5-3-3, ADR-0002): its answer goes to the models of the route that such a key may call alone,
+     * each call with that key, and never to a model only the platform's key calls; with none of them taking the call's
+     * class, it fails at once, with no call. The application's keys are read once, before the answer.
+     *
      * @throws IllegalArgumentException for a task that no route answers, a request that is not well formed, one whose
      *     data class is above the task's {@link #ceiling}, one without this gateway's receipt for its question, or one
      *     whose class is below the class its receipt found; all are mistakes in the calling code, and no model is called.
-     *     An exception from {@code output} also reaches the caller, and so does one from the audit before the call.
+     *     An exception from {@code output} also reaches the caller, and so does one from the audit before the call, and one
+     *     from reading the application's keys, before any model is asked (point 53-5-3-3).
      * @throws IllegalStateException for a call from inside a database transaction, before any model is asked (A-14):
      *     an answer would hold the transaction's connection for as long as it takes; and for a later call with a receipt
      *     whose first call took its place, while the tenant has no place free (M3-6-3)

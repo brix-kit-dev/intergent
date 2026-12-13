@@ -171,7 +171,7 @@ class ModelKeysControllerTest {
 
     /** The stand-in's key in use for the provider, compared here so that no failure prints it. */
     private static boolean inUse(Owner owner, String provider, String key) {
-        return TestApi.MODEL_KEYS.open(owner.tenantId(), owner.applicationId(), provider).map(ModelKey::reveal)
+        return TestApi.MODEL_KEYS.open(owner.tenantId(), owner.applicationId(), provider).map(opened -> opened.key().reveal())
                 .map(key::equals).orElse(false);
     }
 

@@ -6,6 +6,7 @@ import aie.core.gateway.api.ModelKeyChecks;
 import aie.core.gateway.api.ModelSpec;
 import aie.core.metering.api.Budgets;
 import aie.core.metering.api.Metering;
+import aie.core.tenancy.api.ModelKeys;
 import aie.core.trust.api.Audit;
 import aie.core.trust.api.Checks;
 import aie.core.trust.api.DataClass;
@@ -21,7 +22,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -61,10 +64,17 @@ import org.slf4j.MDC;
  * before the second, which a stop cuts short (M3-12-2). Each model has a breaker on this instance for the calls with the
  * platform's key (M3-12-3): once more than half of at least 10 calls of it in the last 60 s failed as model errors or ran
  * out of time, answers skip it for 30 s and go on to the next model of the route; then one trial call tells whether it is
- * called again. The breakers keep one apart for each key an application placed and each model too (point 53-5-3-2), but
- * every call goes with its adapter's own key, the platform's, so the gateway enters the platform's breakers alone, and
- * the call's metering, audit entries, span and metrics all say that the platform pays for it, and its entries name no
- * model key (point 53-5-3-1).
+ * called again. The breakers keep one apart for each key an application placed and each model too (point 53-5-3-2).
+ *
+ * <p>Who pays for a call (point 53-5-3-3, ADR-0002): before an answer, the gateway reads the application's own key for
+ * each provider whose models the region pack lets a tenant pay for, the providers it checks keys for. An application that
+ * placed one pays for its own calls: its answer goes to the models of the route that such a key may call alone, each call
+ * with that key in place of the adapter's own, and never to a model only the platform's key calls, not even after its
+ * key was refused; with no such model that takes the class, the answer fails at once, with no call. Such a call counts
+ * in the key's own breakers, and its metering, span and metrics say that the tenant pays, its audit entries name the
+ * key by its ID, and the log tells the answer's keys by their IDs, never a key. A key that cannot be read ends the answer
+ * before any model is asked. An application that placed none, and every application of a gateway given no keys to read,
+ * has its calls go with the platform's key, which the platform pays for (point 53-5-3-1).
  *
  * <p>It also checks the keys that applications bring (point 53-4-2-1), each with the adapter of its provider's deployment
  * whose models take a tenant's key, within 10 s. A check holds one of the tenant's places while it is under way, as a
@@ -128,8 +138,15 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     private final BooleanSupplier insideTx;
     /** How long an answer waits before it tries its model again (M3-12-2). */
     private final Backoff backoff;
-    /** Each model's breaker on this instance (M3-12-3). */
+    /** Each model's breaker on this instance (M3-12-3), and each key's of each model (point 53-5-3-2). */
     private final Breakers breakers;
+    /** Where the applications' own keys are read (point 53-5-3-3). */
+    private final Keys keys;
+    /**
+     * The providers whose keys the gateway reads before an answer, in order: those it checks keys for, whose models the
+     * region pack lets a tenant pay for, whether or not a route uses them (point 53-5-3-3).
+     */
+    private final List<String> tenantKeyProviders;
 
     /**
      * A gateway that waits at random before a retry, by full jitter (M3-12 decision 2).
@@ -161,8 +178,8 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     public RoutingGateway(Map<String, Model> models, Map<String, ModelPort.KeyChecker> keyCheckers, Map<String, Route> routes,
             Checks checks, Audit audit, Metering metering, Budgets budgets, TelemetryPort telemetry, int tenantCalls,
             BooleanSupplier insideTx) {
-        this(Backoff.FULL_JITTER, System::nanoTime, models, keyCheckers, routes, checks, audit, metering, budgets, telemetry,
-                tenantCalls, insideTx);
+        this(Backoff.FULL_JITTER, System::nanoTime, models, keyCheckers, Keys.NONE, routes, checks, audit, metering, budgets,
+                telemetry, tenantCalls, insideTx);
     }
 
     /** A gateway that waits before a retry as this backoff says, for tests that may not wait at random (M3-12-2). */
@@ -177,14 +194,20 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      */
     RoutingGateway(Backoff backoff, LongSupplier clock, Map<String, Model> models, Map<String, Route> routes, Checks checks,
             Audit audit, Metering metering, Budgets budgets, TelemetryPort telemetry, int tenantCalls, BooleanSupplier insideTx) {
-        this(backoff, clock, models, Map.of(), routes, checks, audit, metering, budgets, telemetry, tenantCalls, insideTx);
+        this(backoff, clock, models, Map.of(), Keys.NONE, routes, checks, audit, metering, budgets, telemetry, tenantCalls,
+                insideTx);
     }
 
-    private RoutingGateway(Backoff backoff, LongSupplier clock, Map<String, Model> models,
-            Map<String, ModelPort.KeyChecker> keyCheckers, Map<String, Route> routes, Checks checks, Audit audit,
-            Metering metering, Budgets budgets, TelemetryPort telemetry, int tenantCalls, BooleanSupplier insideTx) {
+    /**
+     * A gateway that also reads the applications' own keys before an answer (point 53-5-3-3), from {@code keys}, for each
+     * provider it checks keys for: the rest is as above.
+     */
+    RoutingGateway(Backoff backoff, LongSupplier clock, Map<String, Model> models, Map<String, ModelPort.KeyChecker> keyCheckers,
+            Keys keys, Map<String, Route> routes, Checks checks, Audit audit, Metering metering, Budgets budgets,
+            TelemetryPort telemetry, int tenantCalls, BooleanSupplier insideTx) {
         Objects.requireNonNull(backoff, "A gateway needs to know how long to wait before a retry (M3-12-2)");
         Objects.requireNonNull(clock, "A gateway's breakers need a clock (M3-12-3)");
+        Objects.requireNonNull(keys, "A gateway needs to know where the applications' own keys are read (point 53-5-3-3)");
         Objects.requireNonNull(checks, "A gateway calls no model without the trust layer's checks (A-15)");
         Objects.requireNonNull(audit, "A gateway calls no model without the trust layer's audit (blueprint 9.4)");
         Objects.requireNonNull(metering, "A gateway calls no model without metering (M3-6-1)");
@@ -217,6 +240,8 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         this.insideTx = insideTx;
         this.backoff = backoff;
         this.breakers = new Breakers(clock, this.models.keySet());
+        this.keys = keys;
+        this.tenantKeyProviders = this.keyCheckers.keySet().stream().sorted().toList();
     }
 
     /** How long its answers wait before a retry. */
@@ -318,9 +343,24 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * with the usage of all of them. Once no model is left that a breaker lets through, the answer ends as the last call
      * ended, or as failed with no call at all (M3-12 decision 6); the log tells the models skipped whenever an answer
      * fails.
+     *
+     * <p>The application's own keys come first (point 53-5-3-3): with any, the answer goes to the models that take the
+     * class and that one of its keys may call alone, each call with that key, and none of the platform's; the log tells
+     * the keys by their IDs and the models, and with no such model, the answer fails at once, with no call.
      */
     private Result answer(Request request, Output output, Route route, Receipt question) {
-        List<String> candidates = taking(route, request.dataClass());
+        Paying paying = paying(question.caller);
+        List<String> candidates = paying.usable(taking(route, request.dataClass()));
+        if (paying.own()) {
+            if (candidates.isEmpty()) {
+                LOG.warn("No model answers the task {}, as its application pays for its calls with its own key(s) {}, and no"
+                        + " model of the route that takes the class {} goes with them", request.task(), paying.ids(),
+                        request.dataClass().wireName());
+                return new Failed(0, new Usage(0, 0));
+            }
+            LOG.info("The answer to the task {} goes with its application's own key(s) {}, as the application pays for its"
+                    + " calls: the model(s) {} may answer", request.task(), paying.ids(), candidates);
+        }
         List<ModelPort.Turn> shown = request.turns().stream().map(this::masked).toList();
         Deadline deadline = new Deadline(route.timeout());
         Usage spent = new Usage(0, 0);
@@ -331,7 +371,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         int retries = 0;
         while (true) {
             Breakers.Permit permit = null;
-            while (at < candidates.size() && (permit = breakers.enter(candidates.get(at))) == null) {
+            while (at < candidates.size() && (permit = paying.enter(breakers, candidates.get(at))) == null) {
                 LOG.debug("The task {} skips the model {}, as its breaker is open", request.task(), candidates.get(at));
                 skipped.add(candidates.get(at));
                 at++;
@@ -352,7 +392,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
             }
             Call call = null;
             try {
-                call = call(request, output, route, question, model, shown, deadline);
+                call = call(request, output, route, question, model, shown, deadline, paying.keyOf(model));
             } finally {
                 permit.end(call == null ? Breakers.Outcome.NEITHER : health(call));
             }
@@ -361,7 +401,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
             spent = new Usage(spent.inputTokens() + call.result().usage().inputTokens(),
                     spent.outputTokens() + call.result().usage().outputTokens());
             String next = at + 1 < candidates.size() ? candidates.get(at + 1) : null;
-            switch (after(request, call, model, retries, next, route, deadline)) {
+            switch (after(request, call, model, retries, next, route, deadline, paying)) {
                 case RETRY -> retries++;
                 case NEXT -> {
                     at++;
@@ -423,13 +463,14 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * time is up, or would be before the wait ends; a stop during the wait ends the answer too. Each of these is logged by
      * the task and the models, never a text.
      */
-    private Then after(Request request, Call call, String model, int retries, String next, Route route, Deadline deadline) {
+    private Then after(Request request, Call call, String model, int retries, String next, Route route, Deadline deadline,
+            Paying paying) {
         if (!(call.result() instanceof Failed) || !(call.outcome() instanceof ModelPort.Failed failed)
                 || !FALLING_BACK.contains(failed.kind()) || call.letOut()) {
             return Then.END;
         }
         boolean again = failed.kind() == ModelPort.Failed.Kind.MODEL_ERROR && retries < RETRIES;
-        if (again && breakers.skips(model)) {
+        if (again && paying.skips(breakers, model)) {
             LOG.info("The task {} does not try the model {} again, as its breaker is open", request.task(), model);
             again = false;
         }
@@ -511,24 +552,29 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * model's request carries the span as its traceparent header, so that the model's service can join the trace
      * (M3-7-3-3). The call counts in the metrics as it ends, by its tenant, task, model and who pays for it (M3-7-4-1,
      * point 53-5-3-1); one that throws counts as failed, by the class of what it threw, with no use, as metering records
-     * none for it.
+     * none for it. A call with the application's own key sends it in place of the adapter's (point 53-5-3-3): the tenant
+     * pays for it, and its entries name the key by its ID.
+     *
+     * @param key the application's own key the call goes with, or null for the adapter's own, the platform's
      */
     private Call call(Request request, Output output, Route route, Receipt question, String model, List<ModelPort.Turn> shown,
-            Deadline deadline) {
+            Deadline deadline, ModelKeys.Opened key) {
         Caller caller = question.caller;
-        // The call goes with its adapter's own key, the platform's, which the platform pays for.
-        Metering.Payer paidBy = Metering.Payer.PLATFORM;
+        Metering.Payer paidBy = key == null ? Metering.Payer.PLATFORM : Metering.Payer.TENANT;
+        String modelKeyId = key == null ? null : key.modelKeyId();
         Prompt prompt = route.prompts().get(model);
         Checks.Output check = checks.output(request.task(), route.checks(), prompt.text());
         AtomicReference<String> stopped = new AtomicReference<>();
         StringBuffer released = new StringBuffer();
-        audit.add(entry(caller, request, Audit.Event.MODEL_CALLED, model, prompt, null), new Audit.Content(question.text, null));
+        audit.add(entry(caller, request, Audit.Event.MODEL_CALLED, model, prompt, null, modelKeyId),
+                new Audit.Content(question.text, null));
         Result result;
         ModelPort.Result outcome;
         BigDecimal cost;
         try (TelemetryPort.Span span = telemetry.modelCall(model, question.parent)) {
             ModelPort.Request call = new ModelPort.Request(model, prompt.text(), shown, deadline.nextCall(),
-                    () -> stopped.get() != null || request.cancellation().requested(), span.traceparent());
+                    () -> stopped.get() != null || request.cancellation().requested(), span.traceparent(),
+                    key == null ? null : ModelPort.ApiKey.of(key.key().reveal()));
             span.set(TASK, request.task());
             span.set(PROMPT, prompt.id());
             span.set(DATA_CLASS, request.dataClass().wireName());
@@ -561,8 +607,8 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         }
         meter(new Metering.Use(requestId(), caller.tenantId(), caller.applicationId(), request.messageId(), request.task(), model,
                 result.usage().inputTokens(), result.usage().outputTokens(), cost, paidBy));
-        tell(entry(caller, request, ended(result), model, prompt, result instanceof OutputBlocked blocked ? blocked.rule() : null),
-                new Audit.Content(null, released.toString()));
+        tell(entry(caller, request, ended(result), model, prompt, result instanceof OutputBlocked blocked ? blocked.rule() : null,
+                modelKeyId), new Audit.Content(null, released.toString()));
         return new Call(result, outcome, released.length() > 0);
     }
 
@@ -636,13 +682,14 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     }
 
     /**
-     * The audit's entry of a call: its caller, the message, the class, the model and its prompt. It names no model key, as
-     * the call goes with the platform's.
+     * The audit's entry of a call: its caller, the message, the class, the model and its prompt, and the ID of the
+     * application's own key it goes with, or null for the platform's (point 53-5-3-3).
      */
-    private static Audit.Entry entry(Caller caller, Request request, Audit.Event event, String model, Prompt prompt, String rule) {
+    private static Audit.Entry entry(Caller caller, Request request, Audit.Event event, String model, Prompt prompt, String rule,
+            String modelKeyId) {
         return new Audit.Entry(requestId(), caller.tenantId(), caller.applicationId(), caller.endUserId(),
                 caller.conversationId(), request.messageId(), request.task(), event, request.dataClass(), model, prompt.id(), rule,
-                null);
+                modelKeyId);
     }
 
     /**
@@ -798,6 +845,67 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * and the others are its fallbacks, in that order (M3-12-1). A request's class is never above the task's ceiling, so
      * there is always one.
      */
+    /**
+     * Who pays for an answer's calls (point 53-5-3-3): the application's own key for each provider it placed one for among
+     * those the gateway reads, opened, read once before the answer. Each read happens in its own transaction; one that
+     * fails reaches the caller, and no model is asked.
+     */
+    private Paying paying(Caller caller) {
+        Map<String, ModelKeys.Opened> opened = new TreeMap<>();
+        for (String provider : tenantKeyProviders) {
+            keys.open(caller.tenantId(), caller.applicationId(), provider).ifPresent(key -> opened.put(provider, key));
+        }
+        return new Paying(opened);
+    }
+
+    /**
+     * The application's own keys an answer goes with, by provider (point 53-5-3-3), or none, when the platform pays for its
+     * calls.
+     */
+    private final class Paying {
+
+        private final Map<String, ModelKeys.Opened> byProvider;
+
+        Paying(Map<String, ModelKeys.Opened> byProvider) {
+            this.byProvider = Map.copyOf(byProvider);
+        }
+
+        /** Whether the application pays for its own calls, with a key of its own. */
+        boolean own() {
+            return !byProvider.isEmpty();
+        }
+
+        /** The keys' IDs by provider, as the log names them: never a key. */
+        Map<String, String> ids() {
+            Map<String, String> ids = new TreeMap<>();
+            byProvider.forEach((provider, key) -> ids.put(provider, key.modelKeyId()));
+            return ids;
+        }
+
+        /** The models of these that a call may go to: those one of its keys may call when it has any, or else all. */
+        List<String> usable(List<String> taking) {
+            return own() ? taking.stream().filter(model -> keyOf(model) != null).toList() : taking;
+        }
+
+        /** The key a call of this model goes with, or null for the platform's. */
+        ModelKeys.Opened keyOf(String model) {
+            String provider = models.get(model).tenantKeyProvider();
+            return own() && provider != null ? byProvider.get(provider) : null;
+        }
+
+        /** A permit of the breaker of the model for the calls with its key, or with the platform's. */
+        Breakers.Permit enter(Breakers breakers, String model) {
+            ModelKeys.Opened key = keyOf(model);
+            return key == null ? breakers.enter(model) : breakers.enter(model, key.modelKeyId());
+        }
+
+        /** Whether that breaker would skip a call of the model now. */
+        boolean skips(Breakers breakers, String model) {
+            ModelKeys.Opened key = keyOf(model);
+            return key == null ? breakers.skips(model) : breakers.skips(model, key.modelKeyId());
+        }
+    }
+
     private List<String> taking(Route route, DataClass dataClass) {
         return route.models().stream().filter(model -> models.get(model).maxDataClass().compareTo(dataClass) >= 0).toList();
     }
@@ -959,14 +1067,44 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * @param port the adapter that calls the model
      * @param maxDataClass the highest class of data the model takes, its region pack's {@code max_data_class}
      * @param price what a million tokens cost, its region pack's {@code price}, which metering counts from (M3-6-1)
+     * @param tenantKeyProvider the provider whose key an application brings may call the model too, by the adapter of its
+     *     models in the region pack, such as anthropic: when the pack's {@code paid_by} names a tenant; or null when only
+     *     the platform's own key calls it (point 53-5-3-3)
      */
-    public record Model(ModelPort port, DataClass maxDataClass, ModelSpec.Price price) {
+    public record Model(ModelPort port, DataClass maxDataClass, ModelSpec.Price price, String tenantKeyProvider) {
 
         public Model {
             if (port == null || maxDataClass == null || price == null) {
                 throw new IllegalArgumentException("A model of the gateway needs its adapter, the highest data class it takes"
                         + " and its price");
             }
+            if (tenantKeyProvider != null && tenantKeyProvider.isBlank()) {
+                throw new IllegalArgumentException("A model that a tenant's key may call names its provider");
+            }
         }
+
+        /** A model that only the platform's own key calls, as every model did before ADR-0002. */
+        public Model(ModelPort port, DataClass maxDataClass, ModelSpec.Price price) {
+            this(port, maxDataClass, price, null);
+        }
+    }
+
+    /**
+     * Where the gateway reads an application's own key for a provider (point 53-5-3-3): the tenancy module's {@link
+     * ModelKeys#open}, which opens it with the master key.
+     */
+    @FunctionalInterface
+    public interface Keys {
+
+        /** No application has a key of its own: every call goes with the platform's key. */
+        Keys NONE = (tenantId, applicationId, provider) -> Optional.empty();
+
+        /**
+         * The application's key in use for the provider, opened, with its ID, or empty when it has none.
+         *
+         * @throws RuntimeException when it cannot be read, such as a key that the master key does not open; the message
+         *     never holds the key
+         */
+        Optional<ModelKeys.Opened> open(String tenantId, String applicationId, String provider);
     }
 }

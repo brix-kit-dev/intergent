@@ -201,8 +201,9 @@ final class TestApi {
         }
 
         @Override
-        public Optional<ModelKey> open(String tenantId, String applicationId, String provider) {
-            return Optional.ofNullable(inUse.get(at(tenantId, applicationId, provider))).map(Placed::key);
+        public Optional<Opened> open(String tenantId, String applicationId, String provider) {
+            return Optional.ofNullable(inUse.get(at(tenantId, applicationId, provider)))
+                    .map(placed -> new Opened(placed.shown().modelKeyId(), placed.key()));
         }
 
         /** The key in use for a provider, with what was kept with it, or empty. */

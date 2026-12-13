@@ -806,7 +806,7 @@ class AdminRoleTest {
 
         boolean opensWith(byte[] masterKey) {
             return new DatabaseModelKeys(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD), masterKey)
-                    .open(owner.tenantId(), owner.applicationId(), "anthropic").map(ModelKey::reveal)
+                    .open(owner.tenantId(), owner.applicationId(), "anthropic").map(opened -> opened.key().reveal())
                     .map(modelKey.reveal()::equals).orElse(false);
         }
     }
