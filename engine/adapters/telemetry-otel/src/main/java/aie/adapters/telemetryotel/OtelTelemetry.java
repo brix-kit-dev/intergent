@@ -47,7 +47,8 @@ import java.util.Set;
  * {@code gen_ai.request.model}.
  *
  * <p>The metrics (M3-7-4-1) go to the same collector by OTLP over HTTP, every minute and once more when it closes; without
- * one they go nowhere. Each model call counts in five, all by tenant, task, model and ending, and the failure's kind:
+ * one they go nowhere. Each model call counts in five, all by tenant, task, model, who pays for it ({@code aie.paid_by},
+ * point 53-5-3-1) and ending, and the failure's kind:
  * {@code aie.model.calls}, {@code gen_ai.client.operation.duration}, {@code aie.model.time_to_first_piece},
  * {@code gen_ai.client.token.usage} and {@code aie.model.cost}. Their names, and their histograms' buckets, are
  * OpenTelemetry's conventions for generative AI where these have them. The cost is a double, for trends: the exact sums
@@ -67,6 +68,7 @@ public final class OtelTelemetry implements TelemetryPort, AutoCloseable {
     private static final AttributeKey<String> MODEL = AttributeKey.stringKey("gen_ai.request.model");
     private static final AttributeKey<String> TENANT = AttributeKey.stringKey("aie.tenant_id");
     private static final AttributeKey<String> TASK = AttributeKey.stringKey("aie.task");
+    private static final AttributeKey<String> PAID_BY = AttributeKey.stringKey("aie.paid_by");
     private static final AttributeKey<String> ENDING = AttributeKey.stringKey("aie.ending");
     private static final AttributeKey<String> ERROR_TYPE = AttributeKey.stringKey("error.type");
     private static final AttributeKey<String> TOKEN_TYPE = AttributeKey.stringKey("gen_ai.token.type");
@@ -239,7 +241,7 @@ public final class OtelTelemetry implements TelemetryPort, AutoCloseable {
     @Override
     public void modelCallEnded(ModelCall call) {
         AttributesBuilder by = Attributes.builder().put(TENANT, call.tenantId()).put(TASK, call.task()).put(OPERATION, CHAT)
-                .put(MODEL, call.model()).put(ENDING, call.ending());
+                .put(MODEL, call.model()).put(PAID_BY, call.paidBy()).put(ENDING, call.ending());
         if (call.errorType() != null) {
             by.put(ERROR_TYPE, call.errorType());
         }

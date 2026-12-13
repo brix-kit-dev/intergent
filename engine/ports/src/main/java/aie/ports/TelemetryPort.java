@@ -61,9 +61,9 @@ public interface TelemetryPort {
     Span modelCall(String model, String parent);
 
     /**
-     * Counts a model call that has ended in the metrics (M3-7-4-1): by its tenant, task and model, and how it ended, with
-     * how long it took and how long its first piece did, its tokens and its cost. Metrics count every call, whether its
-     * trace is sampled or not.
+     * Counts a model call that has ended in the metrics (M3-7-4-1): by its tenant, task and model, who pays for it (point
+     * 53-5-3-1), and how it ended, with how long it took and how long its first piece did, its tokens and its cost. Metrics
+     * count every call, whether its trace is sampled or not.
      */
     void modelCallEnded(ModelCall call);
 
@@ -73,6 +73,8 @@ public interface TelemetryPort {
      * @param tenantId the tenant the call was for: every metric is by tenant (M3-7, decision 4)
      * @param task the task, such as customer_chat
      * @param model the model's ID in the registry
+     * @param paidBy who pays the model's provider for the call: platform, or tenant when it went with the key an
+     *     application placed (point 53-5-3-1)
      * @param ending how the call ended, by the audit's name for it: completed, cancelled, failed or output_blocked
      * @param errorType a failure's kind, such as timed_out, or the class of what the call threw; null for a call that
      *     did not fail
@@ -82,8 +84,8 @@ public interface TelemetryPort {
      * @param outputTokens the tokens it wrote
      * @param cost what the call cost in US dollars, exactly
      */
-    record ModelCall(String tenantId, String task, String model, String ending, String errorType, Duration duration,
-            Duration firstPiece, long inputTokens, long outputTokens, BigDecimal cost) {
+    record ModelCall(String tenantId, String task, String model, String paidBy, String ending, String errorType,
+            Duration duration, Duration firstPiece, long inputTokens, long outputTokens, BigDecimal cost) {
     }
 
     /**

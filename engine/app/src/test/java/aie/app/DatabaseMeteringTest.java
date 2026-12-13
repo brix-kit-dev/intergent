@@ -24,8 +24,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * M3-6-1: metering on the real scripts, as engine_app through a pool. Each use is kept as it came, its cost the exact
- * decimal it was given, and nothing engine_app may do changes, deletes or locks a use once recorded. That each tenant
- * reads only its own uses, TenantIsolationTest shows for every tenant table.
+ * decimal it was given and who pays for it by name (point 53-5-3-1), and nothing engine_app may do changes, deletes or
+ * locks a use once recorded. That each tenant reads only its own uses, TenantIsolationTest shows for every tenant table.
  */
 @Testcontainers
 class DatabaseMeteringTest {
@@ -34,7 +34,7 @@ class DatabaseMeteringTest {
     /** Each use as one line, in the order it was recorded. */
     private static final String USES = """
             SELECT concat_ws(' ', tenant_id, coalesce(request_id, '-'), application_id, message_id, task, model, input_tokens,
-                output_tokens, cost_usd)
+                output_tokens, cost_usd, paid_by)
             FROM engine.metering_usage ORDER BY created_at, use_id
             """;
 
@@ -67,40 +67,57 @@ class DatabaseMeteringTest {
     }
 
     private static Metering.Use use(String requestId, long in, long out, String cost) {
-        return new Metering.Use(requestId, TENANT, "app_a", "msg_a", "customer_chat", "fake", in, out, new BigDecimal(cost));
+        return use(requestId, in, out, cost, Metering.Payer.PLATFORM);
+    }
+
+    private static Metering.Use use(String requestId, long in, long out, String cost, Metering.Payer paidBy) {
+        return new Metering.Use(requestId, TENANT, "app_a", "msg_a", "customer_chat", "fake", in, out, new BigDecimal(cost),
+                paidBy);
     }
 
     /**
      * Each use is kept as it came, with an ID of its own and the time the database recorded it, and its cost exactly as
-     * it was given, however many places it has: a sum of costs in the database is the sum of what the calls cost.
+     * it was given, however many places it has: a sum of costs in the database is the sum of what the calls cost. Who
+     * pays is kept by its name (point 53-5-3-1).
      */
     @Test
     void eachUseIsKeptAsItCameAndItsCostExactly() throws SQLException {
         metering.record(use("req_1", 1234, 567, "0.012207"));
-        metering.record(use(null, 1, 1, "0.000000375"));
+        metering.record(use(null, 1, 1, "0.000000375", Metering.Payer.TENANT));
         metering.record(use("req_3", 0, 0, "0"));
-        metering.record(use("req_4", 9_000_000_000_000L, 8_000_000_000_000L, "147000000.000000"));
+        metering.record(use("req_4", 9_000_000_000_000L, 8_000_000_000_000L, "147000000.000000", Metering.Payer.TENANT));
 
         assertThat(TestDatabase.firstColumn(DATABASE, USES)).containsExactly(
-                "ten_a req_1 app_a msg_a customer_chat fake 1234 567 0.012207",
-                "ten_a - app_a msg_a customer_chat fake 1 1 0.000000375",
-                "ten_a req_3 app_a msg_a customer_chat fake 0 0 0",
-                "ten_a req_4 app_a msg_a customer_chat fake 9000000000000 8000000000000 147000000.000000");
+                "ten_a req_1 app_a msg_a customer_chat fake 1234 567 0.012207 platform",
+                "ten_a - app_a msg_a customer_chat fake 1 1 0.000000375 tenant",
+                "ten_a req_3 app_a msg_a customer_chat fake 0 0 0 platform",
+                "ten_a req_4 app_a msg_a customer_chat fake 9000000000000 8000000000000 147000000.000000 tenant");
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT sum(cost_usd) || ' ' || count(DISTINCT use_id) || ' '"
                 + " || bool_and(use_id ~ '^use_[0-9A-Z]{26}$') || ' ' || bool_and(created_at > now() - interval '1 minute')"
                 + " FROM engine.metering_usage")).containsExactly("147000000.012207375 4 true true");
     }
 
-    /** The table refuses a use below 0 tokens or a cost below nothing, and one without who pays or what was called. */
+    /**
+     * The table refuses a use below 0 tokens or a cost below nothing, one without the application or what was called, and
+     * one that does not say who pays, the platform or the tenant (point 53-5-3-1): the column has no default to fall back
+     * on.
+     */
     @Test
     void aUseThatDoesNotFitIsRefused() throws SQLException {
         String add = "INSERT INTO metering_usage (use_id, tenant_id, application_id, message_id, task, model, input_tokens,"
-                + " output_tokens, cost_usd) VALUES ('use_x', 'ten_a', %s, 'msg_a', 'customer_chat', 'fake', %s, %s, %s)";
+                + " output_tokens, cost_usd, paid_by) VALUES ('use_x', 'ten_a', %s, 'msg_a', 'customer_chat', 'fake', %s, %s, %s,"
+                + " %s)";
         Map<String, String> refusals = Map.of(
-                add.formatted("'app_a'", "-1", "0", "0"), "metering_usage_input_tokens_check",
-                add.formatted("'app_a'", "0", "-1", "0"), "metering_usage_output_tokens_check",
-                add.formatted("'app_a'", "0", "0", "-0.000001"), "metering_usage_cost_usd_check",
-                add.formatted("NULL", "0", "0", "0"), "null value in column \"application_id\"");
+                add.formatted("'app_a'", "-1", "0", "0", "'platform'"), "metering_usage_input_tokens_check",
+                add.formatted("'app_a'", "0", "-1", "0", "'platform'"), "metering_usage_output_tokens_check",
+                add.formatted("'app_a'", "0", "0", "-0.000001", "'platform'"), "metering_usage_cost_usd_check",
+                add.formatted("NULL", "0", "0", "0", "'platform'"), "null value in column \"application_id\"",
+                add.formatted("'app_a'", "0", "0", "0", "'someone'"), "metering_usage_paid_by_check",
+                add.formatted("'app_a'", "0", "0", "0", "'Tenant'"), "metering_usage_paid_by_check",
+                add.formatted("'app_a'", "0", "0", "0", "NULL"), "null value in column \"paid_by\"",
+                "INSERT INTO metering_usage (use_id, tenant_id, application_id, message_id, task, model, input_tokens,"
+                        + " output_tokens, cost_usd) VALUES ('use_x', 'ten_a', 'app_a', 'msg_a', 'customer_chat', 'fake', 0, 0,"
+                        + " 0)", "null value in column \"paid_by\"");
         refusals.forEach((sql, refusal) -> assertThatThrownBy(() -> pool.inTenantTx(TENANT, tx -> tx.update(sql))).as(sql)
                 .isInstanceOf(DatabaseException.class).hasStackTraceContaining(refusal));
 

@@ -69,11 +69,17 @@ class DatabaseUsageReportsTest {
     /** Adds a use of the tenant's application at this time, as the superuser, so its time is the test's. */
     private static void used(String tenant, String application, String model, String time, long in, long out, String cost)
             throws SQLException {
+        used(tenant, application, model, time, in, out, cost, "platform");
+    }
+
+    /** The same, paid for by this payer: platform, or tenant for a call with an application's own key. */
+    private static void used(String tenant, String application, String model, String time, long in, long out, String cost,
+            String paidBy) throws SQLException {
         TestDatabase.asAdmin(DATABASE, """
                 INSERT INTO engine.metering_usage (use_id, tenant_id, application_id, message_id, task, model, input_tokens,
-                    output_tokens, cost_usd, created_at)
-                VALUES ('use_%d', '%s', '%s', 'msg_a', 'customer_chat', '%s', %d, %d, %s, '%s')
-                """.formatted(++uses, tenant, application, model, in, out, cost, time));
+                    output_tokens, cost_usd, created_at, paid_by)
+                VALUES ('use_%d', '%s', '%s', 'msg_a', 'customer_chat', '%s', %d, %d, %s, '%s', '%s')
+                """.formatted(++uses, tenant, application, model, in, out, cost, time, paidBy));
     }
 
     private static String line(UsageReports.Report report) {
@@ -87,12 +93,13 @@ class DatabaseUsageReportsTest {
     /**
      * A report sums the application's uses of its window by model, in the order of the models' IDs, and in all, every
      * token and every place of every cost. The window holds its first moment and leaves out its last. Another application
-     * of the same tenant, and another tenant, are not in it.
+     * of the same tenant, and another tenant, are not in it. A use that the tenant paid for with the application's own key
+     * is in it as well, until point 53-6 reports who paid.
      */
     @Test
     void aReportIsTheExactSumOfTheApplicationsUsesInItsWindow() throws SQLException {
         used("ten_a", "app_a", "dear", "2026-11-10T00:00:00Z", 1234, 567, "0.012207");
-        used("ten_a", "app_a", "cheap", "2026-11-10T00:00:00Z", 2, 5, "0.000000375");
+        used("ten_a", "app_a", "cheap", "2026-11-10T00:00:00Z", 2, 5, "0.000000375", "tenant");
         used("ten_a", "app_a", "dear", "2026-11-11T00:00:00Z", 1, 1, "0.000018");
         used("ten_a", "app_a", "cheap", "2026-11-12T00:00:00Z", 3, 7, "0.000000001");
         used("ten_a", "app_a", "dear", "2026-11-09T23:59:59.999999Z", 100, 100, "1");

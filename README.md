@@ -330,7 +330,7 @@ read -r KEY_ID API_KEY <<< "$(deploy/dev/admin.sh create-key --tenant="$TENANT" 
 
 - **输出：** 标准输出只有新 ID，或者读出来的审计记录、预算情况、重新加密的结果，脚本可以直接接住。出错写到标准错误，退出码 1；命令或选项写错，退出码 2。
 - **查审计（M3-5-2）：** `audit` 按数据库的时间先后打印租户的审计记录，同一时间的按记录号排，一条一行 JSON，方便用 `jq` 筛选，比如 `deploy/dev/admin.sh audit --tenant="$TENANT" | jq 'select(.event == "input_blocked")'`。审计本身见“信任层”的审计。
-  - **字段：** 每行的字段和顺序都固定：`record_id`、`created_at`、`request_id`、`tenant_id`、`application_id`、`end_user_id`、`conversation_id`、`message_id`、`task`、`event`、`data_class`、`model`、`prompt`、`rule`、`question_hmac`、`answer_hmac`、`key_id`，没有的写 `null`。最后三个只有 `sensitive` 的记录才有（M3-5-3）。`created_at` 是数据库记下的时间，用 UTC，按 RFC 3339 写。表里的会话号一列叫 `conv_id`，输出里叫 `conversation_id`。
+  - **字段：** 每行的字段和顺序都固定：`record_id`、`created_at`、`request_id`、`tenant_id`、`application_id`、`end_user_id`、`conversation_id`、`message_id`、`task`、`event`、`data_class`、`model`、`prompt`、`rule`、`question_hmac`、`answer_hmac`、`key_id`、`model_key_id`，没有的写 `null`。`question_hmac`、`answer_hmac`、`key_id` 只有 `sensitive` 的记录才有（M3-5-3）。`model_key_id` 是调用用的模型密钥的编号，平台的密钥时是 `null`（第 53-5-3-1 点）。`created_at` 是数据库记下的时间，用 UTC，按 RFC 3339 写。表里的会话号一列叫 `conv_id`，输出里叫 `conversation_id`。
   - **时间窗：** 从 `--from` 那一刻起（包括它），到 `--to` 之前（不包括它），都可以不写。时间只认 RFC 3339，和契约读时间一样严格（第 46 点），时区随意，比如 `2026-11-21T09:00:00+09:00`。格式不对，或者 `--to` 不在 `--from` 之后，都算命令写错，退出码 2，这时还没连数据库。
   - **只读这个租户：** 在这个租户的事务里读，行级安全挡住别的租户。租户号写错，或者这段时间没有记录，都什么都不打印，退出码 0。
   - **记录多的时候：** 每次读一页 500 条，一页一个短事务，读完一页才打印这一页，下一页从这一页的最后一条之后接着读。中途出错时，已经打印的留着，退出码 1。表上有按租户、时间和记录号排的索引（`V2__index_audit_records_by_time.sql`）。
@@ -800,6 +800,11 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 - **每条都有：** 记录号（`aud_` 开头）、时间（数据库的）、请求号、租户、应用、终端用户、会话、任务。会话号的列叫 `conv_id`，不叫 `conversation_id`：`A-4` 的文本检查不许一个模块的 SQL 里出现别的模块前缀开头的词，会话模块的前缀正好是 `conversation_`。
 - **请求号：** 取自记录时线程的日志上下文，和这次请求的日志行、回答里的 `Request-Id` 是同一个号，所以从一条记录能找到请求的日志。回答在自己的线程上生成，也带着提问那次请求的号（第 38 点）。没有请求的调用（以后的后台作业）请求号为空。
 - **谁：** 只记引擎自己的 `end_user_id`，不记宿主给的外部标识（蓝图 7.5）。终端用户被删除后，这个号对不上任何人，审计照样只追加。
+- **谁付钱（第 53-5-3-1 点，蓝图 9.4）：** 调用用的是应用自己放的模型密钥时，`model_called` 和结束的那条都记这把密钥的编号（`model_key_id`，`mkey_` 开头），不记密钥本身，这时是租户付钱；没有编号就是平台的密钥，平台付钱。
+  - `input_blocked` 没调模型，表的约束不许它带编号。
+  - 密钥那一行是租户模块的，所以没有外键：换掉或删掉密钥，记录照旧。
+  - 以前的记录都是平台的密钥，编号空着。
+  - 现在网关只用平台的密钥，所以编号都是空的。网关用应用的密钥是第 53-5-3-3 点。
 - **不存原文（M3-5 第 3 项）：** 任何等级都不存用户说的话和模型写的话，规则名也不带原文。原文在会话的消息里，按消息的保留和删除规则处理；记录里有会话号和消息号，要原文去那里找。`sensitive` 的记录多记一个 HMAC，见下面。
 - **`sensitive` 的 HMAC（M3-5-3，蓝图 9.4）：** 这次调用是 `sensitive` 时，`model_called` 多记问题的 HMAC（`question_hmac`），调用结束的那条多记回答的 HMAC（`answer_hmac`），两条都记下算 HMAC 用的租户密钥号（`key_id`）。
   - **算的是什么：** HMAC-SHA256，输入是标签（`question` 或 `answer`）、一个 NUL 字节和文字，都用 UTF-8，结果写成 64 位小写十六进制。问题是用户的原话，和消息里存的一样；回答是调用方实际拿到的文字，也就是输出检查放出来的那些，和消息里存的一样。被输出检查拦下的回答，算的是拦下之前已经发出去的部分；失败或取消的，算的是到那时为止发出去的部分。有了标签，同样的文字做问题和做回答，HMAC 也不一样。
@@ -817,7 +822,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 - **审计和消息各说各的：** 结束的那条说的是模型的调用怎么结束的，消息的状态说的是回答怎么结束的。比如有取消请求时模型正好完成，审计记 `completed`，消息照样是 `message.cancelled`。
 - **不记的：** 网关之前就被拒绝的请求不记：没带密钥的 401、地区门禁的 403、会话不存在的 404、等级超限的 422 `no_eligible_model`、实例满了的 429。预算花完的 402（M3-6-2）也不记：网关在检查这句话之前就拒绝了。这些请求没有内容到达模型，请求日志里有它们。调用方代码写错、网关抛 `IllegalArgumentException` 的也不记。
 - **只追加：** `engine_app` 对这张表只有读和新增的权限，改、删、清空、`INSERT ... ON CONFLICT DO UPDATE`、`MERGE`、加锁读（`FOR UPDATE`、`FOR SHARE`）都没有权限；关行级安全、删约束、删策略、删表要表的所有者才行。表的所有者是 `migrate` 用的 `engine_owner`，运行时不用（蓝图 7.6）。`DatabaseAuditTest` 逐项试过，都被拒绝。
-- **对不上就不收：** 表的约束按事件检查字段：`input_blocked` 要有规则名、不能有调用的字段；调用的事件要有消息号、等级、模型和提示词，只有 `output_blocked` 带规则名。代码写错的记录进不去，`model_called` 进不去就不调模型。
+- **对不上就不收：** 表的约束按事件检查字段：`input_blocked` 要有规则名、不能有调用的字段和模型密钥的编号；调用的事件要有消息号、等级、模型和提示词，只有 `output_blocked` 带规则名。模型密钥的编号要是 `mkey_` 加 26 位大写字母和数字。代码写错的记录进不去，`model_called` 进不去就不调模型。
 - **查看（M3-5-2）：** 先只给 `admin` 查（M3 第 6 项）：`admin audit --tenant=<租户号> [--from=<时间>] [--to=<时间>]`，一条一行 JSON，见[开通租户](#开通租户)。引擎里读审计的接口是 `AuditTrail`，只有 `admin` 用；网关只拿到记的那一半 `Audit`。
 
 - **以后：** 审计的保留期和清理、租户密钥和主密钥的轮换、销毁租户密钥、对外的审计接口，都不在 M3-5 里。
@@ -827,7 +832,12 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 计量 `aie.core.metering` 记下每次模型调用用了多少、花了多少钱（蓝图 7.4，M3-6）。网关调用它，它不调用网关。
 
 - **公开接口：** `aie.core.metering.api.Metering`，`record(用量)`。网关建好时必须给它，没有不计量的网关。
-- **记在哪里：** 表 `metering_usage`，每次模型调用一行：租户、应用、回答的消息号、请求号（和日志、回答头里的 `Request-Id` 是同一个）、任务、模型、输入和输出的词元数、费用，还有数据库记下的时间。不记原文。
+- **记在哪里：** 表 `metering_usage`，每次模型调用一行：租户、应用、回答的消息号、请求号（和日志、回答头里的 `Request-Id` 是同一个）、任务、模型、输入和输出的词元数、费用、谁付钱，还有数据库记下的时间。不记原文。
+- **谁付钱（第 53-5-3-1 点，ADR-0002 第 7 条）：** `paid_by` 是 `platform` 时，调用用的是平台的密钥，平台付钱；是 `tenant` 时，用的是应用自己放的密钥，租户按它和厂商的合同付钱。
+  - 以前的行都算 `platform`：那时还没有调用用租户的密钥。
+  - 这一列没有默认值，漏写的行进不去，只能是这两个值之一。
+  - 现在网关只用平台的密钥，所以都记 `platform`。网关用应用的密钥是第 53-5-3-3 点。
+  - 预算和 `GET /v1/usage` 现在不分谁付钱，照旧全加起来；分开是第 53-6 点。
 - **什么时候记（M3-6-1）：** 网关在调用结束时记，不管怎么结束：完成、被调用方叫停、失败或超时、被输出检查拦下，都记，因为模型都收了钱。一个回答重试或换了备用时，每次调用各记一行，失败的那次照样记，模型没收到请求或者服务用状态码拒绝时用量是 0（M3-12-1、M3-12-2）。在模型之前就被拒绝的（输入被拦、等级超限、事务里调用、回执不对）不记。调用中途出错（比如写回答失败）时，模型的用量没有回来，也就记不了，和进程崩溃一样。
 - **费用怎么算：** 模型报的输入、输出词元数，乘注册表里每百万词元的价格，单位是美元（M3-6 第 1 项）。用 `BigDecimal` 精确地算，不舍入；表里的 `cost_usd` 是不限小数位的 `numeric`，所以把很多次调用加起来，就是它们实际的花费，不会有舍入误差。dev 的模拟模型价格是 0，所以开发环境和测试里费用都是 0；jp 的 `openai/gpt-6-luna` 按每百万词元输入 0.10、输出 0.50 美元算（M3-11-2），第一备用 `anthropic/claude-haiku-5-5` 也按 0.10、0.50 美元算（M3-9-3），第二备用 `openai/gpt-5.6-luna` 按 0.20、1.20 美元算（M3-12-1）。
 - **两档价钱（M3-9-3）：** Anthropic 对 claude-haiku-5-5 按提示的长度分两档收费：一次调用的提示不超过 10 万词元时，每百万词元输入 0.10、输出 0.50 美元；超过时 0.50、2.50 美元。注册表每个模型只记一个价钱，jp 记的是前一档，所以提示超过 10 万词元的那次调用，费用只记了五分之一，预算也就少算了。客户的聊天很少这么长，Claude 又只在 gpt-6-luna 失败时才答。历史按词元截断是第 59 点。
@@ -1169,7 +1179,7 @@ ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_K
 - **错误页和被切断的连接：** 它们是在请求的 span 结束以后才记日志的，所以追踪号存在请求属性里带过去，那两行也带着同一个追踪号，不再新开 span。
 - **送到哪里：** 设了 `OTEL_EXPORTER_OTLP_ENDPOINT`（OpenTelemetry 自己的变量），span 就按 OTLP over HTTP 分批送到这个地址下的 `/v1/traces`，比如 `http://127.0.0.1:4318`；不设就不往外送，span 只在进程里生成，给日志一个追踪号。用 JDK 自带的 HTTP 客户端发送，不引入 OkHttp。`api` 停止时先把还没送出去的那批送完。
 - **模型调用的 span（M3-7-3-2）：** 网关每调用一次模型，就开一个 span，它是提问那个请求的 span 的子 span；重试或换了备用时，每次调用一个（M3-12-1、M3-12-2）。回答在自己的线程里写也一样：网关检查提问时，它给的凭证记下当时的 span，也就是请求的；调用模型时，span 接在它下面。名字是 `chat` 加模型的号，比如 `chat fake`，按 OpenTelemetry 生成式 AI 的约定是客户端 span。属性只有元数据：
-  - **调用的是什么：** `gen_ai.operation.name`（`chat`）、`gen_ai.request.model`（模型的号）、`aie.task`（任务）、`aie.prompt`（提示词版本，比如 `customer_chat/fake/v1`）、`aie.data_class`（这次调用的等级）。
+  - **调用的是什么：** `gen_ai.operation.name`（`chat`）、`gen_ai.request.model`（模型的号）、`aie.task`（任务）、`aie.prompt`（提示词版本，比如 `customer_chat/fake/v1`）、`aie.data_class`（这次调用的等级）、`aie.paid_by`（谁付钱：`platform` 或 `tenant`，和计量的一样，第 53-5-3-1 点；不写密钥，也不写它的编号）。
   - **怎么结束的：** `aie.ending`，用审计的叫法：`completed`、`cancelled`、`failed`、`output_blocked`。失败时 `error.type` 写失败的类别，比如 `timed_out`，不写原因，因为原因可能引用给模型的话。调用中抛了异常时，`error.type` 写异常的类名，不写说明。
   - **用了多少：** `gen_ai.usage.input_tokens`、`gen_ai.usage.output_tokens`（词元数），`aie.cost_usd`（美元，精确值，至少 6 位小数，和 `/v1/usage` 的写法一样）。
   - **多快：** `aie.time_to_first_piece_ms` 是从开始调用到模型送来第一段的毫秒数，没送来就没有这一项。总时长就是 span 自己的起止：从问模型之前开始，到知道回答怎么结束为止，不含之前之后写审计和计量。
@@ -1178,7 +1188,7 @@ ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_K
 **指标（M3-7-4，蓝图 13.1）：** 网关每调用完一次模型（M3-7-4-1），接口层每处理完一个请求（M3-7-4-2），都记进下面的指标，经同一个端口 `aie.ports.TelemetryPort`；接口层经核心层的 `Tracing`。先定义指标，不承诺服务等级；告警、看板不在 M3-7 里。
 
 - **送到哪里：** 和追踪同一个收集器：设了 `OTEL_EXPORTER_OTLP_ENDPOINT`，就按 OTLP over HTTP 送到它下面的 `/v1/metrics`，每 60 秒一次，`api` 停止时再送一次；不设就不往外送。
-- **模型调用的指标按什么分：** 每个都按租户 `aie.tenant_id`、任务 `aie.task`、模型 `gen_ai.request.model`、结束方式 `aie.ending`（审计的叫法：`completed`、`cancelled`、`failed`、`output_blocked`）分开，失败的还有 `error.type`（失败类别，比如 `timed_out`），另外都带 `gen_ai.operation.name`（`chat`）。按租户分是 M3-7 的决定 4；租户多到几千个时，再改成只按任务和模型分，按租户的数从计量表查。
+- **模型调用的指标按什么分：** 每个都按租户 `aie.tenant_id`、任务 `aie.task`、模型 `gen_ai.request.model`、谁付钱 `aie.paid_by`（`platform` 或 `tenant`，第 53-5-3-1 点）、结束方式 `aie.ending`（审计的叫法：`completed`、`cancelled`、`failed`、`output_blocked`）分开，失败的还有 `error.type`（失败类别，比如 `timed_out`），另外都带 `gen_ai.operation.name`（`chat`）。按租户分是 M3-7 的决定 4；租户多到几千个时，再改成只按任务和模型分，按租户的数从计量表查。
 - **请求的指标按什么分（M3-7-4-2）：** 按方法 `http.request.method`、路由模板 `http.route`（不带具体的号）和状态码 `http.response.status_code` 分。
   - **失败的请求：** 异常一直抛出过滤器时还没有状态码（由错误页定），就不写状态码，改写 `error.type`，即异常的类名。错误页那一次分派不另算。
   - **没有路由的请求：** 比如在过滤器里就被拒绝的，没有 `http.route`。

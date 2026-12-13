@@ -95,8 +95,9 @@ class TenantIsolationTest {
                     """),
             Sample.appendOnly("metering_usage", """
                     INSERT INTO metering_usage (use_id, tenant_id, application_id, message_id, task, model, input_tokens,
-                        output_tokens, cost_usd)
-                    VALUES ('use_{tenant}', '{tenant}', 'app_{tenant}', 'msg_{tenant}', 'customer_chat', 'fake', 5, 2, 0.000045)
+                        output_tokens, cost_usd, paid_by)
+                    VALUES ('use_{tenant}', '{tenant}', 'app_{tenant}', 'msg_{tenant}', 'customer_chat', 'fake', 5, 2, 0.000045,
+                        'platform')
                     """),
             Sample.keptAndChanged("metering_budgets", """
                     INSERT INTO metering_budgets (tenant_id, monthly_limit_usd) VALUES ('{tenant}', 100)

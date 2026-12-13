@@ -195,16 +195,16 @@ class OtelTelemetryTest {
 
     /**
      * M3-7-4-1: a model call counts in five metrics, with their units and the conventions' buckets, by tenant, task,
-     * model, ending and the failure's kind: a count, its time, its first piece's when one came, its tokens in and out,
-     * and its cost.
+     * model, who pays for it (point 53-5-3-1), ending and the failure's kind: a count, its time, its first piece's when one
+     * came, its tokens in and out, and its cost.
      */
     @Test
     void aModelCallCountsInItsMetrics() {
         InMemoryMetricReader reader = InMemoryMetricReader.create();
         try (OtelTelemetry telemetry = OtelTelemetry.exportingTo(InMemorySpanExporter.create(), reader)) {
-            telemetry.modelCallEnded(new TelemetryPort.ModelCall("ten_a", "customer_chat", "fake", "completed", null,
+            telemetry.modelCallEnded(new TelemetryPort.ModelCall("ten_a", "customer_chat", "fake", "platform", "completed", null,
                     Duration.ofMillis(1500), Duration.ofMillis(200), 52, 28, new BigDecimal("0.000123")));
-            telemetry.modelCallEnded(new TelemetryPort.ModelCall("ten_a", "customer_chat", "fake", "failed", "timed_out",
+            telemetry.modelCallEnded(new TelemetryPort.ModelCall("ten_a", "customer_chat", "fake", "tenant", "failed", "timed_out",
                     Duration.ofSeconds(120), null, 40, 0, BigDecimal.ZERO));
 
             Map<String, MetricData> metrics = reader.collectAllMetrics().stream()
@@ -219,8 +219,10 @@ class OtelTelemetryTest {
                     tuple("gen_ai.client.token.usage", "{token}"),
                     tuple("aie.model.cost", "{USD}"));
             Attributes completed = Attributes.builder().put("aie.tenant_id", "ten_a").put("aie.task", "customer_chat")
-                    .put("gen_ai.operation.name", "chat").put("gen_ai.request.model", "fake").put("aie.ending", "completed").build();
-            Attributes failed = completed.toBuilder().put("aie.ending", "failed").put("error.type", "timed_out").build();
+                    .put("gen_ai.operation.name", "chat").put("gen_ai.request.model", "fake").put("aie.paid_by", "platform")
+                    .put("aie.ending", "completed").build();
+            Attributes failed = completed.toBuilder().put("aie.paid_by", "tenant").put("aie.ending", "failed")
+                    .put("error.type", "timed_out").build();
             assertThat(metrics.get("aie.model.calls").getLongSumData().getPoints())
                     .extracting(PointData::getAttributes, point -> point.getValue())
                     .containsExactlyInAnyOrder(tuple(completed, 1L),
@@ -283,7 +285,7 @@ class OtelTelemetryTest {
         };
         OtelTelemetry telemetry = OtelTelemetry.exportingTo(InMemorySpanExporter.create(),
                 PeriodicMetricReader.builder(exporter).setInterval(Duration.ofHours(1)).build());
-        telemetry.modelCallEnded(new TelemetryPort.ModelCall("ten_a", "customer_chat", "fake", "completed", null,
+        telemetry.modelCallEnded(new TelemetryPort.ModelCall("ten_a", "customer_chat", "fake", "platform", "completed", null,
                 Duration.ofMillis(10), null, 1, 1, BigDecimal.ZERO));
         assertThat(sent).isEmpty();
 

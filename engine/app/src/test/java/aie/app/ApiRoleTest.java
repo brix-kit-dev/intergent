@@ -2596,8 +2596,8 @@ class ApiRoleTest {
     private static void usedAt(String tenant, Instant time, String cost) throws SQLException {
         TestDatabase.asAdmin(DATABASE, """
                 INSERT INTO engine.metering_usage (use_id, tenant_id, application_id, message_id, task, model, input_tokens,
-                    output_tokens, cost_usd, created_at)
-                VALUES ('use_%s', '%s', 'app_a', 'msg_a', 'customer_chat', 'fake', 1, 1, %s, '%s')
+                    output_tokens, cost_usd, created_at, paid_by)
+                VALUES ('use_%s', '%s', 'app_a', 'msg_a', 'customer_chat', 'fake', 1, 1, %s, '%s', 'platform')
                 """.formatted(tenant, tenant, cost, time));
     }
 

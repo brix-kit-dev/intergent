@@ -69,11 +69,16 @@ class DatabaseBudgetsTest {
 
     /** Adds a use of the tenant at this time, as the superuser, so its time is the test's. */
     private static void usedAt(String tenant, String time, String cost) throws SQLException {
+        usedAt(tenant, time, cost, "platform");
+    }
+
+    /** The same, paid for by this payer: platform, or tenant for a call with an application's own key. */
+    private static void usedAt(String tenant, String time, String cost, String paidBy) throws SQLException {
         TestDatabase.asAdmin(DATABASE, """
                 INSERT INTO engine.metering_usage (use_id, tenant_id, application_id, message_id, task, model, input_tokens,
-                    output_tokens, cost_usd, created_at)
-                VALUES ('use_%s_%s', '%s', 'app_a', 'msg_a', 'customer_chat', 'fake', 1, 1, %s, '%s')
-                """.formatted(tenant, time.replaceAll("[^0-9]", ""), tenant, cost, time));
+                    output_tokens, cost_usd, created_at, paid_by)
+                VALUES ('use_%s_%s', '%s', 'app_a', 'msg_a', 'customer_chat', 'fake', 1, 1, %s, '%s', '%s')
+                """.formatted(tenant, time.replaceAll("[^0-9]", ""), tenant, cost, time, paidBy));
     }
 
     /** M3-6 decision 4: a tenant without a limit of its own has the cell's default, and a tenant without uses spent 0. */
@@ -92,12 +97,13 @@ class DatabaseBudgetsTest {
      * M3-6 decision 2: what a tenant spent is the exact sum of its uses from the first of this month at midnight in the time
      * zone on, and before the first of the next. In Tokyo, 2026-10-31T15:00Z is the first moment of November and
      * 2026-11-30T15:00Z the first of December, so the month changes then too; in UTC it changes 9 hours later. Another
-     * tenant's uses are not its own.
+     * tenant's uses are not its own. A use that the tenant paid for with an application's own key counts as well, until
+     * point 53-6 gives such uses a limit of their own.
      */
     @Test
     void whatATenantSpentIsTheExactSumOfItsUsesOfThisMonthInTheTimeZone() throws SQLException {
         usedAt("ten_a", "2026-10-31T14:59:59.999999Z", "1");
-        usedAt("ten_a", "2026-10-31T15:00:00Z", "0.000002");
+        usedAt("ten_a", "2026-10-31T15:00:00Z", "0.000002", "tenant");
         usedAt("ten_a", "2026-11-15T00:00:00Z", "0.012207");
         usedAt("ten_a", "2026-11-30T14:59:59.999999Z", "0.000000375");
         usedAt("ten_a", "2026-11-30T15:00:00Z", "10");

@@ -206,7 +206,8 @@ final class AdminRole {
     /**
      * One entry of the audit as one line of JSON (M3-5-2): its fields always in this order, each by its name in the
      * table, with null for a field it does not have. The time is the database's, in UTC, as RFC 3339. A sensitive entry
-     * has the HMAC of its question or its answer and the key's ID last (M3-5-3).
+     * has the HMAC of its question or its answer and the key's ID next (M3-5-3). Last comes the ID of the model key an
+     * application placed, which a call that went with it names, and null when the platform's key paid (point 53-5-3-1).
      */
     static String line(AuditTrail.Recorded recorded) {
         Audit.Entry entry = recorded.entry();
@@ -228,6 +229,7 @@ final class AdminRole {
         line.put("question_hmac", recorded.questionHmac());
         line.put("answer_hmac", recorded.answerHmac());
         line.put("key_id", recorded.keyId());
+        line.put("model_key_id", entry.modelKeyId());
         return JSON.writeValueAsString(line);
     }
 

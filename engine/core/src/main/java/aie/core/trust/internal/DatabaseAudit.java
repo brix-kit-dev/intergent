@@ -11,14 +11,16 @@ import java.util.Objects;
  * own. The table lets the engine read and add rows, never change or delete them, and its checks refuse an entry whose
  * fields do not fit its event, so what the code gets wrong never goes in. A sensitive entry keeps the HMAC of its
  * question or its answer by the tenant's audit key instead of the text, with the key's ID, in the same transaction as the
- * key is read or made (M3-5-3); one that came with no content makes no key and keeps none, and the table refuses it.
+ * key is read or made (M3-5-3); one that came with no content makes no key and keeps none, and the table refuses it. An
+ * entry of a call that went with an application's key keeps that key's ID (point 53-5-3-1), and the table refuses one on a
+ * blocked input, which called no model.
  */
 public final class DatabaseAudit implements Audit {
 
     private static final String ADD = """
             INSERT INTO trust_audit_records (record_id, tenant_id, request_id, application_id, end_user_id, conv_id, message_id,
-                task, event, data_class, model, prompt, rule, question_hmac, answer_hmac, key_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                task, event, data_class, model, prompt, rule, question_hmac, answer_hmac, key_id, model_key_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
     private final DatabasePort database;
@@ -49,7 +51,7 @@ public final class DatabaseAudit implements Audit {
             return tx.update(ADD, Ids.next("aud"), entry.tenantId(), entry.requestId(), entry.applicationId(), entry.endUserId(),
                     entry.conversationId(), entry.messageId(), entry.task(), entry.event().wireName(),
                     entry.dataClass() == null ? null : entry.dataClass().wireName(), entry.model(), entry.prompt(), entry.rule(),
-                    questionHmac, answerHmac, keyId);
+                    questionHmac, answerHmac, keyId, entry.modelKeyId());
         });
     }
 }

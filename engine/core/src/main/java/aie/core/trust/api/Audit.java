@@ -7,7 +7,10 @@ import java.util.Locale;
  * changed (M3-5-1). The gateway adds the entries, so no module goes around them (blueprint 9.1). An entry names who asked
  * by the engine's own IDs alone, the end user by {@code end_user_id} and never by the host's ID (7.5), and it keeps no text
  * of what anyone said, at any class: the text stays in the conversation, which the entry names (M3-5 decision 3). A
- * sensitive entry keeps the HMAC of what it was about instead, by its tenant's own key, with the key's ID (M3-5-3).
+ * sensitive entry keeps the HMAC of what it was about instead, by its tenant's own key, with the key's ID (M3-5-3). An
+ * entry of a call that went with the key an application placed for the model's provider names that key by its ID, never
+ * the key, so the audit shows who paid: the tenant then, and the platform when the entry names no key (ADR-0002 decision
+ * 7, point 53-5-3-1).
  */
 public interface Audit {
 
@@ -30,9 +33,11 @@ public interface Audit {
     /**
      * One entry. What it carries depends on its event:
      * <ul>
-     *   <li>{@link Event#INPUT_BLOCKED}: the rule; no message, class, model or prompt, since nothing was stored or sent.
+     *   <li>{@link Event#INPUT_BLOCKED}: the rule; no message, class, model, prompt or model key, since nothing was stored
+     *       or sent.
      *   <li>{@link Event#MODEL_CALLED}, {@link Event#COMPLETED}, {@link Event#CANCELLED} and {@link Event#FAILED}: the
-     *       message the answer is written to, the call's class, the model and the prompt; no rule.
+     *       message the answer is written to, the call's class, the model and the prompt, and the model key when the
+     *       call went with an application's; no rule.
      *   <li>{@link Event#OUTPUT_BLOCKED}: all of those and the rule.
      * </ul>
      *
@@ -49,9 +54,12 @@ public interface Audit {
      * @param model the model's ID in the registry
      * @param prompt the prompt's version, such as {@code customer_chat/fake/v1}
      * @param rule the rule that blocked the text, a stable name such as {@code instruction_override}
+     * @param modelKeyId the ID of the key that an application placed for the model's provider, such as {@code mkey_01J...},
+     *     when the call went with it; null when it went with the platform's own key, or called no model
      */
     record Entry(String requestId, String tenantId, String applicationId, String endUserId, String conversationId,
-            String messageId, String task, Event event, DataClass dataClass, String model, String prompt, String rule) {
+            String messageId, String task, Event event, DataClass dataClass, String model, String prompt, String rule,
+            String modelKeyId) {
     }
 
     /**

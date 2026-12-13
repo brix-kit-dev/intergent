@@ -15,7 +15,7 @@ class AuditTest {
         Audit audit = (entry, content) -> got.add(content);
 
         audit.add(new Audit.Entry(null, "ten_a", "app_a", "eu_a", "conv_a", null, "chat", Audit.Event.INPUT_BLOCKED, null, null,
-                null, "rule"));
+                null, "rule", null));
 
         assertThat(got).containsExactly(Audit.Content.NONE);
         assertThat(Audit.Content.NONE.question()).isNull();

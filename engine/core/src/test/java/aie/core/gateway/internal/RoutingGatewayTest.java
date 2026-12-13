@@ -1204,9 +1204,9 @@ class RoutingGatewayTest {
         assertThat(contents).containsExactly(new Audit.Content("Hello there", null), new Audit.Content(null, "a"));
         assertThat(audited).containsExactly(
                 new Audit.Entry(null, "ten_b", "app_b", "eu_b", "conv_b", "msg_b", "chat", Audit.Event.MODEL_CALLED,
-                        DataClass.PERSONAL, "m", "chat/test/v1", null),
+                        DataClass.PERSONAL, "m", "chat/test/v1", null, null),
                 new Audit.Entry(null, "ten_b", "app_b", "eu_b", "conv_b", "msg_b", "chat", Audit.Event.COMPLETED,
-                        DataClass.PERSONAL, "m", "chat/test/v1", null));
+                        DataClass.PERSONAL, "m", "chat/test/v1", null, null));
         assertThat(audited.toString()).doesNotContain("Hello there");
     }
 
@@ -1247,7 +1247,7 @@ class RoutingGatewayTest {
         assertThat(gateway.checkInput(CALLER, "chat", "the secret words")).isEqualTo(new Blocked("test_rule"));
 
         assertThat(audited).containsExactly(new Audit.Entry(
-                null, "ten_a", "app_a", "eu_a", "conv_a", null, "chat", Audit.Event.INPUT_BLOCKED, null, null, null, "test_rule"));
+                null, "ten_a", "app_a", "eu_a", "conv_a", null, "chat", Audit.Event.INPUT_BLOCKED, null, null, null, "test_rule", null));
         assertThat(contents).containsExactly(Audit.Content.NONE);
         assertThat(calls).isEmpty();
     }
@@ -1373,10 +1373,10 @@ class RoutingGatewayTest {
         assertThat(errorLines(log)).containsExactly(
                 "The audit could not add Entry[requestId=null, tenantId=ten_a, applicationId=app_a, endUserId=eu_a,"
                         + " conversationId=conv_a, messageId=null, task=chat, event=INPUT_BLOCKED, dataClass=null, model=null,"
-                        + " prompt=null, rule=test_rule], so this line keeps it",
+                        + " prompt=null, rule=test_rule, modelKeyId=null], so this line keeps it",
                 "The audit could not add Entry[requestId=null, tenantId=ten_a, applicationId=app_a, endUserId=eu_a,"
                         + " conversationId=conv_a, messageId=msg_a, task=chat, event=COMPLETED, dataClass=PUBLIC, model=m,"
-                        + " prompt=chat/test/v1, rule=null], so this line keeps it");
+                        + " prompt=chat/test/v1, rule=null, modelKeyId=null], so this line keeps it");
         assertThat(log).contains("The test's audit is out of reach").doesNotContain("the secret words");
     }
 
@@ -1414,7 +1414,7 @@ class RoutingGatewayTest {
     /**
      * M3-6-1: each call is metered once at its end, however it ended, since the model was paid for it: the tokens it
      * reports and what they cost by the model's price, exactly, for the caller of the question's receipt, the message and
-     * the request of the log context.
+     * the request of the log context. The platform pays for each, as each goes with the platform's key (point 53-5-3-1).
      */
     @Test
     void eachCallIsMeteredAtItsEndHoweverItEnded() {
@@ -1436,10 +1436,14 @@ class RoutingGatewayTest {
         answer(gateway, ask(gateway, "leak", "Hello"));
 
         assertThat(metered).containsExactly(
-                new Metering.Use("req_9", "ten_a", "app_a", MESSAGE, "done", "done", 1234, 567, new BigDecimal("0.012207")),
-                new Metering.Use("req_9", "ten_a", "app_a", MESSAGE, "stop", "stops", 4, 1, new BigDecimal("0.000027")),
-                new Metering.Use(null, "ten_a", "app_a", MESSAGE, "break", "breaks", 4, 6, new BigDecimal("0.000102")),
-                new Metering.Use(null, "ten_a", "app_a", MESSAGE, "leak", "leaks", 5, 2, new BigDecimal("0.000045")));
+                new Metering.Use("req_9", "ten_a", "app_a", MESSAGE, "done", "done", 1234, 567, new BigDecimal("0.012207"),
+                        Metering.Payer.PLATFORM),
+                new Metering.Use("req_9", "ten_a", "app_a", MESSAGE, "stop", "stops", 4, 1, new BigDecimal("0.000027"),
+                        Metering.Payer.PLATFORM),
+                new Metering.Use(null, "ten_a", "app_a", MESSAGE, "break", "breaks", 4, 6, new BigDecimal("0.000102"),
+                        Metering.Payer.PLATFORM),
+                new Metering.Use(null, "ten_a", "app_a", MESSAGE, "leak", "leaks", 5, 2, new BigDecimal("0.000045"),
+                        Metering.Payer.PLATFORM));
     }
 
     /**
@@ -1485,14 +1489,16 @@ class RoutingGatewayTest {
         assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Completed(new Usage(5, 2)));
 
         assertThat(errorLines(log)).containsExactly("Metering could not record Use[requestId=null, tenantId=ten_a, applicationId=app_a,"
-                + " messageId=msg_a, task=chat, model=m, inputTokens=5, outputTokens=2, cost=0.000045], so this line keeps it");
+                + " messageId=msg_a, task=chat, model=m, inputTokens=5, outputTokens=2, cost=0.000045, paidBy=PLATFORM], so this line"
+                + " keeps it");
         assertThat(audited).extracting(Audit.Entry::event).containsExactly(Audit.Event.MODEL_CALLED, Audit.Event.COMPLETED);
     }
 
     /**
      * M3-7-3-2: each model call has a span, the child of the span current where its text was checked, with the call's
      * metadata and nothing of what anyone said or what the model was told: the task, the prompt's version, the class,
-     * the ending, the tokens, the cost exactly, and the time to the first piece. It has ended once the answer is back.
+     * who pays for it, the platform as yet (point 53-5-3-1), the ending, the tokens, the cost exactly, and the time to the
+     * first piece. It has ended once the answer is back.
      */
     @Test
     void eachModelCallHasASpanWithItsMetadataOnly() {
@@ -1508,10 +1514,11 @@ class RoutingGatewayTest {
             assertThat(span.model).isEqualTo("m");
             assertThat(span.parent).isEqualTo(REQUESTS_SPAN);
             assertThat(span.ended).isTrue();
-            assertThat(span.attributes).containsOnlyKeys("aie.task", "aie.prompt", "aie.data_class", "aie.ending",
+            assertThat(span.attributes).containsOnlyKeys("aie.task", "aie.prompt", "aie.data_class", "aie.paid_by", "aie.ending",
                             "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "aie.cost_usd", "aie.time_to_first_piece_ms")
                     .containsEntry("aie.task", "chat").containsEntry("aie.prompt", "chat/test/v1")
-                    .containsEntry("aie.data_class", "public").containsEntry("aie.ending", "completed")
+                    .containsEntry("aie.data_class", "public").containsEntry("aie.paid_by", "platform")
+                    .containsEntry("aie.ending", "completed")
                     .containsEntry("gen_ai.usage.input_tokens", 5L).containsEntry("gen_ai.usage.output_tokens", 2L)
                     .containsEntry("aie.cost_usd", "0.000045");
             assertThat((Long) span.attributes.get("aie.time_to_first_piece_ms")).isNotNegative();
@@ -1646,7 +1653,8 @@ class RoutingGatewayTest {
 
     /**
      * M3-7-4-1: each model call counts in the metrics once it has ended: by the caller's tenant, the task and the model,
-     * how it ended, how long it and its first piece took, its tokens and its exact cost.
+     * who pays for it, the platform as yet (point 53-5-3-1), how it ended, how long it and its first piece took, its tokens
+     * and its exact cost.
      */
     @Test
     void eachModelCallCountsInTheMetrics() {
@@ -1659,6 +1667,7 @@ class RoutingGatewayTest {
             assertThat(call.tenantId()).isEqualTo("ten_a");
             assertThat(call.task()).isEqualTo("chat");
             assertThat(call.model()).isEqualTo("m");
+            assertThat(call.paidBy()).isEqualTo("platform");
             assertThat(call.ending()).isEqualTo("completed");
             assertThat(call.errorType()).isNull();
             assertThat(call.duration()).isGreaterThanOrEqualTo(Duration.ZERO);
@@ -1709,6 +1718,7 @@ class RoutingGatewayTest {
         assertThatThrownBy(() -> answer(gateway, request)).isInstanceOf(IllegalStateException.class);
 
         assertThat(telemetry.counted).singleElement().satisfies(call -> {
+            assertThat(call.paidBy()).isEqualTo("platform");
             assertThat(call.ending()).isEqualTo("failed");
             assertThat(call.errorType()).isEqualTo("java.lang.IllegalStateException");
             assertThat(call.firstPiece()).isNull();

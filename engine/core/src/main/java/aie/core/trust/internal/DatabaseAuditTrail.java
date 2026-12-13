@@ -25,7 +25,7 @@ public final class DatabaseAuditTrail implements AuditTrail {
 
     private static final String READ = """
             SELECT record_id, created_at, request_id, tenant_id, application_id, end_user_id, conv_id, message_id, task, event,
-                data_class, model, prompt, rule, question_hmac, answer_hmac, key_id
+                data_class, model, prompt, rule, question_hmac, answer_hmac, key_id, model_key_id
             FROM trust_audit_records
             WHERE tenant_id = ?""";
     private static final String FROM = " AND created_at >= ?";
@@ -100,6 +100,7 @@ public final class DatabaseAuditTrail implements AuditTrail {
                 row.string("tenant_id"), row.string("application_id"), row.string("end_user_id"), row.string("conv_id"),
                 row.string("message_id"), row.string("task"), Event.valueOf(row.string("event").toUpperCase(Locale.ROOT)),
                 DataClass.fromWireName(row.string("data_class")).orElse(null), row.string("model"), row.string("prompt"),
-                row.string("rule")), row.string("question_hmac"), row.string("answer_hmac"), row.string("key_id"));
+                row.string("rule"), row.string("model_key_id")), row.string("question_hmac"), row.string("answer_hmac"),
+                row.string("key_id"));
     }
 }

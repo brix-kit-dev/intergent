@@ -60,7 +60,9 @@ import org.slf4j.MDC;
  * it to the same model again first, at most twice, after a random wait of up to 0.5 s before the first retry and 1 s
  * before the second, which a stop cuts short (M3-12-2). Each model has a breaker on this instance (M3-12-3): once more
  * than half of at least 10 calls of it in the last 60 s failed as model errors or ran out of time, answers skip it for
- * 30 s and go on to the next model of the route; then one trial call tells whether it is called again.
+ * 30 s and go on to the next model of the route; then one trial call tells whether it is called again. Every call goes
+ * with its adapter's own key, the platform's, so its metering, its audit entries, its span and its metrics all say that
+ * the platform pays for it, and its entries name no model key (point 53-5-3-1).
  *
  * <p>It also checks the keys that applications bring (point 53-4-2-1), each with the adapter of its provider's deployment
  * whose models take a tenant's key, within 10 s. A check holds one of the tenant's places while it is under way, as a
@@ -75,6 +77,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     static final String TASK = "aie.task";
     static final String PROMPT = "aie.prompt";
     static final String DATA_CLASS = "aie.data_class";
+    static final String PAID_BY = "aie.paid_by";
     static final String ENDING = "aie.ending";
     static final String ERROR_TYPE = "error.type";
     static final String INPUT_TOKENS = "gen_ai.usage.input_tokens";
@@ -260,7 +263,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
             case Checks.Blocked blocked -> {
                 LOG.info("The input check blocked a text for the task {} by the rule {}", task, blocked.rule());
                 tell(new Audit.Entry(requestId(), caller.tenantId(), caller.applicationId(), caller.endUserId(),
-                        caller.conversationId(), null, task, Audit.Event.INPUT_BLOCKED, null, null, null, blocked.rule()),
+                        caller.conversationId(), null, task, Audit.Event.INPUT_BLOCKED, null, null, null, blocked.rule(), null),
                         Audit.Content.NONE);
                 yield new Blocked(blocked.rule());
             }
@@ -500,16 +503,19 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * One model call, with its model's prompt and an output check of its own, so that a later call starts its check
      * afresh, and what a failed call left held never goes out (M3-12-1). Its time is what the answer has left. Its
      * span (M3-7-3-2) starts right before the model is asked and ends once the answer's end is known, so its length is
-     * the call's. It holds what the call was and how it went: the task, the model, the prompt's version, the class, the
-     * ending, a failure's kind, the tokens, the cost, and how long the first piece took, when one came. A call that
-     * throws leaves the class of what it threw. Never a text, nor a failure's reason, which may quote one. The model's
-     * request carries the span as its traceparent header, so that the model's service can join the trace (M3-7-3-3).
-     * The call counts in the metrics as it ends, by its tenant, task and model (M3-7-4-1); one that throws counts as
-     * failed, by the class of what it threw, with no use, as metering records none for it.
+     * the call's. It holds what the call was and how it went: the task, the model, the prompt's version, the class, who
+     * pays for it, the ending, a failure's kind, the tokens, the cost, and how long the first piece took, when one came. A
+     * call that throws leaves the class of what it threw. Never a text, nor a failure's reason, which may quote one. The
+     * model's request carries the span as its traceparent header, so that the model's service can join the trace
+     * (M3-7-3-3). The call counts in the metrics as it ends, by its tenant, task, model and who pays for it (M3-7-4-1,
+     * point 53-5-3-1); one that throws counts as failed, by the class of what it threw, with no use, as metering records
+     * none for it.
      */
     private Call call(Request request, Output output, Route route, Receipt question, String model, List<ModelPort.Turn> shown,
             Deadline deadline) {
         Caller caller = question.caller;
+        // The call goes with its adapter's own key, the platform's, which the platform pays for.
+        Metering.Payer paidBy = Metering.Payer.PLATFORM;
         Prompt prompt = route.prompts().get(model);
         Checks.Output check = checks.output(request.task(), route.checks(), prompt.text());
         AtomicReference<String> stopped = new AtomicReference<>();
@@ -524,6 +530,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
             span.set(TASK, request.task());
             span.set(PROMPT, prompt.id());
             span.set(DATA_CLASS, request.dataClass().wireName());
+            span.set(PAID_BY, paidBy.wireName());
             long started = System.nanoTime();
             AtomicLong firstPiece = new AtomicLong(NO_PIECE);
             try {
@@ -540,18 +547,18 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
                 cost = models.get(model).price().cost(result.usage().inputTokens(), result.usage().outputTokens());
                 described(span, result, outcome, cost, firstPiece.get());
                 telemetry.modelCallEnded(new TelemetryPort.ModelCall(caller.tenantId(), request.task(), model,
-                        ended(result).wireName(), errorType(result, outcome), since(started), firstPiece(firstPiece.get()),
-                        result.usage().inputTokens(), result.usage().outputTokens(), cost));
+                        paidBy.wireName(), ended(result).wireName(), errorType(result, outcome), since(started),
+                        firstPiece(firstPiece.get()), result.usage().inputTokens(), result.usage().outputTokens(), cost));
             } catch (RuntimeException | Error e) {
                 span.set(ERROR_TYPE, e.getClass().getName());
                 telemetry.modelCallEnded(new TelemetryPort.ModelCall(caller.tenantId(), request.task(), model,
-                        Audit.Event.FAILED.wireName(), e.getClass().getName(), since(started), firstPiece(firstPiece.get()), 0, 0,
-                        BigDecimal.ZERO));
+                        paidBy.wireName(), Audit.Event.FAILED.wireName(), e.getClass().getName(), since(started),
+                        firstPiece(firstPiece.get()), 0, 0, BigDecimal.ZERO));
                 throw e;
             }
         }
         meter(new Metering.Use(requestId(), caller.tenantId(), caller.applicationId(), request.messageId(), request.task(), model,
-                result.usage().inputTokens(), result.usage().outputTokens(), cost));
+                result.usage().inputTokens(), result.usage().outputTokens(), cost, paidBy));
         tell(entry(caller, request, ended(result), model, prompt, result instanceof OutputBlocked blocked ? blocked.rule() : null),
                 new Audit.Content(null, released.toString()));
         return new Call(result, outcome, released.length() > 0);
@@ -626,10 +633,14 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         };
     }
 
-    /** The audit's entry of a call: its caller, the message, the class, the model and its prompt. */
+    /**
+     * The audit's entry of a call: its caller, the message, the class, the model and its prompt. It names no model key, as
+     * the call goes with the platform's.
+     */
     private static Audit.Entry entry(Caller caller, Request request, Audit.Event event, String model, Prompt prompt, String rule) {
         return new Audit.Entry(requestId(), caller.tenantId(), caller.applicationId(), caller.endUserId(),
-                caller.conversationId(), request.messageId(), request.task(), event, request.dataClass(), model, prompt.id(), rule);
+                caller.conversationId(), request.messageId(), request.task(), event, request.dataClass(), model, prompt.id(), rule,
+                null);
     }
 
     /**
