@@ -20,11 +20,17 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
-/** M3-12-3: each model's breaker, by M3-12 decision 5, on a clock the tests move. */
+/**
+ * M3-12-3: each model's breaker, by M3-12 decision 5, on a clock the tests move; and, by point 53-5-3-2, each key's breaker
+ * of a model, apart from the platform's.
+ */
 class BreakersTest {
 
     /** Where the clock starts: below zero, as {@link System#nanoTime} may be, and between two seconds. */
     private static final long START = -5_500_000_000L;
+    /** The IDs of two keys that applications placed. */
+    private static final String KEY = "mkey_01KCV3T5ZJ8Q9M4N2B7XWD6HRA";
+    private static final String OTHER_KEY = "mkey_01KCV3T5ZJ8Q9M4N2B7XWD6HRB";
 
     private final AtomicLong clock = new AtomicLong(START);
     private final Breakers breakers = new Breakers(clock::get, Set.of("m", "other"));
@@ -34,6 +40,15 @@ class BreakersTest {
         for (int call = 0; call < count; call++) {
             Permit permit = breakers.enter(model);
             assertThat(permit).as("call %d of %s", call + 1, model).isNotNull();
+            permit.end(outcome);
+        }
+    }
+
+    /** Calls of the model with the key that end so, one after another. */
+    private void calls(String model, String key, Outcome outcome, int count) {
+        for (int call = 0; call < count; call++) {
+            Permit permit = breakers.enter(model, key);
+            assertThat(permit).as("call %d of %s with %s", call + 1, model, key).isNotNull();
             permit.end(outcome);
         }
     }
@@ -48,11 +63,47 @@ class BreakersTest {
         assertThat(breakers.skips(model)).isTrue();
     }
 
+    /** Opens the key's breaker of the model with ten failures. */
+    private void open(String model, String key) {
+        calls(model, key, Outcome.FAILED, 10);
+        assertThat(breakers.skips(model, key)).isTrue();
+    }
+
+    /** The permits that 64 calls of the model with the key get, all at once, on 16 threads. */
+    private List<Permit> atOnce(String model, String key) throws Exception {
+        CountDownLatch go = new CountDownLatch(1);
+        List<Future<Permit>> entered = new ArrayList<>();
+        try (ExecutorService threads = Executors.newFixedThreadPool(16)) {
+            for (int call = 0; call < 64; call++) {
+                entered.add(threads.submit(() -> {
+                    go.await();
+                    return breakers.enter(model, key);
+                }));
+            }
+            go.countDown();
+            List<Permit> permits = new ArrayList<>();
+            for (Future<Permit> each : entered) {
+                permits.add(each.get());
+            }
+            return permits.stream().filter(Objects::nonNull).toList();
+        }
+    }
+
+    /** The breakers' lines of the log, from "The breaker" on, each after its level. */
+    private static List<String> breakerLines(CapturedOutput output) {
+        return output.getOut().lines().filter(line -> line.contains("The breaker"))
+                .map(line -> (line.contains(" WARN ") ? "WARN " : line.contains(" INFO ") ? "INFO " : "? ")
+                        + line.substring(line.indexOf("The breaker")))
+                .toList();
+    }
+
     @Test
     void theNumbersAreTheEngines() {
         assertThat(Breakers.WINDOW).isEqualTo(Duration.ofSeconds(60));
         assertThat(Breakers.LEAST_CALLS).isEqualTo(10);
         assertThat(Breakers.OPEN_FOR).isEqualTo(Duration.ofSeconds(30));
+        assertThat(Breakers.KEPT_IDLE).isEqualTo(Duration.ofSeconds(90));
+        assertThat(Breakers.LOOKED_OVER_EVERY).isEqualTo(Duration.ofSeconds(1));
     }
 
     /** A breaker opens once at least 10 calls of the last 60 s have more than half of them failed, and not before. */
@@ -293,5 +344,196 @@ class BreakersTest {
         assertThatThrownBy(() -> new Breakers(null, Set.of("m"))).isInstanceOf(NullPointerException.class)
                 .hasMessage("A breaker needs a clock");
         assertThatThrownBy(() -> breakers.enter("m").end(null)).isInstanceOf(NullPointerException.class);
+    }
+
+    /** Point 53-5-3-2: a key's breaker is of a model the breakers were given, and is found by the key's ID. */
+    @Test
+    void aKeysBreakerIsOfAModelItWasGivenAndFoundByTheKeysId() {
+        assertThatThrownBy(() -> breakers.enter("x", KEY)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("There is no breaker for the model x");
+        assertThatThrownBy(() -> breakers.skips("x", KEY)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("There is no breaker for the model x");
+        assertThatThrownBy(() -> breakers.enter("m", null)).isInstanceOf(NullPointerException.class)
+                .hasMessage("A key's breaker is found by the key's ID");
+        assertThatThrownBy(() -> breakers.skips("m", null)).isInstanceOf(NullPointerException.class)
+                .hasMessage("A key's breaker is found by the key's ID");
+        assertThat(breakers.keysKept()).isZero();
+    }
+
+    /**
+     * Point 53-5-3-2: each key that an application placed has a breaker of its own for each model, apart from the
+     * platform's and from every other key's, so the one that opens leaves the others closed.
+     */
+    @Test
+    void eachKeyHasABreakerOfItsOwnForEachModel() {
+        open("m", KEY);
+
+        assertThat(breakers.enter("m", KEY)).isNull();
+        assertThat(breakers.skips("m")).as("the platform's").isFalse();
+        assertThat(breakers.enter("m")).isNotNull();
+        assertThat(breakers.skips("m", OTHER_KEY)).as("another key's").isFalse();
+        assertThat(breakers.enter("m", OTHER_KEY)).isNotNull();
+        assertThat(breakers.skips("other", KEY)).as("the key's of another model").isFalse();
+        assertThat(breakers.enter("other", KEY)).isNotNull();
+    }
+
+    /** Point 53-5-3-2: the platform's breaker that opens leaves every key's breaker of the model closed. */
+    @Test
+    void thePlatformsBreakerLeavesTheKeysAlone() {
+        breakers.enter("m", KEY).end(Outcome.ANSWERED);
+        open("m");
+
+        assertThat(breakers.skips("m", KEY)).isFalse();
+        assertThat(breakers.enter("m", KEY)).isNotNull();
+        assertThat(breakers.skips("m", OTHER_KEY)).isFalse();
+        assertThat(breakers.enter("m", OTHER_KEY)).isNotNull();
+    }
+
+    /**
+     * Point 53-5-3-2: a key's breaker counts, opens, lets a trial through and closes as the platform's does, and the log
+     * names the key by its ID.
+     */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void aKeysBreakerOpensTriesAndClosesAsThePlatformsDoes(CapturedOutput output) {
+        calls("m", KEY, Outcome.ANSWERED, 5);
+        calls("m", KEY, Outcome.NEITHER, 20);
+        calls("m", KEY, Outcome.FAILED, 5);
+        assertThat(breakers.skips("m", KEY)).as("5 of 10").isFalse();
+
+        calls("m", KEY, Outcome.FAILED, 1);
+
+        assertThat(breakers.skips("m", KEY)).as("6 of 11").isTrue();
+        later(Breakers.OPEN_FOR.minusNanos(1));
+        assertThat(breakers.enter("m", KEY)).isNull();
+        later(Duration.ofNanos(1));
+        Permit trial = breakers.enter("m", KEY);
+        assertThat(trial).isNotNull();
+        assertThat(breakers.skips("m", KEY)).isTrue();
+        assertThat(breakers.enter("m", KEY)).as("while the trial is out").isNull();
+        trial.end(Outcome.FAILED);
+        later(Breakers.OPEN_FOR);
+        breakers.enter("m", KEY).end(Outcome.ANSWERED);
+        assertThat(breakers.skips("m", KEY)).isFalse();
+        assertThat(breakerLines(output)).containsExactly(
+                "WARN The breaker of the model m with the key " + KEY + " opens, as 6 of its 11 calls in the last 60 s failed"
+                        + " as a model error or ran out of time: the gateway skips the model with this key for 30 s",
+                "WARN The breaker of the model m with the key " + KEY + " opens again, as its trial call failed as a model error"
+                        + " or ran out of time: the gateway skips the model with this key for 30 s more",
+                "INFO The breaker of the model m with the key " + KEY + " closes, as its trial call answered: the gateway calls"
+                        + " the model with this key again");
+        calls("m", KEY, Outcome.FAILED, 9);
+        assertThat(breakers.skips("m", KEY)).as("the count started afresh").isFalse();
+    }
+
+    /** Point 53-5-3-2: a key's breaker of a model is made at the first call of it with the key; asking makes none. */
+    @Test
+    void aKeysBreakerIsMadeAtTheFirstCallWithTheKey() {
+        assertThat(breakers.skips("m", KEY)).isFalse();
+        assertThat(breakers.keysKept()).isZero();
+
+        breakers.enter("m", KEY).end(Outcome.ANSWERED);
+        breakers.enter("m", KEY).end(Outcome.ANSWERED);
+        assertThat(breakers.keysKept()).isEqualTo(1);
+        breakers.enter("other", KEY).end(Outcome.ANSWERED);
+        breakers.enter("m", OTHER_KEY).end(Outcome.ANSWERED);
+        breakers.enter("m").end(Outcome.ANSWERED);
+        assertThat(breakers.keysKept()).as("the platform's are no keys'").isEqualTo(3);
+    }
+
+    /** Point 53-5-3-2: many first calls with a key at once make one breaker; once it opens, one of many is its trial. */
+    @Test
+    void callsWithAKeyAtOnceShareItsOneBreaker() throws Exception {
+        List<Permit> first = atOnce("m", KEY);
+
+        assertThat(first).hasSize(64);
+        assertThat(breakers.keysKept()).isEqualTo(1);
+        first.forEach(permit -> permit.end(Outcome.FAILED));
+        assertThat(breakers.skips("m", KEY)).isTrue();
+        later(Breakers.OPEN_FOR);
+        assertThat(atOnce("m", KEY)).hasSize(1);
+    }
+
+    /**
+     * Point 53-5-3-2: the breakers are looked over at a call with a key or with the platform's, once a second has passed
+     * since the last time, and a key's breaker that has had no call for 90 s by then is dropped; one of 90 s less a
+     * nanosecond is kept. A call with the key after that starts one afresh: here no longer open.
+     */
+    @Test
+    void aKeysBreakerIsDroppedOnceItHasHadNoCallForNinetySeconds() {
+        open("m", KEY);
+        later(Duration.ofSeconds(88));
+        breakers.enter("m", OTHER_KEY).end(Outcome.ANSWERED);
+        later(Duration.ofSeconds(2).minusNanos(1));
+        breakers.enter("m").end(Outcome.ANSWERED);
+        assertThat(breakers.keysKept()).as("with no call for 90 s less a nanosecond").isEqualTo(2);
+
+        later(Duration.ofMillis(999));
+        breakers.enter("m").end(Outcome.ANSWERED);
+        assertThat(breakers.keysKept()).as("looked over less than a second ago").isEqualTo(2);
+
+        later(Duration.ofMillis(1));
+        breakers.enter("m").end(Outcome.ANSWERED);
+        assertThat(breakers.keysKept()).as("looked over a second after the last time").isEqualTo(1);
+        assertThat(breakers.enter("m", KEY)).isNotNull();
+        assertThat(breakers.enter("m", KEY)).as("afresh: no trial").isNotNull();
+    }
+
+    /** Point 53-5-3-2: a call with a key looks the breakers over as well. */
+    @Test
+    void aCallWithAKeyLooksTheBreakersOverToo() {
+        breakers.enter("m", KEY).end(Outcome.ANSWERED);
+        later(Breakers.KEPT_IDLE);
+
+        breakers.enter("other", OTHER_KEY).end(Outcome.ANSWERED);
+
+        assertThat(breakers.keysKept()).isEqualTo(1);
+        assertThat(breakers.skips("other", OTHER_KEY)).isFalse();
+    }
+
+    /**
+     * Point 53-5-3-2: a call with a key whose breaker has had no call for 90 s starts it afresh at once, whether or not the
+     * breakers have been looked over: one of 90 s less a nanosecond, open, still lets one trial call through and holds the
+     * rest.
+     */
+    @Test
+    void aCallWithAKeyAfterNinetySecondsStartsItsBreakerAfresh() {
+        open("m", KEY);
+        open("other", KEY);
+        later(Breakers.KEPT_IDLE.minusNanos(1));
+        assertThat(breakers.enter("m", KEY)).as("the trial").isNotNull();
+        assertThat(breakers.enter("m", KEY)).as("while the trial is out").isNull();
+
+        later(Duration.ofNanos(1));
+
+        assertThat(breakers.enter("other", KEY)).isNotNull();
+        assertThat(breakers.enter("other", KEY)).as("afresh: no trial").isNotNull();
+    }
+
+    /**
+     * Point 53-5-3-2: a key's breaker with a call under way is kept, however long the call takes: here a trial out for 5
+     * minutes, which holds the other calls with the key until it ends, and a call of another model. Once they end, it is
+     * kept for 90 s more.
+     */
+    @Test
+    void aKeysBreakerWithACallUnderWayIsKept() {
+        open("m", KEY);
+        later(Breakers.OPEN_FOR);
+        Permit trial = breakers.enter("m", KEY);
+        Permit call = breakers.enter("other", KEY);
+        later(Duration.ofMinutes(5));
+        breakers.enter("m", OTHER_KEY).end(Outcome.ANSWERED);
+
+        assertThat(breakers.keysKept()).isEqualTo(3);
+        assertThat(breakers.enter("m", KEY)).as("the trial is still out").isNull();
+
+        trial.end(Outcome.ANSWERED);
+        call.end(Outcome.ANSWERED);
+        later(Breakers.KEPT_IDLE.minusNanos(1));
+        breakers.enter("m").end(Outcome.ANSWERED);
+        assertThat(breakers.keysKept()).as("90 s less a nanosecond after the calls ended").isEqualTo(3);
+        later(Breakers.LOOKED_OVER_EVERY);
+        breakers.enter("m").end(Outcome.ANSWERED);
+        assertThat(breakers.keysKept()).isZero();
     }
 }

@@ -58,11 +58,13 @@ import org.slf4j.MDC;
  * to the next model of the route that takes the class, within the time the route gives one answer (blueprint 8.6,
  * M3-12-1); each such call is a call of its own, with its own entries, metering, span and metrics. A model error leaves
  * it to the same model again first, at most twice, after a random wait of up to 0.5 s before the first retry and 1 s
- * before the second, which a stop cuts short (M3-12-2). Each model has a breaker on this instance (M3-12-3): once more
- * than half of at least 10 calls of it in the last 60 s failed as model errors or ran out of time, answers skip it for
- * 30 s and go on to the next model of the route; then one trial call tells whether it is called again. Every call goes
- * with its adapter's own key, the platform's, so its metering, its audit entries, its span and its metrics all say that
- * the platform pays for it, and its entries name no model key (point 53-5-3-1).
+ * before the second, which a stop cuts short (M3-12-2). Each model has a breaker on this instance for the calls with the
+ * platform's key (M3-12-3): once more than half of at least 10 calls of it in the last 60 s failed as model errors or ran
+ * out of time, answers skip it for 30 s and go on to the next model of the route; then one trial call tells whether it is
+ * called again. The breakers keep one apart for each key an application placed and each model too (point 53-5-3-2), but
+ * every call goes with its adapter's own key, the platform's, so the gateway enters the platform's breakers alone, and
+ * the call's metering, audit entries, span and metrics all say that the platform pays for it, and its entries name no
+ * model key (point 53-5-3-1).
  *
  * <p>It also checks the keys that applications bring (point 53-4-2-1), each with the adapter of its provider's deployment
  * whose models take a tenant's key, within 10 s. A check holds one of the tenant's places while it is under way, as a
