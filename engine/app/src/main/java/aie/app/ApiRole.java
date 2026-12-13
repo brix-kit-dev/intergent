@@ -138,9 +138,11 @@ class ApiRole {
             throw e;
         }
         try {
-            RoutingGateway gateway = Models.gateway(pack, adapters, new DatabaseAudit(database, auditMasterKey), new DatabaseMetering(database),
-                    new DatabaseBudgets(database, pack.policy().timeZone(), defaultBudget, Clock.systemUTC()), telemetry, tenantCalls,
-                    database::insideTx);
+            // The keys that applications place are those the gateway reads before their answers (point 53-5-3-3).
+            ModelKeys modelKeys = new DatabaseModelKeys(database, modelKeysMasterKey, previousModelKeysMasterKey);
+            RoutingGateway gateway = Models.gateway(pack, adapters, modelKeys::open, new DatabaseAudit(database, auditMasterKey),
+                    new DatabaseMetering(database), new DatabaseBudgets(database, pack.policy().timeZone(), defaultBudget,
+                    Clock.systemUTC()), telemetry, tenantCalls, database::insideTx);
             return serve(context -> {
                 context.registerBean(TelemetryPort.class, () -> telemetry);
                 context.registerBean(Tracing.class, () -> new PortTracing(telemetry));
@@ -148,8 +150,7 @@ class ApiRole {
                 context.registerBean(Models.Adapters.class, () -> adapters);
                 context.registerBean(ApiKeyLookup.class, () -> new DatabaseApiKeyLookup(database));
                 context.registerBean(ApiKeyManagement.class, () -> new DatabaseApiKeyManagement(database));
-                context.registerBean(ModelKeys.class,
-                        () -> new DatabaseModelKeys(database, modelKeysMasterKey, previousModelKeysMasterKey));
+                context.registerBean(ModelKeys.class, () -> modelKeys);
                 context.registerBean(ModelKeyProviders.class, () -> pack.tenantKeyProviders()::contains);
                 context.registerBean(IdempotencyKeys.class, () -> new DatabaseIdempotencyKeys(database));
                 context.registerBean(LowerTenants.class, () -> new DatabaseLowerTenants(database));

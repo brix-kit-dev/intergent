@@ -63,7 +63,7 @@ class GatewayInTransactionTest {
         pool = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, 1);
         RegionPack dev = RegionPacks.read(TestApi.REGION);
         adapters = Models.adapters(dev, TestApi.DEV_SETTINGS, TestApi.NO_SECRETS);
-        gateway = Models.gateway(dev, adapters, (entry, content) -> { }, use -> { }, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
+        gateway = Models.gateway(dev, adapters, RoutingGateway.Keys.NONE, (entry, content) -> { }, use -> { }, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
                 TestApi.TENANT_CALLS, pool::insideTx);
         hello = (Gateway.Checked) gateway.checkInput(TestApi.CALLER, Answers.TASK, "Hello");
     }

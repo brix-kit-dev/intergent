@@ -220,9 +220,13 @@ final class Models {
     /**
      * The gateway of a region pack: each model its routes use called through its adapter, with the highest class of data
      * its contract lets it take, and its routes, behind the trust layer's checks and with its audit. It checks a tenant's
-     * key for each provider that takes one with that provider's adapter among those given (point 53-4-2-1).
+     * key for each provider that takes one with that provider's adapter among those given (point 53-4-2-1). Before an
+     * answer, it reads the application's key in use for each of those providers, and an application that placed one has
+     * its answer go with it, to the models whose paid_by names a tenant alone (point 53-5-3-3, ADR-0002).
      *
      * @param adapters the adapters of the models the pack's routes use, from {@link #adapters}
+     * @param keys where an application's key in use for a provider is read: the role's {@link
+     *     aie.core.tenancy.api.ModelKeys#open}
      * @param audit the trust layer's audit, which the gateway adds its entries to (M3-5-1): the role's database
      * @param metering where the gateway records what each call used and cost (M3-6-1): the role's database
      * @param budgets where the gateway asks a tenant's monthly budget before it checks its text (M3-6-2)
@@ -232,15 +236,17 @@ final class Models {
      *     call (A-14): {@code insideTx} of the role's pool
      * @throws IllegalArgumentException for a route to a model that has no adapter among those given
      */
-    static RoutingGateway gateway(RegionPack pack, Adapters adapters, Audit audit, Metering metering, Budgets budgets,
-            TelemetryPort telemetry, int tenantCalls, BooleanSupplier insideTx) {
+    static RoutingGateway gateway(RegionPack pack, Adapters adapters, RoutingGateway.Keys keys, Audit audit, Metering metering,
+            Budgets budgets, TelemetryPort telemetry, int tenantCalls, BooleanSupplier insideTx) {
         Map<String, RoutingGateway.Model> registry = new LinkedHashMap<>();
         adapters.byModel().forEach((id, adapter) -> {
             ModelSpec spec = pack.models().get(id);
-            registry.put(id, new RoutingGateway.Model(adapter, spec.maxDataClass(), spec.price()));
+            // A tenant's key calls a model of its provider only when the pack's paid_by lets the tenant pay for it.
+            String tenantKeyProvider = spec.paidBy().contains(ModelSpec.Payer.TENANT) ? spec.adapter() : null;
+            registry.put(id, new RoutingGateway.Model(adapter, spec.maxDataClass(), spec.price(), tenantKeyProvider));
         });
-        return new RoutingGateway(registry, adapters.keyCheckers(), pack.routes(), checks(), audit, metering, budgets, telemetry,
-                tenantCalls, insideTx);
+        return new RoutingGateway(registry, adapters.keyCheckers(), keys, pack.routes(), checks(), audit, metering, budgets,
+                telemetry, tenantCalls, insideTx);
     }
 
     /**

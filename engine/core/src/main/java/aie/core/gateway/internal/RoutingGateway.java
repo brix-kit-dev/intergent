@@ -170,15 +170,17 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
 
     /**
      * A gateway that also checks the keys that applications bring (point 53-4-2-1), with the adapter given for each
-     * provider. The rest is as above.
+     * provider, and reads an application's key in use for each of those providers before its answer, which then goes with
+     * that key (point 53-5-3-3). The rest is as above.
      *
      * @param keyCheckers the adapter that checks a tenant's key for each provider that takes one, by the provider: the
      *     name of the adapter of its models in the region pack, such as anthropic
+     * @param keys where an application's key in use for one of those providers is read: the role's {@link ModelKeys#open}
      */
-    public RoutingGateway(Map<String, Model> models, Map<String, ModelPort.KeyChecker> keyCheckers, Map<String, Route> routes,
-            Checks checks, Audit audit, Metering metering, Budgets budgets, TelemetryPort telemetry, int tenantCalls,
-            BooleanSupplier insideTx) {
-        this(Backoff.FULL_JITTER, System::nanoTime, models, keyCheckers, Keys.NONE, routes, checks, audit, metering, budgets,
+    public RoutingGateway(Map<String, Model> models, Map<String, ModelPort.KeyChecker> keyCheckers, Keys keys,
+            Map<String, Route> routes, Checks checks, Audit audit, Metering metering, Budgets budgets, TelemetryPort telemetry,
+            int tenantCalls, BooleanSupplier insideTx) {
+        this(Backoff.FULL_JITTER, System::nanoTime, models, keyCheckers, keys, routes, checks, audit, metering, budgets,
                 telemetry, tenantCalls, insideTx);
     }
 

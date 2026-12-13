@@ -149,8 +149,8 @@ class KeyChecksTest {
         }, DataClass.SENSITIVE, new ModelSpec.Price(new BigDecimal("3"), new BigDecimal("15")));
         Route route = new Route(List.of(MODEL), Duration.ofMinutes(1), CheckMode.SENTENCE,
                 Map.of(MODEL, new Prompt("chat/test/v1", "Answer the test.")));
-        return new RoutingGateway(Map.of(MODEL, model), Map.of(PROVIDER, keyChecker), Map.of(TASK, route), PASSING, audit,
-                metering, budgets, telemetry, tenantCalls, () -> insideTx);
+        return new RoutingGateway(Map.of(MODEL, model), Map.of(PROVIDER, keyChecker), RoutingGateway.Keys.NONE, Map.of(TASK, route),
+                PASSING, audit, metering, budgets, telemetry, tenantCalls, () -> insideTx);
     }
 
     /** The answer to "Hello", checked by the gateway first. */

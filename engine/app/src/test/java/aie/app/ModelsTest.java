@@ -25,6 +25,8 @@ import aie.core.gateway.api.ModelSpec;
 import aie.core.gateway.internal.Route;
 import aie.core.gateway.internal.RoutingGateway;
 import aie.core.metering.api.Metering;
+import aie.core.tenancy.api.ModelKey;
+import aie.core.tenancy.api.ModelKeys;
 import aie.core.trust.api.Audit;
 import aie.core.trust.api.CheckMode;
 import aie.core.trust.api.DataClass;
@@ -213,7 +215,7 @@ class ModelsTest {
                 StandInAnthropic claude = new StandInAnthropic();
                 Models.Adapters adapters = adapters(jp, settings(" " + api.baseUrl() + "\n", base64(KEY + "\n"), claude.baseUrl(),
                         base64(CLAUDE_KEY)))) {
-            Gateway gateway = Models.gateway(jp, adapters, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
+            Gateway gateway = Models.gateway(jp, adapters, RoutingGateway.Keys.NONE, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
                     TestApi.TENANT_CALLS, () -> false);
             List<String> pieces = new ArrayList<>();
 
@@ -270,7 +272,7 @@ class ModelsTest {
                 StandInAnthropic claude = new StandInAnthropic();
                 Models.Adapters adapters = adapters(jp, settings(api.baseUrl(), base64(KEY), " " + claude.baseUrl() + "\n",
                         base64(CLAUDE_KEY + "\n")))) {
-            Gateway gateway = Models.gateway(jp, adapters, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
+            Gateway gateway = Models.gateway(jp, adapters, RoutingGateway.Keys.NONE, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
                     TestApi.TENANT_CALLS, () -> false);
             List<String> pieces = new ArrayList<>();
 
@@ -313,7 +315,7 @@ class ModelsTest {
         List<Metering.Use> metered = new ArrayList<>();
         try (StandInAnthropic claude = new StandInAnthropic();
                 Models.Adapters adapters = adapters(jp, settings(NOWHERE + "/v1", base64(KEY), claude.baseUrl(), base64(CLAUDE_KEY)))) {
-            Gateway gateway = Models.gateway(jp, adapters, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
+            Gateway gateway = Models.gateway(jp, adapters, RoutingGateway.Keys.NONE, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
                     TestApi.TENANT_CALLS, () -> false);
             List<String> pieces = new ArrayList<>();
 
@@ -340,7 +342,7 @@ class ModelsTest {
         try (StandInOpenAi api = new StandInOpenAi(Set.of("gpt-6-luna"));
                 StandInAnthropic claude = new StandInAnthropic(Set.of("claude-haiku-5-5"));
                 Models.Adapters adapters = adapters(jp, settings(api.baseUrl(), base64(KEY), claude.baseUrl(), base64(CLAUDE_KEY)))) {
-            Gateway gateway = Models.gateway(jp, adapters, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
+            Gateway gateway = Models.gateway(jp, adapters, RoutingGateway.Keys.NONE, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
                     TestApi.TENANT_CALLS, () -> false);
             List<String> pieces = new ArrayList<>();
 
@@ -364,6 +366,101 @@ class ModelsTest {
     }
 
     /**
+     * Point 53-5-3-3-2: the gateway of the jp pack reads an application's key for anthropic, whose Claude the pack lets a
+     * tenant pay for, before each answer. An application that placed one has its answer go to Claude alone, the only
+     * model of the route its key may call, with its key alone in x-api-key, never the platform's; OpenAI's models are
+     * not asked, and the call is metered as the tenant's, with the key's ID in its audit entries. An application that
+     * placed none is answered by the route's first model with the platform's key, as before.
+     */
+    @Test
+    void anApplicationThatPlacedItsKeyIsAnsweredByClaudeAloneWithIt() throws IOException {
+        RegionPack jp = RegionPacks.read("jp");
+        JsonMapper json = JsonMapper.builder().build();
+        String tenantKey = FakeModelKeys.anthropic(5341);
+        Gateway.Caller placing = new Gateway.Caller("ten_placed", "app_placed", "eu_placed", "conv_placed");
+        List<String> read = new ArrayList<>();
+        RoutingGateway.Keys keys = (tenant, application, provider) -> {
+            read.add(tenant + "/" + application + "/" + provider);
+            return tenant.equals(placing.tenantId()) && application.equals(placing.applicationId())
+                    ? Optional.of(new ModelKeys.Opened("mkey_placed", ModelKey.of(tenantKey))) : Optional.empty();
+        };
+        List<Audit.Entry> audited = new ArrayList<>();
+        List<Metering.Use> metered = new ArrayList<>();
+        try (StandInOpenAi api = new StandInOpenAi();
+                StandInAnthropic claude = new StandInAnthropic();
+                Models.Adapters adapters = adapters(jp, settings(api.baseUrl(), base64(KEY), claude.baseUrl(), base64(CLAUDE_KEY)))) {
+            Gateway gateway = Models.gateway(jp, adapters, keys, (entry, content) -> audited.add(entry), metered::add,
+                    TestApi.WITHIN_BUDGET, TestApi.TELEMETRY, TestApi.TENANT_CALLS, () -> false);
+
+            Result own = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, "Hello")), () -> false,
+                    DataClass.PUBLIC, (Checked) gateway.checkInput(placing, Answers.TASK, "Hello"), "msg_1"), piece -> { });
+            Result platforms = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, "Hello")), () -> false,
+                    DataClass.PUBLIC, hello(gateway), "msg_2"), piece -> { });
+
+            assertThat(own).isEqualTo(new Completed(new Usage(StandInAnthropic.INPUT_TOKENS, StandInAnthropic.OUTPUT_TOKENS)));
+            assertThat(platforms).isEqualTo(new Completed(new Usage(StandInOpenAi.INPUT_TOKENS, StandInOpenAi.OUTPUT_TOKENS)));
+            assertThat(read).containsExactly("ten_placed/app_placed/anthropic", "ten_test/app_test/anthropic");
+            assertThat(claude.received()).singleElement().satisfies(request -> {
+                assertThat(request.path()).isEqualTo("/v1/messages");
+                assertThat(request.authorization()).isNull();
+                assertThat(tenantKey.equals(request.apiKey())).as("Claude was called with the application's key").isTrue();
+                assertThat(json.readTree(request.body()).get("model").asString()).isEqualTo("claude-haiku-5-5");
+            });
+            assertThat(api.received()).singleElement().satisfies(request -> {
+                assertThat(request.authorization()).isEqualTo("Bearer " + KEY);
+                assertThat(json.readTree(request.body()).get("model").asString()).isEqualTo("gpt-6-luna");
+            });
+            assertThat(metered).extracting(Metering.Use::model, Metering.Use::paidBy)
+                    .containsExactly(tuple(CLAUDE, Metering.Payer.TENANT), tuple(GPT, Metering.Payer.PLATFORM));
+            assertThat(audited).extracting(Audit.Entry::model, Audit.Entry::modelKeyId).containsExactly(
+                    tuple(CLAUDE, "mkey_placed"), tuple(CLAUDE, "mkey_placed"), tuple(GPT, null), tuple(GPT, null));
+        }
+    }
+
+    /**
+     * Point 53-5-3-3-2: a tenant's key calls a model of its provider only when the pack's paid_by names a tenant. Here
+     * the route goes to a Claude that only the platform pays for first, and then to one that a tenant may pay for too:
+     * an application that placed its key for anthropic is answered by the second alone, with its key, and one that placed
+     * none by the first, with the platform's.
+     */
+    @Test
+    void aModelThatOnlyThePlatformPaysForIsNotCalledWithAnApplicationsKey() throws IOException {
+        String platforms = "anthropic/claude-platform";
+        String tenants = "anthropic/claude-tenant";
+        RegionPack pack = tenantPaysFor(pack("anthropic", "claude", Map.of("max_tokens", 16), platforms, tenants), tenants);
+        JsonMapper json = JsonMapper.builder().build();
+        String tenantKey = FakeModelKeys.anthropic(5342);
+        Gateway.Caller placing = new Gateway.Caller("ten_placed", "app_placed", "eu_placed", "conv_placed");
+        RoutingGateway.Keys keys = (tenant, application, provider) -> tenant.equals(placing.tenantId())
+                ? Optional.of(new ModelKeys.Opened("mkey_placed", ModelKey.of(tenantKey))) : Optional.empty();
+        List<Metering.Use> metered = new ArrayList<>();
+        try (StandInAnthropic claude = new StandInAnthropic();
+                Models.Adapters adapters = adapters(pack, Map.of("engine.model.anthropic.base.url", claude.baseUrl(),
+                        "engine.model.anthropic.api.key", base64(CLAUDE_KEY)))) {
+            Gateway gateway = Models.gateway(pack, adapters, keys, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET,
+                    TestApi.TELEMETRY, TestApi.TENANT_CALLS, () -> false);
+
+            Result own = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, "Hello")), () -> false,
+                    DataClass.PUBLIC, (Checked) gateway.checkInput(placing, Answers.TASK, "Hello"), "msg_1"), piece -> { });
+            Result platform = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, "Hello")), () -> false,
+                    DataClass.PUBLIC, hello(gateway), "msg_2"), piece -> { });
+
+            assertThat(own).isInstanceOf(Completed.class);
+            assertThat(platform).isInstanceOf(Completed.class);
+            assertThat(claude.received()).hasSize(2);
+            assertThat(json.readTree(claude.received().get(0).body()).get("model").asString()).isEqualTo("claude-tenant");
+            assertThat(tenantKey.equals(claude.received().get(0).apiKey())).as("the first call went with the application's key")
+                    .isTrue();
+            assertThat(claude.received().get(0).authorization()).isNull();
+            assertThat(json.readTree(claude.received().get(1).body()).get("model").asString()).isEqualTo("claude-platform");
+            assertThat(claude.received().get(1).apiKey()).isNull();
+            assertThat(claude.received().get(1).authorization()).isEqualTo("Bearer " + CLAUDE_KEY);
+            assertThat(metered).extracting(Metering.Use::model, Metering.Use::paidBy)
+                    .containsExactly(tuple(tenants, Metering.Payer.TENANT), tuple(platforms, Metering.Payer.PLATFORM));
+        }
+    }
+
+    /**
      * M3-9-3: the address of Anthropic's API may have a path before the version, as a gateway in front of it has, and a
      * / at its end; the library adds /v1/messages to it.
      */
@@ -379,7 +476,7 @@ class ModelsTest {
         try (StandInAnthropic claude = new StandInAnthropic();
                 Models.Adapters adapters = adapters(pack, Map.of("engine.model.anthropic.base.url", claude.baseUrl() + path,
                         "engine.model.anthropic.api.key", base64(CLAUDE_KEY)))) {
-            Gateway gateway = Models.gateway(pack, adapters, NO_AUDIT, NO_METERING, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
+            Gateway gateway = Models.gateway(pack, adapters, RoutingGateway.Keys.NONE, NO_AUDIT, NO_METERING, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
                     TestApi.TENANT_CALLS, () -> false);
 
             Result result = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, "Hello")), () -> false,
@@ -402,7 +499,7 @@ class ModelsTest {
         List<Metering.Use> metered = new ArrayList<>();
         try (StandInOpenAi api = new StandInOpenAi(Set.of(), Map.of("gpt-6-luna", 2));
                 Models.Adapters adapters = adapters(jp, settings(api.baseUrl(), base64(KEY), NOWHERE, base64(CLAUDE_KEY)))) {
-            Gateway gateway = Models.gateway(jp, adapters, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
+            Gateway gateway = Models.gateway(jp, adapters, RoutingGateway.Keys.NONE, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
                     TestApi.TENANT_CALLS, () -> false);
             List<String> pieces = new ArrayList<>();
 
@@ -568,7 +665,7 @@ class ModelsTest {
         String taken = FakeModelKeys.anthropic(3);
         try (StandInAnthropic claude = new StandInAnthropic();
                 Models.Adapters adapters = adapters(DEV, Map.of("engine.model.anthropic.base.url", claude.baseUrl()))) {
-            RoutingGateway gateway = Models.gateway(DEV, adapters, NO_AUDIT, NO_METERING, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
+            RoutingGateway gateway = Models.gateway(DEV, adapters, RoutingGateway.Keys.NONE, NO_AUDIT, NO_METERING, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
                     TestApi.TENANT_CALLS, () -> false);
 
             assertThat(gateway.checkKey("ten_a", "anthropic", taken)).isEqualTo(new ModelKeyChecks.KeyTaken());
@@ -928,7 +1025,7 @@ class ModelsTest {
     private Gateway gateway(RegionPack pack, Metering metering, TelemetryPort telemetry, int tenantCalls) {
         Models.Adapters adapters = Models.adapters(pack, TestApi.DEV_SETTINGS, TestApi.NO_SECRETS);
         opened.add(adapters);
-        return Models.gateway(pack, adapters, NO_AUDIT, metering, TestApi.WITHIN_BUDGET, telemetry, tenantCalls, () -> false);
+        return Models.gateway(pack, adapters, RoutingGateway.Keys.NONE, NO_AUDIT, metering, TestApi.WITHIN_BUDGET, telemetry, tenantCalls, () -> false);
     }
 
     /** Closes the adapters that the test's gateways were made with. */
@@ -957,6 +1054,16 @@ class ModelsTest {
 
     private static String base64(String text) {
         return Base64.getEncoder().encodeToString(text.getBytes(UTF_8));
+    }
+
+    /** The pack with the model's paid_by naming a tenant as well as the platform (point 53-5-3-3-2). */
+    private static RegionPack tenantPaysFor(RegionPack pack, String id) {
+        Map<String, ModelSpec> models = new HashMap<>(pack.models());
+        ModelSpec model = models.get(id);
+        models.put(id, new ModelSpec(model.id(), model.adapter(), model.family(), model.processedIn(), model.retentionDays(),
+                model.training(), model.maxDataClass(), model.capabilities(), model.price(),
+                Set.of(ModelSpec.Payer.PLATFORM, ModelSpec.Payer.TENANT)));
+        return new RegionPack(pack.region(), models, pack.options(), pack.routes(), pack.policy());
     }
 
     /** A pack whose one route goes to these models of the adapter openai, in this order. */

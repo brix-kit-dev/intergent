@@ -501,6 +501,52 @@ class ApiRoleTest {
     }
 
     /**
+     * Point 53-5-3-3-2 on the real database and the role's own gateway, with the tests' pack, which lets a tenant pay for
+     * Claude but routes customer chat to the stand-ins alone: an application that placed its own key for anthropic pays
+     * for its calls, and no model of the route goes with its key, so its answer fails at once with model_failed. No
+     * model is called, so the audit has no entry and metering no row, and the gateway's WARN line of the request names
+     * the key by its ID, never the key. Once the key is removed, the platform pays again: the next answer completes
+     * through the stand-in, metered as the platform's.
+     */
+    @Test
+    void anApplicationThatPlacedItsOwnKeyIsAnsweredByNoModelOfTheTestsPack(CapturedOutput output) throws Exception {
+        Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
+        String tenant = provisioning.createTenant("jp1", null);
+        String application = provisioning.createApplication(tenant, "test", "public");
+        String key = provisioning.createKey(tenant, application).key();
+        String modelKey = FakeModelKeys.anthropic(5351);
+        HttpResponse<String> placed = modelKeys("PUT", "/v1/model-keys/anthropic", key, placing(modelKey));
+        assertThat(placed.statusCode()).as(placed.body()).isEqualTo(200);
+        String modelKeyId = TestDatabase.firstColumn(DATABASE, "SELECT model_key_id FROM engine.tenancy_model_keys"
+                + " WHERE application_id = '" + application + "' AND ended_at IS NULL").get(0);
+        String id = JSON.readValue(startConversation(key, "own-key-1", "{\"external_user_id\":\"host-user-1\"}").body(),
+                Conversation.class).getId();
+
+        HttpResponse<String> unanswered = sendMessage(key, "own-key-2", id, "{\"text\":\"Hello\"}");
+
+        assertThat(unanswered.statusCode()).as(unanswered.body()).isEqualTo(200);
+        Message failed = JSON.readValue(unanswered.body(), Message.class);
+        assertThat(failed.getStatus() + " " + failed.getCode()).isEqualTo("failed model_failed");
+        String request = unanswered.headers().firstValue("Request-Id").orElseThrow();
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.trust_audit_records WHERE conv_id = '" + id
+                + "'")).containsExactly("0");
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.metering_usage WHERE tenant_id = '" + tenant
+                + "'")).containsExactly("0");
+        assertThat(output.getAll().lines().filter(line -> line.contains("] [" + request + "] ") && line.contains("own key")))
+                .singleElement().asString().contains(" WARN ", "No model answers the task customer_chat, as its application pays"
+                        + " for its calls with its own key(s) {anthropic=" + modelKeyId + "}, and no model of the route that"
+                        + " takes the class public goes with them");
+
+        assertThat(modelKeys("DELETE", "/v1/model-keys/anthropic", key, null).statusCode()).isEqualTo(204);
+        HttpResponse<String> answered = sendMessage(key, "own-key-3", id, "{\"text\":\"Hello again\"}");
+
+        assertThat(JSON.readValue(answered.body(), Message.class).getStatus()).as(answered.body()).isEqualTo("completed");
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT concat_ws(' ', model, paid_by) FROM engine.metering_usage"
+                + " WHERE tenant_id = '" + tenant + "'")).containsExactly("fake platform");
+        assertThat(output.getAll()).doesNotContain(modelKey);
+    }
+
+    /**
      * Point 36 on the real database: a key ID the contract does not allow is refused, even when it is an issued key's ID
      * with one character more, and that key goes on working until its own ID revokes it.
      */
@@ -2245,7 +2291,14 @@ class ApiRoleTest {
 
     private static HttpResponse<String> sendMessage(String key, String idempotencyKey, String conversationId, String body)
             throws Exception {
-        HttpRequest request = at("/v1/conversations/" + conversationId + "/messages")
+        return sendMessage(port, key, idempotencyKey, conversationId, body);
+    }
+
+    /** A message sent to the api at this port, such as a second api on the same database. */
+    private static HttpResponse<String> sendMessage(int apiPort, String key, String idempotencyKey, String conversationId,
+            String body) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + apiPort + "/v1/conversations/" + conversationId
+                        + "/messages"))
                 .header("Authorization", "Bearer " + key)
                 .header("Idempotency-Key", idempotencyKey)
                 .header("Content-Type", "application/json")
@@ -2703,14 +2756,17 @@ class ApiRoleTest {
 
     /**
      * Point 53-3: while the model keys' master key changes, the role opens the keys that the previous one sealed, and
-     * seals the keys placed since by the new one.
+     * seals the keys placed since by the new one. Its gateway reads them so too (point 53-5-3-3-2): the application's
+     * answer finds its key for anthropic, which the previous one sealed, and so fails with model_failed, as the tests'
+     * pack routes no model that its key may call, not with stream_interrupted, as for a key that cannot be read.
      */
     @Test
     void whileTheMasterKeyChangesTheRoleOpensTheKeysOfThePreviousOne() throws Exception {
         Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
         String tenant = provisioning.createTenant("jp1", null);
         String application = provisioning.createApplication(tenant, "test", "internal");
-        Owner owner = new Owner(provisioning.createKey(tenant, application).keyId(), tenant, application);
+        IssuedKey caller = provisioning.createKey(tenant, application);
+        Owner owner = new Owner(caller.keyId(), tenant, application);
         ModelKey before = ModelKey.of(FakeModelKeys.anthropic(65));
         ModelKey after = ModelKey.of(FakeModelKeys.anthropic(66));
         byte[] newMasterKey = TestApi.sessionKey(41);
@@ -2729,11 +2785,57 @@ class ApiRoleTest {
             assertThat(modelKeys.open(tenant, application, "openai").map(opened -> opened.key().reveal())
                     .map(after.reveal()::equals))
                     .contains(true);
+            String id = JSON.readValue(startConversation(caller.key(), "changing-1", "{\"external_user_id\":\"host-user-1\"}")
+                    .body(), Conversation.class).getId();
+            Message answer = JSON.readValue(sendMessage(((ServletWebServerApplicationContext) changing).getWebServer().getPort(),
+                    caller.key(), "changing-2", id, "{\"text\":\"Hello\"}").body(), Message.class);
+            assertThat(answer.getStatus() + " " + answer.getCode()).isEqualTo("failed model_failed");
         }
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT concat_ws(' ', provider, master_key_id) FROM engine.tenancy_model_keys"
                 + " WHERE tenant_id = '" + tenant + "' ORDER BY provider")).containsExactly(
                 "anthropic " + TenantKeyProbe.masterKeyId(TestApi.MODEL_KEYS_MASTER_KEY),
                 "openai " + TenantKeyProbe.masterKeyId(newMasterKey));
+    }
+
+    /**
+     * Point 53-5-3-3-2 on the real database: an api whose master key did not seal the application's key, as after the
+     * master key changed without the previous one being given, cannot read it, so the application's answer ends as
+     * interrupted, with stream_interrupted, before any model is asked: it never goes with the platform's key instead. No
+     * model is called, so the audit has no entry and metering no row. The request has one ERROR line, which names the
+     * key by its ID, never the key.
+     */
+    @Test
+    void anAnswerWhoseKeyTheMasterKeyDoesNotOpenEndsInterrupted(CapturedOutput output) throws Exception {
+        Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
+        String tenant = provisioning.createTenant("jp1", null);
+        String application = provisioning.createApplication(tenant, "test", "public");
+        IssuedKey caller = provisioning.createKey(tenant, application);
+        ModelKey placed = ModelKey.of(FakeModelKeys.anthropic(5352));
+        String modelKeyId = context.getBean(ModelKeys.class)
+                .place(new Owner(caller.keyId(), tenant, application), "anthropic", placed, "2026-12-08").modelKeyId();
+        String id = JSON.readValue(startConversation(caller.key(), "unopened-1", "{\"external_user_id\":\"host-user-1\"}").body(),
+                Conversation.class).getId();
+
+        try (ConfigurableApplicationContext changed = ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD),
+                TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.ANTHROPIC_ADDRESS_SETTING, TestApi.AUDIT_KEY_SETTING,
+                TestApi.BUDGET_SETTING, "--engine.model.keys.master.key=" + base64(TestApi.sessionKey(42)))) {
+            HttpResponse<String> interrupted = sendMessage(((ServletWebServerApplicationContext) changed).getWebServer().getPort(),
+                    caller.key(), "unopened-2", id, "{\"text\":\"Hello\"}");
+
+            assertThat(interrupted.statusCode()).as(interrupted.body()).isEqualTo(200);
+            Message answer = JSON.readValue(interrupted.body(), Message.class);
+            assertThat(answer.getStatus() + " " + answer.getCode()).isEqualTo("failed stream_interrupted");
+            String request = interrupted.headers().firstValue("Request-Id").orElseThrow();
+            assertThat(output.getAll().lines().filter(line -> line.contains("] [" + request + "] ") && line.contains(" ERROR ")))
+                    .singleElement().asString().contains("Answer " + answer.getId() + " went wrong before its end, so it ends as"
+                            + " interrupted");
+            assertThat(output.getAll()).contains("The model key " + modelKeyId + " of application " + application
+                    + " was sealed by the master key ").doesNotContain(placed.reveal());
+        }
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.trust_audit_records WHERE conv_id = '" + id
+                + "'")).containsExactly("0");
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.metering_usage WHERE tenant_id = '" + tenant
+                + "'")).containsExactly("0");
     }
 
     /**
