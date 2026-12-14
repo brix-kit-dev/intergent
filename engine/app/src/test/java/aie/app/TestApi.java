@@ -206,6 +206,34 @@ final class TestApi {
                     .map(placed -> new Opened(placed.shown().modelKeyId(), placed.key()));
         }
 
+        @Override
+        public Optional<InUse> read(String tenantId, String applicationId, String provider) {
+            return Optional.ofNullable(inUse.get(at(tenantId, applicationId, provider))).map(placed -> {
+                Refusal refusal = placed.shown().refusal();
+                return refusal == null ? new Opened(placed.shown().modelKeyId(), placed.key())
+                        : (InUse) new Refused(placed.shown().modelKeyId(), refusal);
+            });
+        }
+
+        /** Notes a key's first refusal while it is in use, as the real keys do, at the time of the call. */
+        @Override
+        public synchronized boolean markRefused(String tenantId, String applicationId, String modelKeyId, int status) {
+            calls.add("mark refused " + tenantId + "/" + applicationId + " " + modelKeyId + " " + status);
+            Refusal.checkStatus(status);
+            String application = at(tenantId, applicationId, "");
+            for (Map.Entry<String, Placed> placed : inUse.entrySet()) {
+                PlacedKey shown = placed.getValue().shown();
+                if (placed.getKey().startsWith(application) && shown.modelKeyId().equals(modelKeyId)
+                        && shown.refusal() == null) {
+                    placed.setValue(new Placed(new PlacedKey(shown.modelKeyId(), shown.provider(), shown.last4(),
+                            shown.createdAt(), new Refusal(Instant.now(), status)), placed.getValue().key(),
+                            placed.getValue().attestedVersion(), placed.getValue().placedBy()));
+                    return true;
+                }
+            }
+            return false;
+        }
+
         /** The key in use for a provider, with what was kept with it, or empty. */
         Optional<Placed> placed(String tenantId, String applicationId, String provider) {
             return Optional.ofNullable(inUse.get(at(tenantId, applicationId, provider)));

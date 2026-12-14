@@ -5,6 +5,7 @@ import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.ModelKey;
 import aie.core.tenancy.api.ModelKeys;
 import aie.ports.DatabasePort;
+import aie.ports.Row;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -35,6 +36,9 @@ import javax.crypto.spec.SecretKeySpec;
  *
  * <p>The master key can change (point 53-3). While it does, the one before it is given too: it opens the keys it sealed
  * and seals none, until {@link #rewrap()} has sealed each of them again with the master key.
+ *
+ * <p>A key that its provider refused keeps when, and with which status (point 53-5-4-2). It stays sealed, but {@link
+ * #read} does not open it.
  */
 public final class DatabaseModelKeys implements ModelKeys {
 
@@ -67,13 +71,21 @@ public final class DatabaseModelKeys implements ModelKeys {
             RETURNING created_at
             """;
     private static final String LIST = """
-            SELECT model_key_id, provider, last4, created_at FROM tenancy_model_keys
+            SELECT model_key_id, provider, last4, created_at, refused_at, refused_status FROM tenancy_model_keys
             WHERE application_id = ? AND ended_at IS NULL
             ORDER BY provider
             """;
     private static final String FIND = """
-            SELECT model_key_id, master_key_id, sealed FROM tenancy_model_keys
+            SELECT model_key_id, master_key_id, sealed, refused_at, refused_status FROM tenancy_model_keys
             WHERE application_id = ? AND provider = ? AND ended_at IS NULL
+            """;
+    /**
+     * Notes a key's first refusal while it is in use (point 53-5-4-2). Of two at once, the second UPDATE waits for the
+     * first, and then finds the key refused already.
+     */
+    private static final String MARK_REFUSED = """
+            UPDATE tenancy_model_keys SET refused_at = now(), refused_status = ?
+            WHERE model_key_id = ? AND application_id = ? AND ended_at IS NULL AND refused_at IS NULL
             """;
     /**
      * The tenants with a key in use that another master key sealed, from the system function of tenancy's V17. Rewrapping
@@ -178,7 +190,8 @@ public final class DatabaseModelKeys implements ModelKeys {
     @Override
     public List<PlacedKey> list(Owner caller) {
         return database.inTenantTx(caller.tenantId(), tx -> tx.query(LIST, row -> new PlacedKey(row.string("model_key_id"),
-                row.string("provider"), row.string("last4"), row.time("created_at")), caller.applicationId()));
+                row.string("provider"), row.string("last4"), row.time("created_at"), refusal(row)),
+                caller.applicationId()));
     }
 
     @Override
@@ -187,6 +200,35 @@ public final class DatabaseModelKeys implements ModelKeys {
                 unseal(tenantId, applicationId, provider, row.string("model_key_id"), row.string("master_key_id"),
                         row.string("sealed"))), applicationId, provider))
                 .stream().findFirst();
+    }
+
+    @Override
+    public Optional<InUse> read(String tenantId, String applicationId, String provider) {
+        return database.inTenantTx(tenantId, tx -> tx.query(FIND, row -> inUse(tenantId, applicationId, provider, row),
+                applicationId, provider)).stream().findFirst();
+    }
+
+    @Override
+    public boolean markRefused(String tenantId, String applicationId, String modelKeyId, int status) {
+        Refusal.checkStatus(status);
+        return database.inTenantTx(tenantId, tx -> tx.update(MARK_REFUSED, status, modelKeyId, applicationId) == 1);
+    }
+
+    /** A key in use as its row keeps it: refused, which is not opened, or opened. */
+    private InUse inUse(String tenantId, String applicationId, String provider, Row row) {
+        String modelKeyId = row.string("model_key_id");
+        Refusal refusal = refusal(row);
+        if (refusal != null) {
+            return new Refused(modelKeyId, refusal);
+        }
+        return new Opened(modelKeyId, unseal(tenantId, applicationId, provider, modelKeyId, row.string("master_key_id"),
+                row.string("sealed")));
+    }
+
+    /** How the provider first refused the row's key, or null while it has not; the table keeps both or neither. */
+    private static Refusal refusal(Row row) {
+        Instant at = row.time("refused_at");
+        return at == null ? null : new Refusal(at, Math.toIntExact(row.number("refused_status")));
     }
 
     /**

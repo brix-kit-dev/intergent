@@ -24,6 +24,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HexFormat;
@@ -48,8 +49,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 /**
  * The applications' own model keys on the real scripts, as engine_app (point 53-2-1): sealed by their master key, one in
  * use per application and provider, wiped when replaced or removed, and out of reach of every other application and
- * tenant; and, when the master key changes, opened by the one before it until they are sealed again (point 53-3). The
- * keys are made up by {@link FakeModelKeys}; no assertion that passes prints one.
+ * tenant; when the master key changes, opened by the one before it until they are sealed again (point 53-3); and, once
+ * their provider refused them, read as refused without being opened, until their application places a key again (point
+ * 53-5-4-2). The keys are made up by {@link FakeModelKeys}; no assertion that passes prints one.
  */
 @Testcontainers
 class ModelKeysTest {
@@ -260,13 +262,16 @@ class ModelKeysTest {
         Owner stranger = newApplication();
         Owner strangerNamingIt = new Owner(stranger.keyId(), stranger.tenantId(), owner.applicationId());
         ModelKey key = key(9);
-        keys.place(owner, ANTHROPIC, key, ATTESTED);
+        PlacedKey placed = keys.place(owner, ANTHROPIC, key, ATTESTED);
 
         for (Owner other : List.of(sibling, stranger, strangerNamingIt)) {
             assertThat(keys.list(other)).isEmpty();
             assertThat(opened(other, ANTHROPIC)).isEmpty();
+            assertThat(keys.read(other.tenantId(), other.applicationId(), ANTHROPIC)).isEmpty();
+            assertThat(keys.markRefused(other.tenantId(), other.applicationId(), placed.modelKeyId(), 401)).isFalse();
             assertThat(keys.remove(other, ANTHROPIC)).isFalse();
         }
+        assertThat(keys.list(owner)).containsExactly(placed);
         assertThatThrownBy(() -> keys.place(strangerNamingIt, ANTHROPIC, key(10), ATTESTED))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("Application " + owner.applicationId() + " does not exist in tenant " + stranger.tenantId());
@@ -368,7 +373,10 @@ class ModelKeysTest {
         assertThat(rows(owner)).containsExactly("anthropic " + key(20).last4() + " sealed in use");
     }
 
-    /** engine_app may wipe a key and end its row, and nothing else: no row moves, loses its record, or goes. */
+    /**
+     * engine_app may wipe a key and end its row, or note its refusal (point 53-5-4-2), and nothing else: no row moves,
+     * loses its record, or goes.
+     */
     @Test
     void engineAppMayOnlyWipeAKey() {
         Owner owner = newApplication();
@@ -450,6 +458,230 @@ class ModelKeysTest {
             assertThat(opensTo(owner, ANTHROPIC, first) || opensTo(owner, ANTHROPIC, second)).isTrue();
             assertThat(rows(owner)).hasSize(3).filteredOn(row -> row.endsWith("in use")).hasSize(1);
         }
+    }
+
+    /**
+     * Each row's refusal, as the superuser reads it: the key's ID, whether it is in use, and the status it was refused
+     * with.
+     */
+    private static List<String> refusals(Owner owner) throws SQLException {
+        return TestDatabase.firstColumn(DATABASE, """
+                SELECT concat_ws(' ', model_key_id, CASE WHEN ended_at IS NULL THEN 'in use' ELSE 'ended' END,
+                    coalesce(refused_status::text, 'not refused'))
+                FROM engine.tenancy_model_keys WHERE application_id = '%s'
+                ORDER BY ended_at IS NULL, created_at, provider
+                """.formatted(owner.applicationId()));
+    }
+
+    private static Optional<ModelKeys.InUse> read(Owner owner, String provider) {
+        return keys.read(owner.tenantId(), owner.applicationId(), provider);
+    }
+
+    private static boolean markRefused(Owner owner, PlacedKey placed, int status) {
+        return keys.markRefused(owner.tenantId(), owner.applicationId(), placed.modelKeyId(), status);
+    }
+
+    /**
+     * Point 53-5-4-2: a key its provider refused keeps its first refusal alone, when and with which status. It is then
+     * read as refused, with its ID and that refusal, and listed with it. It stays in use, and so sealed, until its
+     * application replaces or removes it.
+     */
+    @Test
+    void aKeysFirstRefusalIsNotedAndTheKeyIsThenReadAsRefused() throws SQLException {
+        Owner owner = newApplication();
+        ModelKey key = key(60);
+        PlacedKey placed = keys.place(owner, ANTHROPIC, key, ATTESTED);
+        assertThat(read(owner, ANTHROPIC)).get().isInstanceOfSatisfying(ModelKeys.Opened.class, opened -> {
+            assertThat(opened.modelKeyId()).isEqualTo(placed.modelKeyId());
+            assertThat(opened.key().reveal().equals(key.reveal())).as("it opens to the key placed").isTrue();
+        });
+        Instant before = Instant.now();
+
+        assertThat(markRefused(owner, placed, 401)).isTrue();
+        assertThat(markRefused(owner, placed, 403)).as("a later refusal is not noted").isFalse();
+
+        ModelKeys.Refusal refusal = keys.list(owner).getFirst().refusal();
+        assertThat(refusal.status()).isEqualTo(401);
+        assertThat(refusal.at()).isBetween(before.minusSeconds(5), Instant.now().plusSeconds(5));
+        assertThat(keys.list(owner)).containsExactly(
+                new PlacedKey(placed.modelKeyId(), ANTHROPIC, placed.last4(), placed.createdAt(), refusal));
+        assertThat(read(owner, ANTHROPIC)).contains(new ModelKeys.Refused(placed.modelKeyId(), refusal));
+        assertThat(read(owner, OPENAI)).isEmpty();
+        assertThat(rows(owner)).containsExactly(ANTHROPIC + " " + key.last4() + " sealed in use");
+        assertThat(refusals(owner)).containsExactly(placed.modelKeyId() + " in use 401");
+        assertThat(opensTo(owner, ANTHROPIC, key)).as("open opens it still, until the gateway reads keys with read")
+                .isTrue();
+    }
+
+    /** A refused key is read without being opened: a master key that did not seal it reads it all the same. */
+    @Test
+    void aRefusedKeyIsReadWithoutBeingOpened() {
+        Owner owner = newApplication();
+        PlacedKey placed = keys.place(owner, ANTHROPIC, key(61), ATTESTED);
+        DatabaseModelKeys another = new DatabaseModelKeys(database, TestApi.sessionKey(19));
+        assertThatThrownBy(() -> another.read(owner.tenantId(), owner.applicationId(), ANTHROPIC))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageStartingWith("The model key " + placed.modelKeyId() + " of application "
+                        + owner.applicationId() + " was sealed by the master key ");
+
+        markRefused(owner, placed, 402);
+
+        assertThat(another.read(owner.tenantId(), owner.applicationId(), ANTHROPIC)).get()
+                .isInstanceOfSatisfying(ModelKeys.Refused.class, refused -> {
+                    assertThat(refused.modelKeyId()).isEqualTo(placed.modelKeyId());
+                    assertThat(refused.refusal().status()).isEqualTo(402);
+                });
+    }
+
+    /**
+     * A key placed again, the same key or another, is a key of its own that no refusal marks, so answers may go with it
+     * again. The ended row keeps the refusal of the key it held.
+     */
+    @Test
+    void aKeyPlacedAgainIsNotRefused() throws SQLException {
+        Owner owner = newApplication();
+        ModelKey key = key(62);
+        PlacedKey refused = keys.place(owner, ANTHROPIC, key, ATTESTED);
+        markRefused(owner, refused, 429);
+
+        PlacedKey again = keys.place(owner, ANTHROPIC, key, ATTESTED);
+
+        assertThat(again.modelKeyId()).isNotEqualTo(refused.modelKeyId());
+        assertThat(keys.list(owner)).containsExactly(again);
+        assertThat(read(owner, ANTHROPIC)).get().isInstanceOfSatisfying(ModelKeys.Opened.class, opened -> {
+            assertThat(opened.modelKeyId()).isEqualTo(again.modelKeyId());
+            assertThat(opened.key().reveal().equals(key.reveal())).as("it opens to the key placed again").isTrue();
+        });
+        assertThat(refusals(owner)).containsExactly(refused.modelKeyId() + " ended 429",
+                again.modelKeyId() + " in use not refused");
+    }
+
+    /** Noting a refusal, even of every key at once, reaches the tenant's own keys alone, by row-level security. */
+    @Test
+    void noRefusalReachesAnotherTenantsKey() throws SQLException {
+        Owner owner = newApplication();
+        Owner stranger = newApplication();
+        PlacedKey owners = keys.place(owner, ANTHROPIC, key(70), ATTESTED);
+        PlacedKey strangers = keys.place(stranger, ANTHROPIC, key(71), ATTESTED);
+
+        int noted = database.inTenantTx(owner.tenantId(),
+                tx -> tx.update("UPDATE tenancy_model_keys SET refused_at = now(), refused_status = 401"));
+
+        assertThat(noted).isEqualTo(1);
+        assertThat(refusals(owner)).containsExactly(owners.modelKeyId() + " in use 401");
+        assertThat(refusals(stranger)).containsExactly(strangers.modelKeyId() + " in use not refused");
+    }
+
+    /** A key replaced or removed since it was read is no longer in use, so its refusal is not noted. */
+    @Test
+    void theRefusalOfAKeyNoLongerInUseIsNotNoted() throws SQLException {
+        Owner owner = newApplication();
+        PlacedKey replaced = keys.place(owner, ANTHROPIC, key(63), ATTESTED);
+        PlacedKey removed = keys.place(owner, OPENAI, key(64), ATTESTED);
+        PlacedKey inUse = keys.place(owner, ANTHROPIC, key(65), ATTESTED);
+        keys.remove(owner, OPENAI);
+
+        assertThat(markRefused(owner, replaced, 401)).isFalse();
+        assertThat(markRefused(owner, removed, 401)).isFalse();
+
+        assertThat(refusals(owner)).containsExactlyInAnyOrder(replaced.modelKeyId() + " ended not refused",
+                removed.modelKeyId() + " ended not refused", inUse.modelKeyId() + " in use not refused");
+        assertThat(read(owner, ANTHROPIC)).get().returns(inUse.modelKeyId(), ModelKeys.InUse::modelKeyId)
+                .isInstanceOf(ModelKeys.Opened.class);
+    }
+
+    /**
+     * Two refusals of one key at once note one, the first: the second waits for it, and then finds the key refused. The
+     * test holds the key's row until both have started.
+     */
+    @Test
+    void twoRefusalsAtOnceNoteOne() throws Exception {
+        Owner owner = newApplication();
+        PlacedKey placed = keys.place(owner, ANTHROPIC, key(66), ATTESTED);
+        try (Connection other = TestDatabase.admin(DATABASE); Statement statement = other.createStatement();
+                ExecutorService threads = Executors.newFixedThreadPool(2)) {
+            other.setAutoCommit(false);
+            statement.execute("SELECT 1 FROM engine.tenancy_model_keys WHERE ended_at IS NULL FOR UPDATE");
+            Future<Boolean> one = threads.submit(() -> markRefused(owner, placed, 401));
+            Future<Boolean> two = threads.submit(() -> markRefused(owner, placed, 403));
+            await().atMost(Duration.ofSeconds(10)).until(() -> TestDatabase.firstColumn(DATABASE,
+                    "SELECT count(*) FROM pg_stat_activity WHERE usename = 'engine_app' AND wait_event_type = 'Lock'")
+                    .equals(List.of("2")));
+            other.commit();
+
+            boolean first = one.get(10, TimeUnit.SECONDS);
+            boolean second = two.get(10, TimeUnit.SECONDS);
+            assertThat(first != second).as("one of them noted the refusal, and only one").isTrue();
+            assertThat(refusals(owner)).containsExactly(placed.modelKeyId() + " in use " + (first ? 401 : 403));
+        }
+    }
+
+    /** A provider refuses a key with a 4xx: any other status is a mistake, which notes nothing. */
+    @Test
+    void aRefusalHasItsTimeAndA4xx() {
+        Owner owner = newApplication();
+        PlacedKey placed = keys.place(owner, ANTHROPIC, key(67), ATTESTED);
+
+        for (int status : List.of(0, 200, 399, 500, 529)) {
+            assertThatThrownBy(() -> markRefused(owner, placed, status))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("A provider refuses a key with a 4xx, not " + status);
+        }
+        assertThat(keys.list(owner)).containsExactly(placed);
+        assertThat(new ModelKeys.Refusal(Instant.EPOCH, 400).status()).isEqualTo(400);
+        assertThat(new ModelKeys.Refusal(Instant.EPOCH, 499).status()).isEqualTo(499);
+        assertThatThrownBy(() -> new ModelKeys.Refusal(Instant.EPOCH, 500)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("A provider refuses a key with a 4xx, not 500");
+        assertThatThrownBy(() -> new ModelKeys.Refusal(null, 401)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("A refusal has its time");
+        for (ModelKeys.Refusal refusal : Arrays.asList(null, new ModelKeys.Refusal(Instant.EPOCH, 401))) {
+            assertThatThrownBy(() -> new ModelKeys.Refused(refusal == null ? placed.modelKeyId() : null, refusal))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("A refused key has its ID and its refusal");
+        }
+    }
+
+    /** The table keeps a refusal's time and status together, and the status is a 4xx. */
+    @Test
+    void theTableKeepsARefusalsTimeAndStatusTogether() {
+        Owner owner = newApplication();
+        PlacedKey placed = keys.place(owner, ANTHROPIC, key(68), ATTESTED);
+
+        for (String broken : List.of("UPDATE tenancy_model_keys SET refused_at = now()",
+                "UPDATE tenancy_model_keys SET refused_status = 401")) {
+            assertThatThrownBy(() -> database.inTenantTx(owner.tenantId(),
+                    tx -> tx.update(broken + " WHERE model_key_id = ?", placed.modelKeyId())))
+                    .as(broken)
+                    .isInstanceOf(DatabaseException.class)
+                    .hasStackTraceContaining("tenancy_model_keys_refused_with_its_status");
+        }
+        for (int status : List.of(399, 500)) {
+            assertThatThrownBy(() -> database.inTenantTx(owner.tenantId(), tx -> tx.update(
+                    "UPDATE tenancy_model_keys SET refused_at = now(), refused_status = ? WHERE model_key_id = ?",
+                    status, placed.modelKeyId())))
+                    .as(Integer.toString(status))
+                    .isInstanceOf(DatabaseException.class)
+                    .hasStackTraceContaining("tenancy_model_keys_refused_status_check");
+        }
+    }
+
+    /** Point 53-3 with 53-5-4-2: the rewrap seals a refused key again, as any key in use, and leaves it refused. */
+    @Test
+    void theRewrapSealsARefusedKeyAgainAndLeavesItRefused() throws Exception {
+        Owner owner = newApplication();
+        ModelKey key = key(69);
+        PlacedKey placed = keys.place(owner, ANTHROPIC, key, ATTESTED);
+        markRefused(owner, placed, 403);
+        ModelKeys.Refusal refusal = keys.list(owner).getFirst().refusal();
+
+        Rewrapped rewrapped = new DatabaseModelKeys(database, NEW_MASTER_KEY, TestApi.MODEL_KEYS_MASTER_KEY).rewrap();
+
+        assertThat(rewrapped.keys()).isEqualTo(1);
+        assertThat(sealedBy(owner)).containsExactly("anthropic " + masterKeyId(NEW_MASTER_KEY));
+        DatabaseModelKeys after = new DatabaseModelKeys(database, NEW_MASTER_KEY);
+        assertThat(after.read(owner.tenantId(), owner.applicationId(), ANTHROPIC))
+                .contains(new ModelKeys.Refused(placed.modelKeyId(), refusal));
+        assertThat(opensTo(after, owner, ANTHROPIC, key)).isTrue();
     }
 
     /** The ID of the master key that seals each key in use of the application, by provider, as the superuser reads it. */
