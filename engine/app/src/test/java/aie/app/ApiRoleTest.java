@@ -19,6 +19,7 @@ import aie.core.tenancy.api.Provisioning.IssuedKey;
 import aie.core.tenancy.api.SessionTokens;
 import aie.core.tenancy.api.SessionTokens.IdentityLevel;
 import aie.core.tenancy.api.SessionTokens.Session;
+import aie.core.tenancy.internal.DatabaseModelKeys;
 import aie.core.tenancy.internal.DatabaseProvisioning;
 import aie.core.tenancy.internal.SignedSessionTokens;
 import aie.core.trust.api.DataClass;
@@ -445,6 +446,43 @@ class ApiRoleTest {
         assertThat(modelKeys("DELETE", "/v1/model-keys/anthropic", caller.key(), null).statusCode()).isEqualTo(404);
         assertThat(JSON.readValue(modelKeys("GET", "/v1/model-keys", caller.key(), null).body(),
                 aie.http.api.model.ModelKeyList.class).getData()).isEmpty();
+    }
+
+    /**
+     * Point 53-5-4-4 on the real database: once a key's refusal is noted, the list shows the key as refused, with the
+     * time, to the microsecond, and the status that its row keeps. Placing the same key again makes a new row, which
+     * the list shows active, without either.
+     */
+    @Test
+    void aKeysRefusalIsListedAsItsRowKeepsIt() throws Exception {
+        DatabasePort database = PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD);
+        Provisioning provisioning = new DatabaseProvisioning(database);
+        String tenant = provisioning.createTenant("jp1", null);
+        String application = provisioning.createApplication(tenant, "test", "internal");
+        String key = provisioning.createKey(tenant, application).key();
+        String modelKey = FakeModelKeys.anthropic(5441);
+        assertThat(modelKeys("PUT", "/v1/model-keys/anthropic", key, placing(modelKey)).statusCode()).isEqualTo(200);
+        String modelKeyId = TestDatabase.firstColumn(DATABASE, "SELECT model_key_id FROM engine.tenancy_model_keys"
+                + " WHERE application_id = '" + application + "' AND ended_at IS NULL").get(0);
+
+        assertThat(new DatabaseModelKeys(database, TestApi.MODEL_KEYS_MASTER_KEY)
+                .markRefused(tenant, application, modelKeyId, 402)).isTrue();
+
+        aie.http.api.model.ModelKey refused = JSON.readValue(modelKeys("GET", "/v1/model-keys", key, null).body(),
+                aie.http.api.model.ModelKeyList.class).getData().getFirst();
+        assertThat(refused.getStatus() + " " + refused.getRefusedStatus()).isEqualTo("refused 402");
+        assertThat(refused.getRefusedAt().toInstant()).isEqualTo(Instant.parse(TestDatabase.firstColumn(DATABASE, """
+                SELECT to_char(refused_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+                FROM engine.tenancy_model_keys WHERE model_key_id = '%s'
+                """.formatted(modelKeyId)).get(0)));
+
+        assertThat(modelKeys("PUT", "/v1/model-keys/anthropic", key, placing(modelKey)).statusCode()).isEqualTo(200);
+
+        aie.http.api.model.ModelKey active = JSON.readValue(modelKeys("GET", "/v1/model-keys", key, null).body(),
+                aie.http.api.model.ModelKeyList.class).getData().getFirst();
+        assertThat(active.getStatus() + " " + active.getRefusedAt() + " " + active.getRefusedStatus())
+                .isEqualTo("active null null");
+        assertThat(modelKeyRows(application)).hasSize(2);
     }
 
     /**

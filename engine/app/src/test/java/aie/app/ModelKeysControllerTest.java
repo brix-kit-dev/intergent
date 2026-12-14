@@ -1,6 +1,8 @@
 package aie.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Named.named;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
@@ -10,6 +12,7 @@ import aie.core.gateway.api.ModelKeyChecks.KeyRefused;
 import aie.core.gateway.api.ModelKeyChecks.KeyUnchecked;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.ModelKey;
+import aie.core.tenancy.api.ModelKeys;
 import aie.http.api.model.ModelKeyList;
 import aie.http.api.model.Problem;
 import aie.http.api.model.PutModelKeyRequest;
@@ -262,6 +265,81 @@ class ModelKeysControllerTest {
 
         assertThat(providers(page(list("?limit=2&cursor=" + first.getNextCursor())))).containsExactly("bone");
         assertThat(providers(page(list("?cursor=zzz")))).isEmpty();
+    }
+
+    /** The keys of a page as the answer writes them: each one's fields, by their names in the contract. */
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> listed(HttpResponse<String> response) {
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        return (List<Map<String, Object>>) JSON.readValue(response.body(),
+                new TypeReference<LinkedHashMap<String, Object>>() {
+                }).get("data");
+    }
+
+    /** The ID of the caller's key in use for the provider, which the stand-in keeps. */
+    private static String keyId(String tenantId, String applicationId, String provider) {
+        return TestApi.MODEL_KEYS.placed(tenantId, applicationId, provider).orElseThrow().shown().modelKeyId();
+    }
+
+    /**
+     * Point 53-5-4-4: a key its provider refused is listed as refused, with when the provider first refused it, in
+     * UTC, and with which status; another key of the application stays active, without either field. The provider's
+     * words are never kept, so never shown, and the key never comes back. Placing the same key again makes it active
+     * once more, and the answer of a key placed is always active.
+     */
+    @Test
+    void aKeyItsProviderRefusedIsListedAsRefusedWithWhenAndWhichStatus() throws Exception {
+        String key = FakeModelKeys.anthropic(14);
+        assertThat(place(ANTHROPIC, key).statusCode()).isEqualTo(200);
+        TestApi.MODEL_KEYS.place(TestApi.OWNER, "openai", ModelKey.of(FakeModelKeys.anthropic(15)),
+                ATTESTATION_VERSION);
+        assertThat(listed(list(""))).extracting(fields -> fields.get("status")).containsExactly("active", "active");
+
+        assertThat(TestApi.MODEL_KEYS.markRefused("ten_test", "app_test", keyId("ten_test", "app_test", ANTHROPIC),
+                429)).isTrue();
+
+        HttpResponse<String> answer = list("");
+        assertThat(answer.body().contains(key)).as("the list holds the key").isFalse();
+        List<Map<String, Object>> keys = listed(answer);
+        assertThat(keys).extracting(fields -> fields.get("provider")).containsExactly(ANTHROPIC, "openai");
+        Map<String, Object> refused = keys.get(0);
+        assertThat(refused.keySet()).containsExactlyInAnyOrder("provider", "last4", "status", "created_at",
+                "refused_at", "refused_status");
+        assertThat(refused).containsEntry("last4", key.substring(key.length() - 4))
+                .containsEntry("status", "refused").containsEntry("refused_status", 429);
+        OffsetDateTime refusedAt = OffsetDateTime.parse((String) refused.get("refused_at"));
+        assertThat(refusedAt.getOffset()).isEqualTo(ZoneOffset.UTC);
+        assertThat(refusedAt.toInstant()).isEqualTo(TestApi.MODEL_KEYS.placed("ten_test", "app_test", ANTHROPIC)
+                .orElseThrow().shown().refusal().at());
+        assertThat(keys.get(1).keySet()).containsExactlyInAnyOrder("provider", "last4", "status", "created_at");
+        assertThat(keys.get(1)).containsEntry("status", "active");
+        assertThat(page(answer).getData().getFirst().getRefusedStatus()).isEqualTo(429);
+
+        HttpResponse<String> placedAgain = place(ANTHROPIC, key);
+
+        Map<String, Object> shown = JSON.readValue(placedAgain.body(),
+                new TypeReference<LinkedHashMap<String, Object>>() {
+                });
+        assertThat(shown.keySet()).containsExactlyInAnyOrder("provider", "last4", "status", "created_at");
+        assertThat(shown).containsEntry("status", "active");
+        assertThat(listed(list(""))).allSatisfy(fields -> assertThat(fields).containsEntry("status", "active")
+                .doesNotContainKeys("refused_at", "refused_status"));
+    }
+
+    /** Point 53-5-4-4 with On-Behalf-Of: a lower tenant's application's refused key is listed as refused for it. */
+    @Test
+    void onBehalfOfALowerTenantItsRefusedKeyIsListedAsRefused() throws Exception {
+        assertThat(place(ANTHROPIC, FakeModelKeys.anthropic(16), "On-Behalf-Of", "ten_lower").statusCode())
+                .isEqualTo(200);
+        assertThat(place(ANTHROPIC, FakeModelKeys.anthropic(17)).statusCode()).isEqualTo(200);
+
+        TestApi.MODEL_KEYS.markRefused("ten_lower", "app_lowertest", keyId("ten_lower", "app_lowertest", ANTHROPIC),
+                401);
+
+        assertThat(listed(list("", "On-Behalf-Of", "ten_lower"))).singleElement().satisfies(fields ->
+                assertThat(fields).containsEntry("status", "refused").containsEntry("refused_status", 401));
+        assertThat(listed(list(""))).singleElement().satisfies(fields -> assertThat(fields)
+                .containsEntry("status", "active").doesNotContainKeys("refused_at", "refused_status"));
     }
 
     /** Removing a key leaves the provider without one: it is not listed, and a second removal finds nothing. */
@@ -531,6 +609,37 @@ class ModelKeysControllerTest {
         }
         assertThat((String) put.get("description")).contains("asks the provider whether it takes it", "10 seconds",
                 "`model_unavailable`", "`rate_limited`", "`Retry-After`", "nothing is placed");
+    }
+
+    /**
+     * Point 53-5-4-4: the contract's ModelKey has the two statuses the engine gives, and the refusal's two fields,
+     * which are not required, as only a refused key has them. A refusal's status is a 4xx in the contract as in the
+     * keys.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void theContractShowsARefusedKeyAsTheEngineDoes() throws IOException {
+        Map<String, Object> contract = new Yaml(new SafeConstructor(new LoaderOptions()))
+                .load(Files.readString(CONTRACT));
+        Map<String, Object> key = (Map<String, Object>) ((Map<String, Object>) ((Map<String, Object>) contract
+                .get("components")).get("schemas")).get("ModelKey");
+        Map<String, Object> properties = (Map<String, Object>) key.get("properties");
+
+        assertThat((List<String>) ((Map<String, Object>) properties.get("status")).get("x-extensible-enum"))
+                .containsExactly("active", "refused");
+        assertThat((List<String>) key.get("required"))
+                .containsExactlyInAnyOrder("provider", "last4", "status", "created_at");
+        assertThat((Map<String, Object>) properties.get("refused_at")).containsEntry("type", "string")
+                .containsEntry("format", "date-time");
+        assertThat((Map<String, Object>) properties.get("refused_status")).containsEntry("type", "integer")
+                .containsEntry("minimum", 400).containsEntry("maximum", 499);
+        for (int status : List.of(400, 499)) {
+            assertThatCode(() -> ModelKeys.Refusal.checkStatus(status)).as("%s", status).doesNotThrowAnyException();
+        }
+        for (int status : List.of(399, 500)) {
+            assertThatThrownBy(() -> ModelKeys.Refusal.checkStatus(status)).as("%s", status)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
     }
 
     /** The contract's attestation has a dated version, an opening and the three things the owner confirms (ADR-0002). */

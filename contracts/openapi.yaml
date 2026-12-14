@@ -525,7 +525,9 @@ paths:
       operationId: listModelKeys
       summary: Read the application's own model keys in use, by provider.
       description: |
-        Each provider has one key in use at most. A key never comes back, only its last four characters.
+        Each provider has one key in use at most. A key never comes back, only its last four characters. A key that its
+        provider refused when a model was called with it stays in use as `refused`, with when and with which status the
+        provider first refused it, until the application places a key again or removes it.
       tags: [model-keys]
       x-callers: [server]
       parameters:
@@ -571,6 +573,9 @@ paths:
         provider could not check it now, as when it fails or limits its calls, the answer is `model_unavailable`; when
         the application's tenant has as many model calls under way as it may have at once, `rate_limited`. Both say in
         `Retry-After` when to place the key again. In each of these cases nothing is placed, and the key in use stays.
+
+        A key placed is `active`, even the same key as one its provider refused before: placing it again is how an
+        application uses it once more, as when the provider takes it again.
       tags: [model-keys]
       x-callers: [server]
       requestBody:
@@ -1383,12 +1388,28 @@ components:
           example: x7Qa
         status:
           type: string
-          description: "`active`: the key is in use for the provider."
-          x-extensible-enum: [active]
+          description: |
+            `active`: the key is in use for the provider. `refused`: the provider refused the key when a model was
+            called with it, as a key it does not know or one whose spending limit was reached. The engine then calls no
+            model for the application, with this key or any other, and each of its answers fails as `model_failed`,
+            until the application places a key again or removes it.
+          x-extensible-enum: [active, refused]
         created_at:
           type: string
           format: date-time
           description: When the key was placed.
+        refused_at:
+          type: string
+          format: date-time
+          description: When the provider first refused the key. Only with `refused`.
+        refused_status:
+          type: integer
+          minimum: 400
+          maximum: 499
+          description: |
+            The HTTP status the provider first refused the key with, such as 401 or 429. Only with `refused`. What the
+            provider said is not kept, as it may quote the key.
+          example: 401
 
     ModelKeyList:
       type: object

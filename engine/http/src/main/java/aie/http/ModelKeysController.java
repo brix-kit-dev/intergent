@@ -35,7 +35,8 @@ import org.springframework.web.server.ResponseStatusException;
  * removes its own API keys at the model providers. Server keys only, as the contract's x-callers say, so a browser's
  * token never gets here (S-10); with On-Behalf-Of, the keys are those of the lower tenant's application the key acts as.
  * A key is placed only once its provider has taken it (point 53-4-2-2). A key never comes back, and no detail repeats
- * one (S-6). The engine does not call a model with these keys yet.
+ * one (S-6). The gateway calls the application's models with these keys (point 53-5-3-3); a key whose provider refused
+ * it then is listed as refused, with when and with which status (point 53-5-4-4).
  */
 @RestController
 class ModelKeysController implements ModelKeysApi {
@@ -45,8 +46,10 @@ class ModelKeysController implements ModelKeysApi {
      * a key. A key is placed only under this one, and the row keeps it. ModelKeysControllerTest holds it to the contract.
      */
     static final String ATTESTATION_VERSION = "2026-12-08";
-    /** The status of a key in use. A key its provider refuses gets a status of its own with point 53-5. */
+    /** The status of a key in use that its provider has not refused. */
     static final String ACTIVE = "active";
+    /** The status of a key in use that its provider refused, which the engine uses no more (point 53-5-4). */
+    static final String REFUSED = "refused";
     /** The contract's Provider: the name of the adapter of the provider's models. */
     private static final Pattern PROVIDER = Pattern.compile("[a-z][a-z0-9-]{0,31}");
     private static final String PROVIDER_RULE = "provider must be 1 to 32 lower-case letters, digits and -, starting with a letter";
@@ -186,10 +189,17 @@ class ModelKeysController implements ModelKeysApi {
         return headers;
     }
 
-    /** A key as the contract shows it: never the key itself, only its last four characters. */
+    /**
+     * A key as the contract shows it: never the key itself, only its last four characters; and once its provider
+     * refused it, when it first did and with which status (point 53-5-4-4), never what it said, which the keys do not
+     * keep.
+     */
     private static aie.http.api.model.ModelKey shown(PlacedKey placed) {
-        return new aie.http.api.model.ModelKey(placed.provider(), placed.last4(), ACTIVE,
-                placed.createdAt().atOffset(ZoneOffset.UTC));
+        ModelKeys.Refusal refusal = placed.refusal();
+        aie.http.api.model.ModelKey shown = new aie.http.api.model.ModelKey(placed.provider(), placed.last4(),
+                refusal == null ? ACTIVE : REFUSED, placed.createdAt().atOffset(ZoneOffset.UTC));
+        return refusal == null ? shown
+                : shown.refusedAt(refusal.at().atOffset(ZoneOffset.UTC)).refusedStatus(refusal.status());
     }
 
     /** The provider of the path, as the contract's Provider allows it, checked before anything is looked up. */
