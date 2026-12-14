@@ -195,14 +195,6 @@ public final class DatabaseModelKeys implements ModelKeys {
     }
 
     @Override
-    public Optional<Opened> open(String tenantId, String applicationId, String provider) {
-        return database.inTenantTx(tenantId, tx -> tx.query(FIND, row -> new Opened(row.string("model_key_id"),
-                unseal(tenantId, applicationId, provider, row.string("model_key_id"), row.string("master_key_id"),
-                        row.string("sealed"))), applicationId, provider))
-                .stream().findFirst();
-    }
-
-    @Override
     public Optional<InUse> read(String tenantId, String applicationId, String provider) {
         return database.inTenantTx(tenantId, tx -> tx.query(FIND, row -> inUse(tenantId, applicationId, provider, row),
                 applicationId, provider)).stream().findFirst();

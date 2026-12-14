@@ -42,6 +42,7 @@ import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -51,6 +52,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -425,11 +427,12 @@ class ModelsTest {
      * Point 53-5-4-3-1 through Anthropic's adapter: Claude's service refuses the application's key with a 401, as a key
      * revoked since it was placed, or with the 429 of the monthly spend limit. The gateway ends the answer there, as no
      * other model of jp's route goes with the key, and notes the key's refusal with the status the service answered.
-     * The call is metered as the tenant's, and nothing the service said reaches the log.
+     * The call is metered as the tenant's, and nothing the service said reaches the log. Point 53-5-4-3-2: the key, now
+     * read as refused, is not sent again, and the application's next answer fails at once.
      */
     @ParameterizedTest
     @CsvSource({"revoked, 401", "spent, 429"})
-    void claudeRefusingAnApplicationsKeyEndsItsAnswerAndTheRefusalIsNotedWithItsStatus(String kind, int status,
+    void claudeRefusingAnApplicationsKeyEndsItsAnswerAndTheKeyIsNotSentAgain(String kind, int status,
             CapturedOutput output) throws IOException {
         RegionPack jp = RegionPacks.read("jp");
         String tenantKey = FakeModelKeys.anthropic(kind, 5343);
@@ -457,7 +460,24 @@ class ModelsTest {
                     .containsExactly(tuple(CLAUDE, Metering.Payer.TENANT));
             assertThat(output).contains("The provider anthropic refused the application's own key mkey_placed with the"
                     + " status " + status + ", so the answer to the task customer_chat ends there, with no other model: the"
-                    + " refusal is noted").doesNotContain(tenantKey).doesNotContain("invalid x-api-key")
+                    + " refusal is noted");
+
+            Result next = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, "Hello")), () -> false,
+                    DataClass.PUBLIC, (Checked) gateway.checkInput(placing, Answers.TASK, "Hello"), "msg_2"),
+                    piece -> { });
+
+            assertThat(next).isEqualTo(new Gateway.Failed(0, new Usage(0, 0)));
+            assertThat(claude.received()).as("the key was not sent again").hasSize(1);
+            assertThat(api.received()).isEmpty();
+            assertThat(refusals).hasSize(1);
+            assertThat(metered).hasSize(1);
+            assertThat(output.getAll().lines().filter(line -> line.contains("No model answers"))).singleElement()
+                    .satisfies(line -> assertThat(line).contains(" WARN ").contains("No model answers the task"
+                            + " customer_chat, as its application pays for its calls with its own key(s), and their"
+                            + " provider refused {anthropic=the key mkey_placed at ").contains(", with the status "
+                            + status + "}: no model is called, with these keys or the platform's, until the application"
+                            + " places a key again"));
+            assertThat(output).doesNotContain(tenantKey).doesNotContain("invalid x-api-key")
                     .doesNotContain("monthly spend limit");
         }
     }
@@ -1080,34 +1100,38 @@ class ModelsTest {
         opened.forEach(Models.Adapters::close);
     }
 
-    /** The gateway's receipt for "Hello", as a request for it needs (M3-4-1). */
-    /** How a test reads an application's key for a provider. */
+    /** How a test gives an application's key in use for a provider, as placed. */
     @FunctionalInterface
-    private interface Reading {
-        Optional<ModelKeys.Opened> open(String tenantId, String applicationId, String provider);
+    private interface Placed {
+        Optional<ModelKeys.Opened> key(String tenantId, String applicationId, String provider);
     }
 
     /**
-     * The applications' keys as the reading gives them, whose refusals the gateway notes in the list given, as
-     * tenant/application, the key's ID and the status (point 53-5-4-3-1): each first refusal of a key says it was noted.
+     * The applications' keys in use as given, whose refusals the gateway notes in the list given, as
+     * tenant/application, the key's ID and the status (point 53-5-4-3-1). As the tenancy module's keys do, a key's
+     * first refusal says it was noted, and the key is read as refused from then on (point 53-5-4-3-2).
      */
-    private static RoutingGateway.Keys keys(Reading reading, List<String> refusals) {
+    private static RoutingGateway.Keys keys(Placed placed, List<String> refusals) {
+        Map<String, ModelKeys.Refusal> noted = new ConcurrentHashMap<>();
         return new RoutingGateway.Keys() {
             @Override
-            public Optional<ModelKeys.Opened> open(String tenantId, String applicationId, String provider) {
-                return reading.open(tenantId, applicationId, provider);
+            public Optional<ModelKeys.InUse> read(String tenantId, String applicationId, String provider) {
+                return placed.key(tenantId, applicationId, provider).map(key -> {
+                    ModelKeys.Refusal refusal = noted.get(tenantId + "/" + applicationId + " " + key.modelKeyId());
+                    return refusal == null ? key : new ModelKeys.Refused(key.modelKeyId(), refusal);
+                });
             }
 
             @Override
             public boolean markRefused(String tenantId, String applicationId, String modelKeyId, int status) {
-                String key = tenantId + "/" + applicationId + " " + modelKeyId + " ";
-                boolean first = refusals.stream().noneMatch(refusal -> refusal.startsWith(key));
-                refusals.add(key + status);
-                return first;
+                refusals.add(tenantId + "/" + applicationId + " " + modelKeyId + " " + status);
+                return noted.putIfAbsent(tenantId + "/" + applicationId + " " + modelKeyId,
+                        new ModelKeys.Refusal(Instant.now(), status)) == null;
             }
         };
     }
 
+    /** The gateway's receipt for "Hello", as a request for it needs (M3-4-1). */
     private static Checked hello(Gateway gateway) {
         return (Checked) gateway.checkInput(TestApi.CALLER, Answers.TASK, "Hello");
     }

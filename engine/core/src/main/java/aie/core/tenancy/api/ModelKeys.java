@@ -34,18 +34,11 @@ public interface ModelKeys {
     List<PlacedKey> list(Owner caller);
 
     /**
-     * The application's key in use for a provider, opened, with its ID, or empty when it has none. The gateway sends a
-     * call with it, and records the ID with the call (point 53-5-3-3). It opens a key that its provider refused too:
-     * {@link #read} tells such a key apart (point 53-5-4-2), and the gateway reads keys with it from point 53-5-4-3 on.
-     *
-     * @throws IllegalStateException for a key that does not open with the master key; the message never holds the key
-     */
-    Optional<Opened> open(String tenantId, String applicationId, String provider);
-
-    /**
      * The application's key in use for a provider, as an answer may go with it, or empty when it has none: opened,
      * with its ID; or, once its provider refused it (point 53-5-4), only its ID and how it was refused, as the key is
-     * used no more until the application places one again, so it is not opened.
+     * used no more until the application places one again, so it is not opened. The gateway reads an application's
+     * keys so before each of its answers: it sends the calls with an opened key, and records its ID with them (point
+     * 53-5-3-3), and a refused key fails the answer at once (point 53-5-4-3-2).
      *
      * @throws IllegalStateException for a key that does not open with the master key; the message never holds the key
      */

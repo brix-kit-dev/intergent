@@ -110,7 +110,7 @@ class ModelKeysTest {
     }
 
     private static Optional<String> opened(Owner owner, String provider) {
-        return keys.open(owner.tenantId(), owner.applicationId(), provider).map(opened -> opened.key().reveal());
+        return TestApi.opened(keys, owner.tenantId(), owner.applicationId(), provider);
     }
 
     /**
@@ -163,9 +163,9 @@ class ModelKeysTest {
         assertThat(placed.createdAt()).isNotNull();
         assertThat(keys.list(owner)).containsExactly(placed);
         assertThat(opensTo(owner, ANTHROPIC, key)).isTrue();
-        assertThat(keys.open(owner.tenantId(), owner.applicationId(), ANTHROPIC)).get()
+        assertThat(keys.read(owner.tenantId(), owner.applicationId(), ANTHROPIC)).get()
                 .as("opened with its ID, and printed without the key (point 53-5-3-3)")
-                .returns(placed.modelKeyId(), ModelKeys.Opened::modelKeyId)
+                .returns(placed.modelKeyId(), ModelKeys.InUse::modelKeyId)
                 .hasToString("Opened[modelKeyId=" + placed.modelKeyId() + ", key=<masked>]");
         assertThat(opened(owner, OPENAI)).isEmpty();
     }
@@ -215,7 +215,7 @@ class ModelKeysTest {
 
         assertThat(keys.list(owner)).containsExactly(placed);
         assertThat(opensTo(owner, ANTHROPIC, second)).isTrue();
-        assertThat(keys.open(owner.tenantId(), owner.applicationId(), ANTHROPIC).map(ModelKeys.Opened::modelKeyId))
+        assertThat(keys.read(owner.tenantId(), owner.applicationId(), ANTHROPIC).map(ModelKeys.InUse::modelKeyId))
                 .as("the ID of the key in use").contains(placed.modelKeyId());
         assertThat(rows(owner)).containsExactly(
                 ANTHROPIC + " " + first.last4() + " wiped ended",
@@ -312,7 +312,8 @@ class ModelKeysTest {
         PlacedKey placed = keys.place(owner, ANTHROPIC, key(14), ATTESTED);
         byte[] another = TestApi.sessionKey(19);
 
-        assertThatThrownBy(() -> new DatabaseModelKeys(database, another).open(owner.tenantId(), owner.applicationId(), ANTHROPIC))
+        assertThatThrownBy(() -> new DatabaseModelKeys(database, another)
+                .read(owner.tenantId(), owner.applicationId(), ANTHROPIC))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("The model key " + placed.modelKeyId() + " of application " + owner.applicationId()
                         + " was sealed by the master key " + masterKeyId(TestApi.MODEL_KEYS_MASTER_KEY) + ", not by this one, "
@@ -509,8 +510,6 @@ class ModelKeysTest {
         assertThat(read(owner, OPENAI)).isEmpty();
         assertThat(rows(owner)).containsExactly(ANTHROPIC + " " + key.last4() + " sealed in use");
         assertThat(refusals(owner)).containsExactly(placed.modelKeyId() + " in use 401");
-        assertThat(opensTo(owner, ANTHROPIC, key)).as("open opens it still, until the gateway reads keys with read")
-                .isTrue();
     }
 
     /** A refused key is read without being opened: a master key that did not seal it reads it all the same. */
@@ -665,7 +664,10 @@ class ModelKeysTest {
         }
     }
 
-    /** Point 53-3 with 53-5-4-2: the rewrap seals a refused key again, as any key in use, and leaves it refused. */
+    /**
+     * Point 53-3 with 53-5-4-2: the rewrap seals a refused key again, as any key in use, and leaves it refused. Though
+     * no one opens it, it is sealed whole, as the next change of the master key opens each key in use to seal it again.
+     */
     @Test
     void theRewrapSealsARefusedKeyAgainAndLeavesItRefused() throws Exception {
         Owner owner = newApplication();
@@ -681,7 +683,9 @@ class ModelKeysTest {
         DatabaseModelKeys after = new DatabaseModelKeys(database, NEW_MASTER_KEY);
         assertThat(after.read(owner.tenantId(), owner.applicationId(), ANTHROPIC))
                 .contains(new ModelKeys.Refused(placed.modelKeyId(), refusal));
-        assertThat(opensTo(after, owner, ANTHROPIC, key)).isTrue();
+        assertThat(new DatabaseModelKeys(database, OTHER_MASTER_KEY, NEW_MASTER_KEY).rewrap().keys())
+                .as("the next change of the master key opens it").isEqualTo(1);
+        assertThat(sealedBy(owner)).containsExactly("anthropic " + masterKeyId(OTHER_MASTER_KEY));
     }
 
     /** The ID of the master key that seals each key in use of the application, by provider, as the superuser reads it. */
@@ -704,8 +708,8 @@ class ModelKeysTest {
     }
 
     private static boolean opensTo(ModelKeys store, Owner owner, String provider, ModelKey key) {
-        return store.open(owner.tenantId(), owner.applicationId(), provider).map(opened -> opened.key().reveal())
-                .map(key.reveal()::equals).orElse(false);
+        return TestApi.opened(store, owner.tenantId(), owner.applicationId(), provider).map(key.reveal()::equals)
+                .orElse(false);
     }
 
     /** Point 53-3: while the master key changes, the one before it opens the keys it sealed, and seals none. */
@@ -736,7 +740,7 @@ class ModelKeysTest {
         PlacedKey placed = keys.place(owner, ANTHROPIC, key(42), ATTESTED);
 
         assertThatThrownBy(() -> new DatabaseModelKeys(database, NEW_MASTER_KEY, OTHER_MASTER_KEY)
-                .open(owner.tenantId(), owner.applicationId(), ANTHROPIC))
+                .read(owner.tenantId(), owner.applicationId(), ANTHROPIC))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("The model key " + placed.modelKeyId() + " of application " + owner.applicationId()
                         + " was sealed by the master key " + masterKeyId(TestApi.MODEL_KEYS_MASTER_KEY) + ", not by this one, "

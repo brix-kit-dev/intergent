@@ -75,9 +75,11 @@ import org.slf4j.MDC;
  * breakers, and its metering, span and metrics say that the tenant pays, its audit entries name the key by its ID, and
  * the log tells the answer's keys by their IDs, never a key. A key that cannot be read ends the answer before any model
  * is asked. A call whose provider refused the application's key ends the answer there, with no other model, of that
- * provider or another, and the key's first refusal is noted with the status the provider answered (point 53-5-4-3). An
- * application that placed none, and every application of a gateway given no keys to read, has its calls go with the
- * platform's key, which the platform pays for (point 53-5-3-1).
+ * provider or another, and the key's first refusal is noted with the status the provider answered (point 53-5-4-3-1).
+ * From then on, the key is read as refused, and each answer of its application fails at once, with no call, until the
+ * application places a key again (point 53-5-4-3-2). An application that placed none, and every application of a
+ * gateway given no keys to read, has its calls go with the platform's key, which the platform pays for (point
+ * 53-5-3-1).
  *
  * <p>It also checks the keys that applications bring (point 53-4-2-1), each with the adapter of its provider's deployment
  * whose models take a tenant's key, within 10 s. A check holds one of the tenant's places while it is under way, as a
@@ -179,8 +181,8 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      *
      * @param keyCheckers the adapter that checks a tenant's key for each provider that takes one, by the provider: the
      *     name of the adapter of its models in the region pack, such as anthropic
-     * @param keys where an application's key in use for one of those providers is read, and its refusal noted: the
-     *     role's {@link ModelKeys}, by {@link Keys#of}
+     * @param keys where an application's key in use for one of those providers is read, opened or refused, and its
+     *     refusal noted: the role's {@link ModelKeys}, by {@link Keys#of}
      */
     public RoutingGateway(Map<String, Model> models, Map<String, ModelPort.KeyChecker> keyCheckers, Keys keys,
             Map<String, Route> routes, Checks checks, Audit audit, Metering metering, Budgets budgets, TelemetryPort telemetry,
@@ -355,10 +357,18 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * class and that one of its keys may call alone, each call with that key, and none of the platform's; the log tells
      * the keys by their IDs and the models, and with no such model, the answer fails at once, with no call. A call
      * whose provider refused such a key ends the answer as it ended, with no retry and no other model, once the key's
-     * refusal is noted, as {@link #refused} says (point 53-5-4-3).
+     * refusal is noted, as {@link #refused} says (point 53-5-4-3-1). A key read as refused, as its refusal was noted
+     * before, fails the answer at once, with no call, and the log tells the key by its ID, when its provider refused it
+     * and with which status (point 53-5-4-3-2).
      */
     private Result answer(Request request, Output output, Route route, Receipt question) {
         Paying paying = paying(question.caller);
+        if (paying.refused()) {
+            LOG.warn("No model answers the task {}, as its application pays for its calls with its own key(s), and"
+                    + " their provider refused {}: no model is called, with these keys or the platform's, until the"
+                    + " application places a key again", request.task(), paying.refusals());
+            return new Failed(0, new Usage(0, 0));
+        }
         List<String> candidates = paying.usable(taking(route, request.dataClass()));
         if (paying.own()) {
             if (candidates.isEmpty()) {
@@ -880,38 +890,55 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     }
 
     /**
-     * The models of the route that take this class, in its order of preference (blueprint 8.2, M3-3-2): the first answers,
-     * and the others are its fallbacks, in that order (M3-12-1). A request's class is never above the task's ceiling, so
-     * there is always one.
-     */
-    /**
      * Who pays for an answer's calls (point 53-5-3-3): the application's own key for each provider it placed one for among
-     * those the gateway reads, opened, read once before the answer. Each read happens in its own transaction; one that
-     * fails reaches the caller, and no model is asked.
+     * those the gateway reads, read once before the answer: opened, or refused by its provider, which is not opened
+     * (point 53-5-4-3-2). Each read happens in its own transaction; one that fails reaches the caller, and no model is
+     * asked.
      */
     private Paying paying(Caller caller) {
         Map<String, ModelKeys.Opened> opened = new TreeMap<>();
+        Map<String, ModelKeys.Refused> refused = new TreeMap<>();
         for (String provider : tenantKeyProviders) {
-            keys.open(caller.tenantId(), caller.applicationId(), provider).ifPresent(key -> opened.put(provider, key));
+            keys.read(caller.tenantId(), caller.applicationId(), provider).ifPresent(key -> {
+                switch (key) {
+                    case ModelKeys.Opened open -> opened.put(provider, open);
+                    case ModelKeys.Refused refusal -> refused.put(provider, refusal);
+                }
+            });
         }
-        return new Paying(opened);
+        return new Paying(opened, refused);
     }
 
     /**
      * The application's own keys an answer goes with, by provider (point 53-5-3-3), or none, when the platform pays for its
-     * calls.
+     * calls; and those of its keys that their provider refused, which no answer goes with (point 53-5-4-3-2).
      */
     private final class Paying {
 
         private final Map<String, ModelKeys.Opened> byProvider;
+        private final Map<String, ModelKeys.Refused> refused;
 
-        Paying(Map<String, ModelKeys.Opened> byProvider) {
+        Paying(Map<String, ModelKeys.Opened> byProvider, Map<String, ModelKeys.Refused> refused) {
             this.byProvider = Map.copyOf(byProvider);
+            this.refused = Map.copyOf(refused);
         }
 
         /** Whether the application pays for its own calls, with a key of its own. */
         boolean own() {
             return !byProvider.isEmpty();
+        }
+
+        /** Whether the provider of a key of the application's own refused it, so that no answer goes with its keys. */
+        boolean refused() {
+            return !refused.isEmpty();
+        }
+
+        /** The refused keys by provider, as the log tells them: each by its ID, when it was refused, and how. */
+        Map<String, String> refusals() {
+            Map<String, String> told = new TreeMap<>();
+            refused.forEach((provider, key) -> told.put(provider, "the key " + key.modelKeyId() + " at "
+                    + key.refusal().at() + ", with the status " + key.refusal().status()));
+            return told;
         }
 
         /** The keys' IDs by provider, as the log names them: never a key. */
@@ -945,6 +972,11 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         }
     }
 
+    /**
+     * The models of the route that take this class, in its order of preference (blueprint 8.2, M3-3-2): the first answers,
+     * and the others are its fallbacks, in that order (M3-12-1). A request's class is never above the task's ceiling, so
+     * there is always one.
+     */
     private List<String> taking(Route route, DataClass dataClass) {
         return route.models().stream().filter(model -> models.get(model).maxDataClass().compareTo(dataClass) >= 0).toList();
     }
@@ -1137,7 +1169,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         /** No application has a key of its own: every call goes with the platform's key, so no refusal is noted. */
         Keys NONE = new Keys() {
             @Override
-            public Optional<ModelKeys.Opened> open(String tenantId, String applicationId, String provider) {
+            public Optional<ModelKeys.InUse> read(String tenantId, String applicationId, String provider) {
                 return Optional.empty();
             }
 
@@ -1148,12 +1180,13 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         };
 
         /**
-         * The application's key in use for the provider, opened, with its ID, or empty when it has none.
+         * The application's key in use for the provider, with its ID, or empty when it has none: opened, or, once its
+         * provider refused it, only how it was refused, as it is not opened (point 53-5-4-3-2): {@link ModelKeys#read}.
          *
          * @throws RuntimeException when it cannot be read, such as a key that the master key does not open; the message
          *     never holds the key
          */
-        Optional<ModelKeys.Opened> open(String tenantId, String applicationId, String provider);
+        Optional<ModelKeys.InUse> read(String tenantId, String applicationId, String provider);
 
         /**
          * Notes that the provider refused the application's key when a model was called with it, with the status it
@@ -1169,8 +1202,8 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
             Objects.requireNonNull(keys, "The gateway reads the applications' own keys from the tenancy module's");
             return new Keys() {
                 @Override
-                public Optional<ModelKeys.Opened> open(String tenantId, String applicationId, String provider) {
-                    return keys.open(tenantId, applicationId, provider);
+                public Optional<ModelKeys.InUse> read(String tenantId, String applicationId, String provider) {
+                    return keys.read(tenantId, applicationId, provider);
                 }
 
                 @Override

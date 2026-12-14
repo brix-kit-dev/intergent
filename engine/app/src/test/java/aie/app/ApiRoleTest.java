@@ -2750,7 +2750,7 @@ class ApiRoleTest {
 
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT master_key_id FROM engine.tenancy_model_keys WHERE tenant_id = '"
                 + tenant + "'")).containsExactly(TenantKeyProbe.masterKeyId(TestApi.MODEL_KEYS_MASTER_KEY));
-        assertThat(modelKeys.open(tenant, application, "anthropic").map(opened -> opened.key().reveal()).map(key.reveal()::equals))
+        assertThat(TestApi.opened(modelKeys, tenant, application, "anthropic").map(key.reveal()::equals))
                 .contains(true);
     }
 
@@ -2779,11 +2779,9 @@ class ApiRoleTest {
             ModelKeys modelKeys = changing.getBean(ModelKeys.class);
             modelKeys.place(owner, "openai", after, "2026-12-08");
 
-            assertThat(modelKeys.open(tenant, application, "anthropic").map(opened -> opened.key().reveal())
-                    .map(before.reveal()::equals))
+            assertThat(TestApi.opened(modelKeys, tenant, application, "anthropic").map(before.reveal()::equals))
                     .contains(true);
-            assertThat(modelKeys.open(tenant, application, "openai").map(opened -> opened.key().reveal())
-                    .map(after.reveal()::equals))
+            assertThat(TestApi.opened(modelKeys, tenant, application, "openai").map(after.reveal()::equals))
                     .contains(true);
             String id = JSON.readValue(startConversation(caller.key(), "changing-1", "{\"external_user_id\":\"host-user-1\"}")
                     .body(), Conversation.class).getId();

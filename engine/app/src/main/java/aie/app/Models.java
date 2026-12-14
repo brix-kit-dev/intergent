@@ -222,11 +222,13 @@ final class Models {
      * its contract lets it take, and its routes, behind the trust layer's checks and with its audit. It checks a tenant's
      * key for each provider that takes one with that provider's adapter among those given (point 53-4-2-1). Before an
      * answer, it reads the application's key in use for each of those providers, and an application that placed one has
-     * its answer go with it, to the models whose paid_by names a tenant alone (point 53-5-3-3, ADR-0002).
+     * its answer go with it, to the models whose paid_by names a tenant alone (point 53-5-3-3, ADR-0002). A key that
+     * its provider refused ends the answer, and fails each answer after it, until the application places a key again
+     * (point 53-5-4-3).
      *
      * @param adapters the adapters of the models the pack's routes use, from {@link #adapters}
-     * @param keys where an application's key in use for a provider is read: the role's {@link
-     *     aie.core.tenancy.api.ModelKeys#open}
+     * @param keys where an application's key in use for a provider is read, and its refusal noted: the role's {@link
+     *     aie.core.tenancy.api.ModelKeys}, by {@link RoutingGateway.Keys#of}
      * @param audit the trust layer's audit, which the gateway adds its entries to (M3-5-1): the role's database
      * @param metering where the gateway records what each call used and cost (M3-6-1): the role's database
      * @param budgets where the gateway asks a tenant's monthly budget before it checks its text (M3-6-2)

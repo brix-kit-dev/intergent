@@ -27,6 +27,7 @@ import aie.ports.ModelPort;
 import aie.ports.TelemetryPort;
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -51,6 +52,8 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
  * models of the route that the key may call alone, and never to one only the platform's key calls; it records that the
  * tenant pays, and the key by its ID, never the key. An application without a key answers as before, with the platform's.
  * Point 53-5-4-3-1: a call whose provider refused the application's key ends its answer, and the refusal is noted.
+ * Point 53-5-4-3-2: from then on, the key is read as refused, and each answer of its application fails at once, with no
+ * call, until the application places a key again.
  */
 @ExtendWith(OutputCaptureExtension.class)
 class OwnKeysTest {
@@ -74,6 +77,11 @@ class OwnKeysTest {
     /** Its key for the other provider. */
     private static final String OTHER_KEY = "other-" + "key-".repeat(6);
     private static final String OTHER_KEY_ID = "mkey_01KCV3T5ZJ8Q9M4N2B7XWD6HRB";
+    /** The key the application places for anthropic once its first one was refused. */
+    private static final String NEW_KEY = "sk-" + "ant-api03-" + "placed".repeat(8);
+    private static final String NEW_KEY_ID = "mkey_01KCV3T5ZJ8Q9M4N2B7XWD6HRC";
+    /** When the refusals noted here were noted. */
+    private static final Instant NOTED_AT = Instant.parse("2026-12-14T05:00:00Z");
     private static final ModelSpec.Price PRICE = new ModelSpec.Price(new BigDecimal("3"), new BigDecimal("15"));
     private static final ModelPort.Result DONE = new ModelPort.Completed(new ModelPort.Usage(5, 2));
     private static final ModelPort.Result DOWN = new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "down", 0,
@@ -113,8 +121,8 @@ class OwnKeysTest {
     private final List<String> calls = new CopyOnWriteArrayList<>();
     /** The reads of an application's key, as tenant/application/provider, in order. */
     private final List<String> reads = new CopyOnWriteArrayList<>();
-    /** The keys placed, by tenant/application/provider. */
-    private final Map<String, ModelKeys.Opened> placed = new ConcurrentHashMap<>();
+    /** The keys in use, by tenant/application/provider: opened, or refused, once a refusal of the key was noted. */
+    private final Map<String, ModelKeys.InUse> placed = new ConcurrentHashMap<>();
     /** What a read throws instead, while a test says so. */
     private volatile RuntimeException unreadable;
     /** The refusals the gateway noted, as tenant/application, the key's ID and the status, in order. */
@@ -138,12 +146,13 @@ class OwnKeysTest {
         }
     };
     /**
-     * Where the gateway reads the applications' keys, and notes their refusals: each is noted here, and only a key's
-     * first refusal says it was noted, as the tenancy module's {@link ModelKeys#markRefused} does.
+     * Where the gateway reads the applications' keys, and notes their refusals, as the tenancy module's {@link
+     * ModelKeys} do: each refusal is noted here, and only the first of a key in use says it was noted, as the key is
+     * read as refused from then on.
      */
     private final RoutingGateway.Keys keys = new RoutingGateway.Keys() {
         @Override
-        public Optional<ModelKeys.Opened> open(String tenantId, String applicationId, String provider) {
+        public Optional<ModelKeys.InUse> read(String tenantId, String applicationId, String provider) {
             reads.add(tenantId + "/" + applicationId + "/" + provider);
             if (unreadable != null) {
                 throw unreadable;
@@ -153,13 +162,19 @@ class OwnKeysTest {
 
         @Override
         public boolean markRefused(String tenantId, String applicationId, String modelKeyId, int status) {
-            String key = tenantId + "/" + applicationId + " " + modelKeyId + " ";
-            boolean first = refusals.stream().noneMatch(refusal -> refusal.startsWith(key));
-            refusals.add(key + status);
+            refusals.add(tenantId + "/" + applicationId + " " + modelKeyId + " " + status);
             if (unnoted != null) {
                 throw unnoted;
             }
-            return first;
+            for (Map.Entry<String, ModelKeys.InUse> inUse : placed.entrySet()) {
+                if (inUse.getKey().startsWith(tenantId + "/" + applicationId + "/")
+                        && inUse.getValue() instanceof ModelKeys.Opened opened
+                        && opened.modelKeyId().equals(modelKeyId)) {
+                    return placed.replace(inUse.getKey(), opened, new ModelKeys.Refused(modelKeyId,
+                            new ModelKeys.Refusal(NOTED_AT, status)));
+                }
+            }
+            return false;
         }
     };
     /** The breakers' clock, in nanoseconds. */
@@ -168,6 +183,12 @@ class OwnKeysTest {
     /** The application of {@link #CALLER} places its key for the provider. */
     private void place(String provider, String key, String keyId) {
         placed.put(CALLER.tenantId() + "/" + CALLER.applicationId() + "/" + provider, new ModelKeys.Opened(keyId, ModelKey.of(key)));
+    }
+
+    /** The key of the application of {@link #CALLER} for the provider, which the provider refused with this status. */
+    private void placeRefused(String provider, String keyId, int status) {
+        placed.put(CALLER.tenantId() + "/" + CALLER.applicationId() + "/" + provider,
+                new ModelKeys.Refused(keyId, new ModelKeys.Refusal(NOTED_AT, status)));
     }
 
     /** A call whose provider refused its key with this status, as an adapter gives it (point 53-5-4-1). */
@@ -181,8 +202,9 @@ class OwnKeysTest {
         if (request.key() == null) {
             return "the platform's key";
         }
-        return KEY.equals(request.key().reveal()) ? "its key" : OTHER_KEY.equals(request.key().reveal()) ? "its other key"
-                : "another key";
+        String key = request.key().reveal();
+        return KEY.equals(key) ? "its key" : OTHER_KEY.equals(key) ? "its other key"
+                : NEW_KEY.equals(key) ? "its new key" : "another key";
     }
 
     /** A model that notes each call and answers "Hi." or ends as the script says for the call. */
@@ -238,6 +260,13 @@ class OwnKeysTest {
 
     private static Result answer(Gateway gateway) {
         return answer(gateway, CALLER, DataClass.PUBLIC);
+    }
+
+    /** The one line of the log that holds this text. */
+    private static String lineWith(CapturedOutput output, String text) {
+        List<String> lines = output.getAll().lines().filter(line -> line.contains(text)).toList();
+        assertThat(lines).as("the lines that hold: " + text).hasSize(1);
+        return lines.getFirst();
     }
 
     /** The audit's entries as event, model and key ID. */
@@ -367,30 +396,122 @@ class OwnKeysTest {
     }
 
     /**
-     * Until the gateway reads a key's refusal before an answer (point 53-5-4-3-2), the next answer still goes with the
-     * key, and its refusal ends that answer too, while the key keeps its first refusal; the log says which it was.
+     * Point 53-5-4-3-2: once its refusal is noted, the key is read as refused, and the next answer of its application
+     * fails at once, with no call, with the key or the platform's: nothing is audited, metered or counted, and the log
+     * tells the key by its ID, when its provider refused it and with which status, and that the application places a
+     * key again. Once it has, its answers go with the new key.
      */
     @Test
-    void aKeyRefusedAgainKeepsItsFirstRefusal(CapturedOutput output) {
+    void aRefusedKeyIsNotCalledAgainUntilItsApplicationPlacesAKeyAgain(CapturedOutput output) {
         place(ANTHROPIC, KEY, KEY_ID);
-        Gateway gateway = gateway(models(request -> REFUSED_KEY, request -> DONE), route(CLAUDE, BACKUP));
+        Gateway gateway = gateway(models(request -> "its key".equals(keyOf(request)) ? REFUSED_KEY : DONE,
+                request -> DONE), route(PLATFORMS, CLAUDE, BACKUP));
 
         assertThat(answer(gateway)).isEqualTo(new Failed(0, new Usage(0, 0)));
         assertThat(answer(gateway)).isEqualTo(new Failed(0, new Usage(0, 0)));
 
-        assertThat(calls).containsExactly(CLAUDE + " with its key", CLAUDE + " with its key");
-        assertThat(refusals).containsExactly("ten_a/app_a " + KEY_ID + " 401", "ten_a/app_a " + KEY_ID + " 401");
-        assertThat(output.getAll().lines().filter(line -> line.contains("refused the application's own key " + KEY_ID)))
-                .hasSize(2).satisfiesExactly(
-                        first -> assertThat(first).endsWith("with no other model: the refusal is noted"),
-                        second -> assertThat(second).endsWith("with no other model: a refusal of the key was noted"
-                                + " before, or it is no longer in use"));
+        assertThat(calls).containsExactly(CLAUDE + " with its key");
+        assertThat(refusals).containsExactly("ten_a/app_a " + KEY_ID + " 401");
+        assertThat(entries()).containsExactly("model_called anthropic/claude " + KEY_ID,
+                "failed anthropic/claude " + KEY_ID);
+        assertThat(metered).hasSize(1);
+        assertThat(telemetry.spans).hasSize(1);
+        assertThat(telemetry.counted).hasSize(1);
+        assertThat(lineWith(output, "No model answers")).contains(" WARN ").contains("No model answers the task chat,"
+                + " as its application pays for its calls with its own key(s), and their provider refused"
+                + " {anthropic=the key " + KEY_ID + " at 2026-12-14T05:00:00Z, with the status 401}: no model is"
+                + " called, with these keys or the platform's, until the application places a key again");
+        assertThat(output).doesNotContain(KEY);
+
+        place(ANTHROPIC, NEW_KEY, NEW_KEY_ID);
+
+        assertThat(answer(gateway)).isEqualTo(new Completed(new Usage(5, 2)));
+        assertThat(calls).containsExactly(CLAUDE + " with its key", CLAUDE + " with its new key");
+        assertThat(entries()).endsWith("model_called anthropic/claude " + NEW_KEY_ID,
+                "completed anthropic/claude " + NEW_KEY_ID);
+    }
+
+    /**
+     * A key read as refused, as its refusal was noted on another instance, or before the engine started, fails the
+     * answer at once too (point 53-5-4-3-2): no call, no entry, no use, no refusal noted again. The answer gives back
+     * its place among the tenant's calls.
+     */
+    @Test
+    void aKeyReadAsRefusedFailsTheAnswerAtOnceWithNoCall(CapturedOutput output) {
+        placeRefused(ANTHROPIC, KEY_ID, 403);
+        Gateway gateway = gateway(answering(), route(PLATFORMS, CLAUDE), 1);
+
+        assertThat(answer(gateway)).isEqualTo(new Failed(0, new Usage(0, 0)));
+
+        assertThat(reads).containsExactly("ten_a/app_a/anthropic", "ten_a/app_a/other");
+        assertThat(calls).isEmpty();
+        assertThat(refusals).isEmpty();
+        assertThat(audited).isEmpty();
+        assertThat(metered).isEmpty();
+        assertThat(telemetry.spans).isEmpty();
+        assertThat(telemetry.counted).isEmpty();
+        assertThat(lineWith(output, "No model answers")).contains(" WARN ").contains("their provider refused"
+                + " {anthropic=the key " + KEY_ID + " at 2026-12-14T05:00:00Z, with the status 403}: no model is"
+                + " called");
+        assertThat(output).doesNotContain("The answer to the task chat goes with");
+
+        place(ANTHROPIC, KEY, NEW_KEY_ID);
+
+        assertThat(answer(gateway)).as("the tenant's one place is free again")
+                .isEqualTo(new Completed(new Usage(5, 2)));
+        assertThat(calls).containsExactly(CLAUDE + " with its key");
+    }
+
+    /**
+     * With keys for two providers, one read as refused fails the answer at once, though the other's might answer it, as
+     * a refusal during an answer ends it (point 53-5-4-3-1): an answer goes with all of its application's keys, none of
+     * them refused, or with none. The log tells the refused key alone.
+     */
+    @Test
+    void aKeyOfAnotherProviderReadAsRefusedFailsTheAnswerThoughThisProvidersKeyMightAnswer(CapturedOutput output) {
+        place(ANTHROPIC, KEY, KEY_ID);
+        placeRefused(OTHER, OTHER_KEY_ID, 401);
+        Gateway gateway = gateway(answering(), route(CLAUDE, PLATFORMS));
+
+        assertThat(answer(gateway)).isEqualTo(new Failed(0, new Usage(0, 0)));
+
+        assertThat(calls).isEmpty();
+        assertThat(lineWith(output, "No model answers")).contains(" WARN ").contains("their provider refused {other=the"
+                + " key " + OTHER_KEY_ID + " at 2026-12-14T05:00:00Z, with the status 401}: no model is called");
+        assertThat(output).doesNotContain(KEY_ID).doesNotContain(OTHER_KEY);
+    }
+
+    /**
+     * A key replaced while a call with it is under way is no longer in use when its provider refuses it, so the refusal
+     * is not noted, and the log says so; the answer ends all the same, and the next goes with the new key.
+     */
+    @Test
+    void aKeyReplacedDuringItsRefusedCallIsNotNotedAndTheNextAnswerGoesWithTheNewKey(CapturedOutput output) {
+        place(ANTHROPIC, KEY, KEY_ID);
+        Gateway gateway = gateway(models(request -> {
+            if (!"its key".equals(keyOf(request))) {
+                return DONE;
+            }
+            place(ANTHROPIC, NEW_KEY, NEW_KEY_ID);
+            return REFUSED_KEY;
+        }, request -> DONE), route(CLAUDE, BACKUP));
+
+        assertThat(answer(gateway)).isEqualTo(new Failed(0, new Usage(0, 0)));
+        assertThat(answer(gateway)).isEqualTo(new Completed(new Usage(5, 2)));
+
+        assertThat(calls).containsExactly(CLAUDE + " with its key", CLAUDE + " with its new key");
+        assertThat(refusals).containsExactly("ten_a/app_a " + KEY_ID + " 401");
+        assertThat(output).contains(" WARN ").contains("The provider anthropic refused the application's own key "
+                + KEY_ID + " with the status 401, so the answer to the task chat ends there, with no other model: a"
+                + " refusal of the key was noted before, or it is no longer in use").doesNotContain("No model answers")
+                .doesNotContain(KEY);
     }
 
     /**
      * A refusal that cannot be noted, as when the database is down, goes to the log at ERROR, with the key's ID and the
      * status, so that this line keeps it, as an audit entry or a use that cannot be recorded does; the answer ends all
-     * the same, with no other model.
+     * the same, with no other model. The key, not noted as refused, is read as before, so the next answer calls with
+     * it.
      */
     @Test
     void aRefusalThatCannotBeNotedGoesToTheLogAndTheAnswerEndsAllTheSame(CapturedOutput output) {
@@ -406,6 +527,12 @@ class OwnKeysTest {
                 + " refusal could not be noted, so this line keeps it")
                 .contains("java.lang.IllegalStateException: The database is down")
                 .doesNotContain("the refusal is noted").doesNotContain(KEY);
+        unnoted = null;
+
+        assertThat(answer(gateway)).isEqualTo(new Failed(0, new Usage(0, 0)));
+        assertThat(calls).containsExactly(CLAUDE + " with its key", CLAUDE + " with its key");
+        assertThat(refusals).containsExactly("ten_a/app_a " + KEY_ID + " 401", "ten_a/app_a " + KEY_ID + " 401");
+        assertThat(output).contains("with no other model: the refusal is noted");
     }
 
     /**
@@ -427,11 +554,13 @@ class OwnKeysTest {
 
     /**
      * A refused key's calls count in no breaker, as before (point 53-5-3-2): the key's provider refused it, and its
-     * model did not fail. Once the key is taken again, its next answer goes to the model as ever.
+     * model did not fail. Its calls go on while no refusal of it can be noted, as when the database is down; once its
+     * provider takes it again, its next answer goes to the model as ever.
      */
     @Test
     void aRefusedKeysCallsOpenNoBreaker(CapturedOutput output) {
         place(ANTHROPIC, KEY, KEY_ID);
+        unnoted = new IllegalStateException("The database is down");
         AtomicBoolean refusing = new AtomicBoolean(true);
         Gateway gateway = gateway(models(request -> refusing.get() ? REFUSED_KEY : DONE, request -> DONE),
                 route(CLAUDE, BACKUP));
@@ -584,17 +713,22 @@ class OwnKeysTest {
     }
 
     /**
-     * The tenancy module's keys, as the api hands them to the gateway (point 53-5-4-3-1): read by their open, and noted
-     * as refused by their markRefused, which says whether it noted the refusal. No keys read none and note nothing.
+     * The tenancy module's keys, as the api hands them to the gateway (point 53-5-4-3): read, opened or refused, by
+     * their read, and noted as refused by their markRefused, which says whether it noted the refusal. No keys read none
+     * and note nothing.
      */
     @Test
     void theTenancyModulesKeysAreReadAndNotedAsRefusedThroughKeysOf() {
         List<String> asked = new ArrayList<>();
+        ModelKeys.Refused refused = new ModelKeys.Refused(OTHER_KEY_ID, new ModelKeys.Refusal(NOTED_AT, 403));
         ModelKeys tenancy = new ModelKeys() {
             @Override
-            public Optional<Opened> open(String tenantId, String applicationId, String provider) {
-                asked.add("open " + tenantId + "/" + applicationId + "/" + provider);
-                return Optional.of(new Opened(KEY_ID, ModelKey.of(KEY)));
+            public Optional<InUse> read(String tenantId, String applicationId, String provider) {
+                asked.add("read " + tenantId + "/" + applicationId + "/" + provider);
+                if (ANTHROPIC.equals(provider)) {
+                    return Optional.of(new Opened(KEY_ID, ModelKey.of(KEY)));
+                }
+                return Optional.of(refused);
             }
 
             @Override
@@ -617,20 +751,17 @@ class OwnKeysTest {
             public List<PlacedKey> list(Owner caller) {
                 throw new UnsupportedOperationException("The gateway lists no keys");
             }
-
-            @Override
-            public Optional<InUse> read(String tenantId, String applicationId, String provider) {
-                throw new UnsupportedOperationException("The gateway opens the keys it reads until point 53-5-4-3-2");
-            }
         };
         RoutingGateway.Keys keys = RoutingGateway.Keys.of(tenancy);
 
-        assertThat(keys.open("ten_a", "app_a", ANTHROPIC)).map(ModelKeys.Opened::modelKeyId).contains(KEY_ID);
+        assertThat(keys.read("ten_a", "app_a", ANTHROPIC)).get().isInstanceOf(ModelKeys.Opened.class)
+                .returns(KEY_ID, ModelKeys.InUse::modelKeyId);
+        assertThat(keys.read("ten_a", "app_a", OTHER)).containsSame(refused);
         assertThat(keys.markRefused("ten_a", "app_a", KEY_ID, 401)).isTrue();
         assertThat(keys.markRefused("ten_a", "app_a", KEY_ID, 429)).isFalse();
-        assertThat(asked).containsExactly("open ten_a/app_a/anthropic", "mark refused ten_a/app_a " + KEY_ID + " 401",
-                "mark refused ten_a/app_a " + KEY_ID + " 429");
-        assertThat(RoutingGateway.Keys.NONE.open("ten_a", "app_a", ANTHROPIC)).isEmpty();
+        assertThat(asked).containsExactly("read ten_a/app_a/anthropic", "read ten_a/app_a/other",
+                "mark refused ten_a/app_a " + KEY_ID + " 401", "mark refused ten_a/app_a " + KEY_ID + " 429");
+        assertThat(RoutingGateway.Keys.NONE.read("ten_a", "app_a", ANTHROPIC)).isEmpty();
         assertThat(RoutingGateway.Keys.NONE.markRefused("ten_a", "app_a", KEY_ID, 401)).isFalse();
         assertThatThrownBy(() -> RoutingGateway.Keys.of(null)).isInstanceOf(NullPointerException.class)
                 .hasMessage("The gateway reads the applications' own keys from the tenancy module's");

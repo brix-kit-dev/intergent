@@ -171,8 +171,8 @@ class ModelKeysControllerTest {
 
     /** The stand-in's key in use for the provider, compared here so that no failure prints it. */
     private static boolean inUse(Owner owner, String provider, String key) {
-        return TestApi.MODEL_KEYS.open(owner.tenantId(), owner.applicationId(), provider).map(opened -> opened.key().reveal())
-                .map(key::equals).orElse(false);
+        return TestApi.opened(TestApi.MODEL_KEYS, owner.tenantId(), owner.applicationId(), provider).map(key::equals)
+                .orElse(false);
     }
 
     /**
@@ -274,7 +274,7 @@ class ModelKeysControllerTest {
         assertThat(removed.statusCode()).isEqualTo(204);
         assertThat(removed.body()).isEmpty();
         assertThat(page(list("")).getData()).isEmpty();
-        assertThat(TestApi.MODEL_KEYS.open("ten_test", "app_test", ANTHROPIC)).isEmpty();
+        assertThat(TestApi.MODEL_KEYS.read("ten_test", "app_test", ANTHROPIC)).isEmpty();
         assertThat(problem(remove(ANTHROPIC), 404).getCode()).isEqualTo("not_found");
     }
 

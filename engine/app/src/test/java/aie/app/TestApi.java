@@ -154,6 +154,16 @@ final class TestApi {
     /** The applications' own model keys of the web layer without a database (point 53-2-2). */
     static final StandInModelKeys MODEL_KEYS = new StandInModelKeys();
 
+    /**
+     * The application's key in use for the provider, as read and opened, or empty when it has none, or when its
+     * provider refused it, as such a key is not opened (point 53-5-4-2). Tests compare it with the key they placed, so
+     * that no failure prints it.
+     */
+    static Optional<String> opened(ModelKeys keys, String tenantId, String applicationId, String provider) {
+        return keys.read(tenantId, applicationId, provider).filter(ModelKeys.Opened.class::isInstance)
+                .map(key -> ((ModelKeys.Opened) key).key().reveal());
+    }
+
     /** The providers the tests' pack takes a tenant's key for, as the api finds them in its pack: anthropic alone. */
     static final ModelKeyProviders TENANT_KEY_PROVIDERS = RegionPacks.read(REGION).tenantKeyProviders()::contains;
 
@@ -198,12 +208,6 @@ final class TestApi {
                     .map(placed -> placed.getValue().shown())
                     .sorted(Comparator.comparing(PlacedKey::provider).reversed())
                     .toList();
-        }
-
-        @Override
-        public Optional<Opened> open(String tenantId, String applicationId, String provider) {
-            return Optional.ofNullable(inUse.get(at(tenantId, applicationId, provider)))
-                    .map(placed -> new Opened(placed.shown().modelKeyId(), placed.key()));
         }
 
         @Override
