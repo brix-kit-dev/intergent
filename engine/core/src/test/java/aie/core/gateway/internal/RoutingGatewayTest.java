@@ -1810,7 +1810,7 @@ class RoutingGatewayTest {
         for (ModelPort.Failed.Kind kind : ModelPort.Failed.Kind.values()) {
             calls.clear();
             Gateway gateway = new RoutingGateway(NO_WAIT, Map.of(
-                            "first", model("first", new ModelPort.Failed(kind, "ended as " + kind, 0, new ModelPort.Usage(3, 0))),
+                            "first", model("first", endedAs(kind, new ModelPort.Usage(3, 0))),
                             "second", model("second", DONE, "a")),
                     Map.of("chat", route("first", "second")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
 
@@ -2210,7 +2210,7 @@ class RoutingGatewayTest {
             Gateway gateway = new RoutingGateway(retry -> {
                         asked.add(retry);
                         return Duration.ZERO;
-                    }, Map.of("m", model("m", new ModelPort.Failed(kind, "ended as " + kind, 0, new ModelPort.Usage(3, 0)))),
+                    }, Map.of("m", model("m", endedAs(kind, new ModelPort.Usage(3, 0)))),
                     Map.of("chat", route("m")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
             boolean again = kind == ModelPort.Failed.Kind.MODEL_ERROR;
 
@@ -2578,7 +2578,7 @@ class RoutingGatewayTest {
     void onlyAModelErrorOrATimeOutCountsAgainstAModel() {
         List<ModelPort.Result> endings = new ArrayList<>();
         for (ModelPort.Failed.Kind kind : ModelPort.Failed.Kind.values()) {
-            endings.add(new ModelPort.Failed(kind, "ended as " + kind, 0, new ModelPort.Usage(1, 0)));
+            endings.add(endedAs(kind, new ModelPort.Usage(1, 0)));
         }
         endings.add(new ModelPort.Cancelled(new ModelPort.Usage(1, 0)));
         for (ModelPort.Result ending : endings) {
@@ -2684,6 +2684,15 @@ class RoutingGatewayTest {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    /**
+     * A model's failure of this kind before anything of its answer went out; a key its service would not take comes
+     * with the status the service answered, as it always does (point 53-5-4-1).
+     */
+    private static ModelPort.Failed endedAs(ModelPort.Failed.Kind kind, ModelPort.Usage usage) {
+        Integer status = kind == ModelPort.Failed.Kind.KEY_REFUSED ? 401 : null;
+        return new ModelPort.Failed(kind, "ended as " + kind, 0, usage, status);
     }
 
     /** The messages of the log's ERROR lines, in order. */

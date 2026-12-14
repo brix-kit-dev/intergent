@@ -277,7 +277,8 @@ class AnthropicModelTest {
 
         Result result = model.generate(ask("Hi"), piece -> { });
 
-        assertThat(result).isInstanceOf(Failed.class);
+        assertThat(result).isInstanceOfSatisfying(Failed.class,
+                failed -> assertThat(failed.status()).isEqualTo(status));
         assertThat(api.exchanges()).hasSize(1);
     }
 
@@ -324,6 +325,7 @@ class AnthropicModelTest {
 
         assertThat(result).isInstanceOfSatisfying(Failed.class, failed -> {
             assertThat(failed.kind()).isEqualTo(kind);
+            assertThat(failed.status()).as("the status the service answered").isEqualTo(status);
             assertThat(failed.pieces()).isZero();
             assertThat(failed.usage()).isEqualTo(new Usage(0, 0));
             assertThat(failed.reason()).contains("answered " + status).contains("type " + type)
@@ -355,6 +357,7 @@ class AnthropicModelTest {
 
             assertThat(result).isInstanceOfSatisfying(Failed.class, failed -> {
                 assertThat(failed.kind()).isEqualTo(Kind.REJECTED);
+                assertThat(failed.status()).isEqualTo(status);
                 assertThat(failed.usage()).isEqualTo(new Usage(0, 0));
                 assertThat(failed.reason()).contains("answered " + status)
                         .contains(", a redirect, which this adapter does not follow");
@@ -499,6 +502,7 @@ class AnthropicModelTest {
         assertThat(since(started)).isBetween(Duration.ofSeconds(1), SOON);
         assertThat(result).isInstanceOfSatisfying(Failed.class, failed -> {
             assertThat(failed.kind()).isEqualTo(Kind.TIMED_OUT);
+            assertThat(failed.status()).as("no status: the failure is no answer of the service's").isNull();
             assertThat(failed.pieces()).isZero();
             assertThat(failed.usage()).isEqualTo(new Usage(estimated("Hi"), 0));
         });
@@ -592,6 +596,7 @@ class AnthropicModelTest {
 
         assertThat(result).isInstanceOfSatisfying(Failed.class, failed -> {
             assertThat(failed.kind()).isEqualTo(Kind.MODEL_ERROR);
+            assertThat(failed.status()).as("no status: the failure is no answer of the service's").isNull();
             assertThat(failed.pieces()).isEqualTo(2);
             assertThat(failed.usage()).isEqualTo(new Usage(COUNTED, 2));
             assertThat(failed.reason()).matches("The answer broke off: " + CLASSES_ONLY).endsWith(", after 2 piece(s)");
@@ -607,6 +612,7 @@ class AnthropicModelTest {
 
         assertThat(result).isInstanceOfSatisfying(Failed.class, failed -> {
             assertThat(failed.kind()).isEqualTo(Kind.MODEL_ERROR);
+            assertThat(failed.status()).as("no status: the failure is no answer of the service's").isNull();
             assertThat(failed.pieces()).isEqualTo(1);
             assertThat(failed.usage()).isEqualTo(new Usage(COUNTED, 1));
             assertThat(failed.reason()).contains("in the answer").contains("type overloaded_error").doesNotContain("private");
@@ -622,6 +628,7 @@ class AnthropicModelTest {
 
         assertThat(result).isInstanceOfSatisfying(Failed.class, failed -> {
             assertThat(failed.kind()).isEqualTo(Kind.MODEL_ERROR);
+            assertThat(failed.status()).as("no status: the failure is no answer of the service's").isNull();
             assertThat(failed.pieces()).isZero();
             assertThat(failed.usage()).isEqualTo(new Usage(COUNTED, 1));
             assertThat(failed.reason()).matches("The service sent what the library cannot read: " + CLASSES_ONLY)
@@ -640,6 +647,7 @@ class AnthropicModelTest {
 
             assertThat(result).isInstanceOfSatisfying(Failed.class, failed -> {
                 assertThat(failed.kind()).isEqualTo(Kind.MODEL_ERROR);
+                assertThat(failed.status()).as("no status: the failure is no answer of the service's").isNull();
                 assertThat(failed.usage()).isEqualTo(new Usage(0, 0));
                 assertThat(failed.reason()).matches("The service could not be reached: " + CLASSES_ONLY)
                         .contains("java.net.ConnectException");
@@ -656,6 +664,7 @@ class AnthropicModelTest {
 
         assertThat(result).isInstanceOfSatisfying(Failed.class, failed -> {
             assertThat(failed.kind()).isEqualTo(Kind.REFUSED);
+            assertThat(failed.status()).as("no status: the failure is no answer of the service's").isNull();
             assertThat(failed.pieces()).isEqualTo(2);
             assertThat(failed.usage()).isEqualTo(new Usage(30, 2));
             assertThat(failed.reason()).contains("declined").contains("category cyber").doesNotContain("private");
@@ -691,6 +700,7 @@ class AnthropicModelTest {
 
         assertThat(result).isInstanceOfSatisfying(Failed.class, failed -> {
             assertThat(failed.kind()).isEqualTo(Kind.MODEL_ERROR);
+            assertThat(failed.status()).as("no status: the failure is no answer of the service's").isNull();
             assertThat(failed.pieces()).isEqualTo(2);
             assertThat(failed.usage()).isEqualTo(new Usage(COUNTED, 2));
             assertThat(failed.reason()).contains("without its end");

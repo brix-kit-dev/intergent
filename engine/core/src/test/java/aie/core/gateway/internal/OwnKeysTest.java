@@ -72,7 +72,7 @@ class OwnKeysTest {
     private static final ModelPort.Result DOWN = new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "down", 0,
             new ModelPort.Usage(1, 0));
     private static final ModelPort.Result REFUSED_KEY = new ModelPort.Failed(ModelPort.Failed.Kind.KEY_REFUSED, "401", 0,
-            new ModelPort.Usage(0, 0));
+            new ModelPort.Usage(0, 0), 401);
     private static final int TENANT_CALLS = 8;
 
     /** Checks that pass every text and every piece as it is. */

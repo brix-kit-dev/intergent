@@ -709,7 +709,7 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
                 int status = refused.statusCode();
                 return failed(kind(status, refused.errorCode().orElse(null)), "The service answered " + status + " "
                         + codes(refused) + (status >= 300 && status < 400 ? ", a redirect, which this adapter does not follow"
-                        : ""), false);
+                        : ""), false, status);
             }
             if (failure instanceof AnthropicInvalidDataException unreadable) {
                 return failed(Failed.Kind.MODEL_ERROR, "The service sent what the library cannot read: " + classes(unreadable),
@@ -727,7 +727,15 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
         }
 
         private Failed failed(Failed.Kind kind, String reason, boolean reached) {
-            return new Failed(kind, reason + ", after " + pieces + " piece(s)", pieces, spent(reached));
+            return failed(kind, reason, reached, null);
+        }
+
+        /**
+         * @param status the status the service answered with, when that answer is the failure (point 53-5-4); or
+         *     null
+         */
+        private Failed failed(Failed.Kind kind, String reason, boolean reached, Integer status) {
+            return new Failed(kind, reason + ", after " + pieces + " piece(s)", pieces, spent(reached), status);
         }
 
         /**

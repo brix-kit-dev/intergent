@@ -190,6 +190,7 @@ class CallKeyTest {
 
         assertThat(result).isInstanceOfSatisfying(Failed.class, failed -> {
             assertThat(failed.kind()).isEqualTo(kind);
+            assertThat(failed.status()).as("the status the service answered").isEqualTo(status);
             assertThat(failed.pieces()).isZero();
             assertThat(failed.usage()).as("a request the service answered with a status used nothing").isEqualTo(new Usage(0, 0));
             assertThat(failed.reason()).isEqualTo("The service answered " + status + " (code " + (code == null ? "none" : code)

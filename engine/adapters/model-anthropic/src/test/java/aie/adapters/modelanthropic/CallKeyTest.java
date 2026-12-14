@@ -196,6 +196,7 @@ class CallKeyTest {
 
         assertThat(result).isInstanceOfSatisfying(Failed.class, failed -> {
             assertThat(failed.kind()).isEqualTo(kind);
+            assertThat(failed.status()).as("the status the service answered").isEqualTo(status);
             assertThat(failed.pieces()).isZero();
             assertThat(failed.usage()).as("a request the service answered with a status used nothing").isEqualTo(new Usage(0, 0));
             assertThat(failed.reason()).isEqualTo("The service answered " + status + " (type " + type + ", code "
@@ -265,6 +266,26 @@ class CallKeyTest {
                 "sk-ant-\u0000", "sk-ant-\u007f")) {
             assertThatThrownBy(() -> ApiKey.of(wrong)).isInstanceOf(IllegalArgumentException.class)
                     .message().doesNotContain("sk-ant");
+        }
+    }
+
+    /**
+     * The gateway tells an application how the service refused its key by the status the service answered (point
+     * 53-5-4), so no failure of a key the service would not take comes without one. Any other failure may have none.
+     */
+    @Test
+    void aKeyTheServiceWouldNotTakeAlwaysComesWithItsStatus() {
+        assertThatThrownBy(() -> new Failed(Kind.KEY_REFUSED, "refused", 0, new Usage(0, 0)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("A key that the model's service would not take comes with the status it answered");
+        assertThatThrownBy(() -> new Failed(Kind.KEY_REFUSED, "refused", 0, new Usage(0, 0), null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(new Failed(Kind.KEY_REFUSED, "refused", 0, new Usage(0, 0), 401).status()).isEqualTo(401);
+        for (Kind kind : Kind.values()) {
+            if (kind != Kind.KEY_REFUSED) {
+                assertThat(new Failed(kind, "failed", 0, new Usage(0, 0)).status()).as(kind.name()).isNull();
+                assertThat(new Failed(kind, "failed", 0, new Usage(0, 0), 500).status()).as(kind.name()).isEqualTo(500);
+            }
         }
     }
 

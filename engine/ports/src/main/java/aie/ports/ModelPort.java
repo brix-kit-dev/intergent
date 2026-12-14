@@ -130,8 +130,30 @@ public interface ModelPort {
      *
      * @param pieces how many pieces reached the output first, which the gateway's log tells; whether another model may
      *     answer instead, the gateway judges by what it let out to its own caller (M3-12-1)
+     * @param status the status the model's service answered with, when that answer is the failure, such as 401 or
+     *     529; or null when there is none, as for a service that could not be reached, no answer within the time, an
+     *     error in the answer's stream, or a model that is no service's. It is no text, so it may be told of any call.
+     *     A key the service would not take always comes with it, for the application to be told how its key was
+     *     refused (point 53-5-4).
      */
-    record Failed(Kind kind, String reason, int pieces, Usage usage) implements Result {
+    record Failed(Kind kind, String reason, int pieces, Usage usage, Integer status) implements Result {
+
+        /** @throws IllegalArgumentException for a key the service would not take, without the status it answered */
+        public Failed {
+            if (kind == Kind.KEY_REFUSED && status == null) {
+                throw new IllegalArgumentException(
+                        "A key that the model's service would not take comes with the status it answered");
+            }
+        }
+
+        /**
+         * A failure with no status: the service answered none, or none that is the failure.
+         *
+         * @throws IllegalArgumentException for a key the service would not take, which comes with its status
+         */
+        public Failed(Kind kind, String reason, int pieces, Usage usage) {
+            this(kind, reason, pieces, usage, null);
+        }
 
         /** What kind of failure it was, in a word. */
         public enum Kind {
@@ -143,7 +165,7 @@ public interface ModelPort {
              * The model's service would not take the key that the call went with: it answered 401, 402 or 403, or the
              * key's account has reached a spend limit, which lasts until someone at the provider sees to it. It is kept
              * apart from {@link #REJECTED} so that the gateway can tell an application that the provider refused its key
-             * (point 53-5).
+             * (point 53-5), and its failure always has the status the service answered with (point 53-5-4).
              */
             KEY_REFUSED,
             /**

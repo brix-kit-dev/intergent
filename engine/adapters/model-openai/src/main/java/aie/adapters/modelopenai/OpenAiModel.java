@@ -654,7 +654,8 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
             }
             if (failure instanceof OpenAIServiceException refused) {
                 return failed(kind(refused.statusCode(), refused.code().orElse(null), refused.type().orElse(null)),
-                        "The service answered " + refused.statusCode() + " " + codes(refused), false);
+                        "The service answered " + refused.statusCode() + " " + codes(refused), false,
+                        refused.statusCode());
             }
             if (failure instanceof OpenAIInvalidDataException unreadable) {
                 return failed(Failed.Kind.MODEL_ERROR, "The service sent what the library cannot read: " + classes(unreadable),
@@ -672,7 +673,15 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
         }
 
         private Failed failed(Failed.Kind kind, String reason, boolean reached) {
-            return new Failed(kind, reason + ", after " + pieces + " piece(s)", pieces, spent(reached));
+            return failed(kind, reason, reached, null);
+        }
+
+        /**
+         * @param status the status the service answered with, when that answer is the failure (point 53-5-4); or
+         *     null
+         */
+        private Failed failed(Failed.Kind kind, String reason, boolean reached, Integer status) {
+            return new Failed(kind, reason + ", after " + pieces + " piece(s)", pieces, spent(reached), status);
         }
 
         /** What the call used: as counted, or an estimate. A request that never reached the model used no input. */
