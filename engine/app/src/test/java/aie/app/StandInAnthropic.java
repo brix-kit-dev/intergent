@@ -19,8 +19,10 @@ import tools.jackson.databind.json.JsonMapper;
  * told is gone, with Anthropic's 404 for a model it does not have. It lists its models too, for a check of a tenant's key
  * (point 53-4-2-1): to any key but one with {@link #REFUSED} in it, which gets Anthropic's 401, one with {@link #FAILING},
  * which gets a 500, or one with {@link #LIMITED}, which gets a 429 that asks to wait {@link #LIMITED_WAIT} seconds (point
- * 53-4-2-2). Each of these errors quotes the key in its message, as a provider may (OpenAI's 401 quotes a part of it),
- * so that a test sees no message reach a log or an answer. The adapter's own contract tests (A-9) run against a fuller
+ * 53-4-2-2). It takes every key for its models, but refuses to answer with one that it has taken (point 53-5-4-3-1): one
+ * with {@link #REVOKED} in it gets Anthropic's 401, as a key revoked since, and one with {@link #SPENT} its 429 for the
+ * monthly spend limit. Each of these errors quotes the key in its message, as a provider may (OpenAI's 401 quotes a part
+ * of it), so that a test sees no message reach a log or an answer. The adapter's own contract tests (A-9) run against a fuller
  * fake in its module.
  */
 final class StandInAnthropic implements AutoCloseable {
@@ -37,6 +39,10 @@ final class StandInAnthropic implements AutoCloseable {
     static final String LIMITED = "-limited-";
     /** The seconds the stand-in asks a key with {@link #LIMITED} in it to wait, in its Retry-After. */
     static final int LIMITED_WAIT = 23;
+    /** A key with this in it is one the stand-in lists its models for, and refuses to answer with, as a revoked key. */
+    static final String REVOKED = "-revoked-";
+    /** A key with this in it is one the stand-in lists its models for, and answers with none, as its spend limit is hit. */
+    static final String SPENT = "-spent-";
     /** Its list of models, the first of them, as Anthropic's API lists them. */
     private static final String MODELS = "{\"data\":[{\"type\":\"model\",\"id\":\"claude-haiku-5-5\",\"display_name\":"
             + "\"Claude Haiku 5.5\",\"created_at\":\"2026-01-01T00:00:00Z\"}],\"has_more\":true,"
@@ -83,6 +89,17 @@ final class StandInAnthropic implements AutoCloseable {
                     } else {
                         json(exchange, 200, MODELS);
                     }
+                    return;
+                }
+                String key = String.valueOf(exchange.getRequestHeaders().getFirst("X-Api-Key"));
+                if (key.contains(REVOKED)) {
+                    json(exchange, 401, error("authentication_error", "invalid x-api-key " + key));
+                    return;
+                }
+                if (key.contains(SPENT)) {
+                    json(exchange, 429, "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"The key "
+                            + key + " has reached its monthly spend limit\",\"details\":{\"error_code\":"
+                            + "\"enforced_spend_limit_reached\"}},\"request_id\":\"req_stand_in\"}");
                     return;
                 }
                 String model = mapper.readTree(body).path("model").asString();

@@ -138,11 +138,13 @@ class ApiRole {
             throw e;
         }
         try {
-            // The keys that applications place are those the gateway reads before their answers (point 53-5-3-3).
+            // The keys that applications place are those the gateway reads before their answers (point 53-5-3-3), and
+            // whose refusals it notes (point 53-5-4-3).
             ModelKeys modelKeys = new DatabaseModelKeys(database, modelKeysMasterKey, previousModelKeysMasterKey);
-            RoutingGateway gateway = Models.gateway(pack, adapters, modelKeys::open, new DatabaseAudit(database, auditMasterKey),
-                    new DatabaseMetering(database), new DatabaseBudgets(database, pack.policy().timeZone(), defaultBudget,
-                    Clock.systemUTC()), telemetry, tenantCalls, database::insideTx);
+            RoutingGateway gateway = Models.gateway(pack, adapters, RoutingGateway.Keys.of(modelKeys),
+                    new DatabaseAudit(database, auditMasterKey), new DatabaseMetering(database),
+                    new DatabaseBudgets(database, pack.policy().timeZone(), defaultBudget, Clock.systemUTC()),
+                    telemetry, tenantCalls, database::insideTx);
             return serve(context -> {
                 context.registerBean(TelemetryPort.class, () -> telemetry);
                 context.registerBean(Tracing.class, () -> new PortTracing(telemetry));

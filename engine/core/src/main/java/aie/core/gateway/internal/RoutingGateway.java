@@ -57,24 +57,27 @@ import org.slf4j.MDC;
  * checked, which is the request's that asked, even though the call runs on the answer's own thread; it holds the call's
  * metadata only (S-6), and the model's request names it as its parent (M3-7-3-3). Each model call also counts in the
  * metrics, by its tenant, task and model (M3-7-4-1). A call that fails before anything of its answer went out, as a
- * model error, a request its model would not take, or a key its service would not take (point 53-5-1), leaves the answer
- * to the next model of the route that takes the class, within the time the route gives one answer (blueprint 8.6,
- * M3-12-1); each such call is a call of its own, with its own entries, metering, span and metrics. A model error leaves
- * it to the same model again first, at most twice, after a random wait of up to 0.5 s before the first retry and 1 s
- * before the second, which a stop cuts short (M3-12-2). Each model has a breaker on this instance for the calls with the
- * platform's key (M3-12-3): once more than half of at least 10 calls of it in the last 60 s failed as model errors or ran
- * out of time, answers skip it for 30 s and go on to the next model of the route; then one trial call tells whether it is
- * called again. The breakers keep one apart for each key an application placed and each model too (point 53-5-3-2).
+ * model error, a request its model would not take, or the platform's key its service would not take (point 53-5-1),
+ * leaves the answer to the next model of the route that takes the class, within the time the route gives one answer
+ * (blueprint 8.6, M3-12-1); each such call is a call of its own, with its own entries, metering, span and metrics. A
+ * model error leaves it to the same model again first, at most twice, after a random wait of up to 0.5 s before the
+ * first retry and 1 s before the second, which a stop cuts short (M3-12-2). Each model has a breaker on this instance
+ * for the calls with the platform's key (M3-12-3): once more than half of at least 10 calls of it in the last 60 s
+ * failed as model errors or ran out of time, answers skip it for 30 s and go on to the next model of the route; then
+ * one trial call tells whether it is called again. The breakers keep one apart for each key an application placed and
+ * each model too (point 53-5-3-2).
  *
  * <p>Who pays for a call (point 53-5-3-3, ADR-0002): before an answer, the gateway reads the application's own key for
- * each provider whose models the region pack lets a tenant pay for, the providers it checks keys for. An application that
- * placed one pays for its own calls: its answer goes to the models of the route that such a key may call alone, each call
- * with that key in place of the adapter's own, and never to a model only the platform's key calls, not even after its
- * key was refused; with no such model that takes the class, the answer fails at once, with no call. Such a call counts
- * in the key's own breakers, and its metering, span and metrics say that the tenant pays, its audit entries name the
- * key by its ID, and the log tells the answer's keys by their IDs, never a key. A key that cannot be read ends the answer
- * before any model is asked. An application that placed none, and every application of a gateway given no keys to read,
- * has its calls go with the platform's key, which the platform pays for (point 53-5-3-1).
+ * each provider whose models the region pack lets a tenant pay for, the providers it checks keys for. An application
+ * that placed one pays for its own calls: its answer goes to the models of the route that such a key may call alone,
+ * each call with that key in place of the adapter's own, and never to a model only the platform's key calls; with no
+ * such model that takes the class, the answer fails at once, with no call. Such a call counts in the key's own
+ * breakers, and its metering, span and metrics say that the tenant pays, its audit entries name the key by its ID, and
+ * the log tells the answer's keys by their IDs, never a key. A key that cannot be read ends the answer before any model
+ * is asked. A call whose provider refused the application's key ends the answer there, with no other model, of that
+ * provider or another, and the key's first refusal is noted with the status the provider answered (point 53-5-4-3). An
+ * application that placed none, and every application of a gateway given no keys to read, has its calls go with the
+ * platform's key, which the platform pays for (point 53-5-3-1).
  *
  * <p>It also checks the keys that applications bring (point 53-4-2-1), each with the adapter of its provider's deployment
  * whose models take a tenant's key, within 10 s. A check holds one of the tenant's places while it is under way, as a
@@ -101,7 +104,8 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     /**
      * The failures after which the next model of the route answers instead (M3-12 decision 1): a model error, a request
      * the model would not take, which another model may well take, or a key its service would not take (point 53-5-1),
-     * as the next model goes with another key.
+     * as the next model goes with another key. Only the platform's key goes on so: the application's own key refused
+     * ends the answer (point 53-5-4-3).
      */
     private static final Set<ModelPort.Failed.Kind> FALLING_BACK =
             EnumSet.of(ModelPort.Failed.Kind.MODEL_ERROR, ModelPort.Failed.Kind.REJECTED, ModelPort.Failed.Kind.KEY_REFUSED);
@@ -171,11 +175,12 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     /**
      * A gateway that also checks the keys that applications bring (point 53-4-2-1), with the adapter given for each
      * provider, and reads an application's key in use for each of those providers before its answer, which then goes with
-     * that key (point 53-5-3-3). The rest is as above.
+     * that key (point 53-5-3-3), and notes its refusal (point 53-5-4-3). The rest is as above.
      *
      * @param keyCheckers the adapter that checks a tenant's key for each provider that takes one, by the provider: the
      *     name of the adapter of its models in the region pack, such as anthropic
-     * @param keys where an application's key in use for one of those providers is read: the role's {@link ModelKeys#open}
+     * @param keys where an application's key in use for one of those providers is read, and its refusal noted: the
+     *     role's {@link ModelKeys}, by {@link Keys#of}
      */
     public RoutingGateway(Map<String, Model> models, Map<String, ModelPort.KeyChecker> keyCheckers, Keys keys,
             Map<String, Route> routes, Checks checks, Audit audit, Metering metering, Budgets budgets, TelemetryPort telemetry,
@@ -348,7 +353,9 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      *
      * <p>The application's own keys come first (point 53-5-3-3): with any, the answer goes to the models that take the
      * class and that one of its keys may call alone, each call with that key, and none of the platform's; the log tells
-     * the keys by their IDs and the models, and with no such model, the answer fails at once, with no call.
+     * the keys by their IDs and the models, and with no such model, the answer fails at once, with no call. A call
+     * whose provider refused such a key ends the answer as it ended, with no retry and no other model, once the key's
+     * refusal is noted, as {@link #refused} says (point 53-5-4-3).
      */
     private Result answer(Request request, Output output, Route route, Receipt question) {
         Paying paying = paying(question.caller);
@@ -392,9 +399,10 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
                 LOG.info("The task {} goes on to the model {} with the prompt {}, as the model {} failed before anything of its"
                         + " answer went out", request.task(), model, route.prompts().get(model).id(), lastModel);
             }
+            ModelKeys.Opened key = paying.keyOf(model);
             Call call = null;
             try {
-                call = call(request, output, route, question, model, shown, deadline, paying.keyOf(model));
+                call = call(request, output, route, question, model, shown, deadline, key);
             } finally {
                 permit.end(call == null ? Breakers.Outcome.NEITHER : health(call));
             }
@@ -402,6 +410,11 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
             lastModel = model;
             spent = new Usage(spent.inputTokens() + call.result().usage().inputTokens(),
                     spent.outputTokens() + call.result().usage().outputTokens());
+            if (key != null && call.outcome() instanceof ModelPort.Failed failed
+                    && failed.kind() == ModelPort.Failed.Kind.KEY_REFUSED) {
+                refused(request, question.caller, model, key, failed.status());
+                return ended(request, withUsage(call.result(), spent), skipped);
+            }
             String next = at + 1 < candidates.size() ? candidates.get(at + 1) : null;
             switch (after(request, call, model, retries, next, route, deadline, paying)) {
                 case RETRY -> retries++;
@@ -434,6 +447,29 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         };
     }
 
+    /**
+     * Notes that the provider refused the application's own key a call went with (point 53-5-4-3, decision 1 of
+     * point 53-5), with the status it answered, before the answer ends. Only the key's first refusal while it is in use
+     * is noted. The log tells the provider, the key by its ID and the status, never the key. A refusal that cannot be
+     * noted goes to the log at ERROR, as an audit entry or a use that cannot be recorded does, and the answer ends all
+     * the same.
+     */
+    private void refused(Request request, Caller caller, String model, ModelKeys.Opened key, int status) {
+        String provider = models.get(model).tenantKeyProvider();
+        boolean noted;
+        try {
+            noted = keys.markRefused(caller.tenantId(), caller.applicationId(), key.modelKeyId(), status);
+        } catch (RuntimeException e) {
+            LOG.error("The provider {} refused the application's own key {} with the status {}, so the answer to the"
+                    + " task {} ends there, with no other model; the refusal could not be noted, so this line keeps it",
+                    provider, key.modelKeyId(), status, request.task(), e);
+            return;
+        }
+        LOG.warn("The provider {} refused the application's own key {} with the status {}, so the answer to the task {}"
+                + " ends there, with no other model: {}", provider, key.modelKeyId(), status, request.task(),
+                noted ? "the refusal is noted" : "a refusal of the key was noted before, or it is no longer in use");
+    }
+
     /** The answer's result; when it failed, the log tells the models it skipped, as their breakers were open (M3-12-3). */
     private static Result ended(Request request, Result result, List<String> skipped) {
         if (result instanceof Failed && !skipped.isEmpty()) {
@@ -455,8 +491,9 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
 
     /**
      * What the answer does after a call (blueprint 8.6). Only a call that failed as a model error, a request its model would
-     * not take (M3-12 decision 1) or a key its service would not take (point 53-5-1), with nothing of its answer gone out to
-     * the caller, so the caller never gets two answers, leaves the answer to another call: a refusal is an answer of its
+     * not take (M3-12 decision 1) or the platform's key its service would not take (point 53-5-1; the application's own
+     * key refused ended the answer before, point 53-5-4-3), with nothing of its answer gone out to the caller, so the
+     * caller never gets two answers, leaves the answer to another call: a refusal is an answer of its
      * own, the time is up after a time-out, and an interrupt is this side's. A model error goes to the same model again
      * while it has retries left (M3-12-2), after the backoff's wait, unless the model's breaker is open by now (M3-12-3); a
      * request or a key the model would not take, and a model error once the retries are spent or the breaker open, go to the
@@ -1092,14 +1129,23 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     }
 
     /**
-     * Where the gateway reads an application's own key for a provider (point 53-5-3-3): the tenancy module's {@link
-     * ModelKeys#open}, which opens it with the master key.
+     * Where the gateway reads an application's own key for a provider (point 53-5-3-3), and notes that the provider
+     * refused it (point 53-5-4-3): the tenancy module's {@link ModelKeys}, as {@link #of} hands them over.
      */
-    @FunctionalInterface
     public interface Keys {
 
-        /** No application has a key of its own: every call goes with the platform's key. */
-        Keys NONE = (tenantId, applicationId, provider) -> Optional.empty();
+        /** No application has a key of its own: every call goes with the platform's key, so no refusal is noted. */
+        Keys NONE = new Keys() {
+            @Override
+            public Optional<ModelKeys.Opened> open(String tenantId, String applicationId, String provider) {
+                return Optional.empty();
+            }
+
+            @Override
+            public boolean markRefused(String tenantId, String applicationId, String modelKeyId, int status) {
+                return false;
+            }
+        };
 
         /**
          * The application's key in use for the provider, opened, with its ID, or empty when it has none.
@@ -1108,5 +1154,30 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
          *     never holds the key
          */
         Optional<ModelKeys.Opened> open(String tenantId, String applicationId, String provider);
+
+        /**
+         * Notes that the provider refused the application's key when a model was called with it, with the status it
+         * answered (point 53-5-4-3): {@link ModelKeys#markRefused}.
+         *
+         * @return whether the refusal was noted, being the key's first while it is in use
+         * @throws RuntimeException when it cannot be noted
+         */
+        boolean markRefused(String tenantId, String applicationId, String modelKeyId, int status);
+
+        /** The tenancy module's keys, as the gateway reads them and notes their refusals. */
+        static Keys of(ModelKeys keys) {
+            Objects.requireNonNull(keys, "The gateway reads the applications' own keys from the tenancy module's");
+            return new Keys() {
+                @Override
+                public Optional<ModelKeys.Opened> open(String tenantId, String applicationId, String provider) {
+                    return keys.open(tenantId, applicationId, provider);
+                }
+
+                @Override
+                public boolean markRefused(String tenantId, String applicationId, String modelKeyId, int status) {
+                    return keys.markRefused(tenantId, applicationId, modelKeyId, status);
+                }
+            };
+        }
     }
 }

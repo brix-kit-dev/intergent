@@ -54,11 +54,15 @@ import java.util.Set;
 import java.util.function.Function;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+@ExtendWith(OutputCaptureExtension.class)
 class ModelsTest {
 
     /** An audit that keeps nothing, for the tests of what the gateway is made of. */
@@ -379,11 +383,11 @@ class ModelsTest {
         String tenantKey = FakeModelKeys.anthropic(5341);
         Gateway.Caller placing = new Gateway.Caller("ten_placed", "app_placed", "eu_placed", "conv_placed");
         List<String> read = new ArrayList<>();
-        RoutingGateway.Keys keys = (tenant, application, provider) -> {
+        RoutingGateway.Keys keys = keys((tenant, application, provider) -> {
             read.add(tenant + "/" + application + "/" + provider);
             return tenant.equals(placing.tenantId()) && application.equals(placing.applicationId())
                     ? Optional.of(new ModelKeys.Opened("mkey_placed", ModelKey.of(tenantKey))) : Optional.empty();
-        };
+        }, new ArrayList<>());
         List<Audit.Entry> audited = new ArrayList<>();
         List<Metering.Use> metered = new ArrayList<>();
         try (StandInOpenAi api = new StandInOpenAi();
@@ -418,6 +422,47 @@ class ModelsTest {
     }
 
     /**
+     * Point 53-5-4-3-1 through Anthropic's adapter: Claude's service refuses the application's key with a 401, as a key
+     * revoked since it was placed, or with the 429 of the monthly spend limit. The gateway ends the answer there, as no
+     * other model of jp's route goes with the key, and notes the key's refusal with the status the service answered.
+     * The call is metered as the tenant's, and nothing the service said reaches the log.
+     */
+    @ParameterizedTest
+    @CsvSource({"revoked, 401", "spent, 429"})
+    void claudeRefusingAnApplicationsKeyEndsItsAnswerAndTheRefusalIsNotedWithItsStatus(String kind, int status,
+            CapturedOutput output) throws IOException {
+        RegionPack jp = RegionPacks.read("jp");
+        String tenantKey = FakeModelKeys.anthropic(kind, 5343);
+        Gateway.Caller placing = new Gateway.Caller("ten_placed", "app_placed", "eu_placed", "conv_placed");
+        List<String> refusals = new ArrayList<>();
+        RoutingGateway.Keys keys = keys((tenant, application, provider) -> tenant.equals(placing.tenantId())
+                ? Optional.of(new ModelKeys.Opened("mkey_placed", ModelKey.of(tenantKey))) : Optional.empty(), refusals);
+        List<Metering.Use> metered = new ArrayList<>();
+        try (StandInOpenAi api = new StandInOpenAi();
+                StandInAnthropic claude = new StandInAnthropic();
+                Models.Adapters adapters = adapters(jp, settings(api.baseUrl(), base64(KEY), claude.baseUrl(),
+                        base64(CLAUDE_KEY)))) {
+            Gateway gateway = Models.gateway(jp, adapters, keys, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET,
+                    TestApi.TELEMETRY, TestApi.TENANT_CALLS, () -> false);
+
+            Result own = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, "Hello")), () -> false,
+                    DataClass.PUBLIC, (Checked) gateway.checkInput(placing, Answers.TASK, "Hello"), "msg_1"), piece -> { });
+
+            assertThat(own).isEqualTo(new Gateway.Failed(0, new Usage(0, 0)));
+            assertThat(claude.received()).singleElement().satisfies(request -> assertThat(tenantKey.equals(request.apiKey()))
+                    .as("Claude was called with the application's key").isTrue());
+            assertThat(api.received()).isEmpty();
+            assertThat(refusals).containsExactly("ten_placed/app_placed mkey_placed " + status);
+            assertThat(metered).extracting(Metering.Use::model, Metering.Use::paidBy)
+                    .containsExactly(tuple(CLAUDE, Metering.Payer.TENANT));
+            assertThat(output).contains("The provider anthropic refused the application's own key mkey_placed with the"
+                    + " status " + status + ", so the answer to the task customer_chat ends there, with no other model: the"
+                    + " refusal is noted").doesNotContain(tenantKey).doesNotContain("invalid x-api-key")
+                    .doesNotContain("monthly spend limit");
+        }
+    }
+
+    /**
      * Point 53-5-3-3-2: a tenant's key calls a model of its provider only when the pack's paid_by names a tenant. Here
      * the route goes to a Claude that only the platform pays for first, and then to one that a tenant may pay for too:
      * an application that placed its key for anthropic is answered by the second alone, with its key, and one that placed
@@ -431,8 +476,9 @@ class ModelsTest {
         JsonMapper json = JsonMapper.builder().build();
         String tenantKey = FakeModelKeys.anthropic(5342);
         Gateway.Caller placing = new Gateway.Caller("ten_placed", "app_placed", "eu_placed", "conv_placed");
-        RoutingGateway.Keys keys = (tenant, application, provider) -> tenant.equals(placing.tenantId())
-                ? Optional.of(new ModelKeys.Opened("mkey_placed", ModelKey.of(tenantKey))) : Optional.empty();
+        RoutingGateway.Keys keys = keys((tenant, application, provider) -> tenant.equals(placing.tenantId())
+                ? Optional.of(new ModelKeys.Opened("mkey_placed", ModelKey.of(tenantKey))) : Optional.empty(),
+                new ArrayList<>());
         List<Metering.Use> metered = new ArrayList<>();
         try (StandInAnthropic claude = new StandInAnthropic();
                 Models.Adapters adapters = adapters(pack, Map.of("engine.model.anthropic.base.url", claude.baseUrl(),
@@ -1035,6 +1081,33 @@ class ModelsTest {
     }
 
     /** The gateway's receipt for "Hello", as a request for it needs (M3-4-1). */
+    /** How a test reads an application's key for a provider. */
+    @FunctionalInterface
+    private interface Reading {
+        Optional<ModelKeys.Opened> open(String tenantId, String applicationId, String provider);
+    }
+
+    /**
+     * The applications' keys as the reading gives them, whose refusals the gateway notes in the list given, as
+     * tenant/application, the key's ID and the status (point 53-5-4-3-1): each first refusal of a key says it was noted.
+     */
+    private static RoutingGateway.Keys keys(Reading reading, List<String> refusals) {
+        return new RoutingGateway.Keys() {
+            @Override
+            public Optional<ModelKeys.Opened> open(String tenantId, String applicationId, String provider) {
+                return reading.open(tenantId, applicationId, provider);
+            }
+
+            @Override
+            public boolean markRefused(String tenantId, String applicationId, String modelKeyId, int status) {
+                String key = tenantId + "/" + applicationId + " " + modelKeyId + " ";
+                boolean first = refusals.stream().noneMatch(refusal -> refusal.startsWith(key));
+                refusals.add(key + status);
+                return first;
+            }
+        };
+    }
+
     private static Checked hello(Gateway gateway) {
         return (Checked) gateway.checkInput(TestApi.CALLER, Answers.TASK, "Hello");
     }
