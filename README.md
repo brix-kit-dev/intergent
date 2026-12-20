@@ -1,6 +1,6 @@
 # Intergent
 
-AI 引擎。架构见[蓝图](docs/ai-engine-architecture-blueprint.md)，v1.2 已冻结，改动规则见蓝图 17.3。开发顺序见[第一阶段计划](docs/phase-1-plan.md)。
+AI 引擎。架构见[蓝图](docs/ai-engine-architecture-blueprint.md)，v1.2 已冻结，改动规则见蓝图 17.3。开发顺序见[第一阶段计划](docs/phase-1-plan.md)。怎么开发见[开发规则](AGENTS.md)。
 
 ## 环境
 
@@ -29,7 +29,7 @@ cd engine
 mvn verify -pl app -am -Dtest=PackagedJarIT -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
-推送前运行完整检查，约 4 分钟。GitHub Actions 运行的是同一个脚本：
+完整检查由 GitHub Actions 在每次推送后运行，约 8 分钟。要在本机运行同一个脚本：
 
 ```bash
 engine/verify.sh
