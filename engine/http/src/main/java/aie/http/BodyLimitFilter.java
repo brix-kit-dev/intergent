@@ -39,11 +39,11 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * <p>The instance holds no more of the bodies than its {@link BodyLimits} (point 92). A body takes room for its bytes
  * as they come, past its first {@link #FREE}, and gives it back once it has been read to its end: so a request holds
  * none while it works or streams its answer, however long that is. A body a filter reads first, the site key's or the
- * Idempotency-Key's, keeps its room until the request has read the filter's copy, which then lets the body go ({@link
- * CachedBodyRequest}). A body that is refused, or not read to its end, gives its room back at the latest when its
- * request ends. A read that finds no room gets {@link TooBusy}, so the request is refused at once with 429 and
- * Retry-After. Whose room a body takes, {@link BodyBudget} says: half of it is for servers, by the tenant of their
- * server key, whomever the request acts for, and half for visitors, with browsers' tokens, a small share for each
+ * Idempotency-Key's, or both, keeps its room until the request has read the last filter's copy, which then lets the
+ * body go ({@link CachedBodyRequest}). A body that is refused, or not read to its end, gives its room back at the
+ * latest when its request ends. A read that finds no room gets {@link TooBusy}, so the request is refused at once with
+ * 429 and Retry-After. Whose room a body takes, {@link BodyBudget} says: half of it is for servers, by the tenant of
+ * their server key, whomever the request acts for, and half for visitors, with browsers' tokens, a small share for each
  * tenant's, as a public site key lets anyone be a visitor; a body read before any credential takes a visitors' share of
  * its own, which no trade needs. A body that has not come within the deadline, counted from when the engine first reads
  * it, gets {@link TooSlow}, 408, at its first read after the deadline, as does one that pauses for half the deadline,
@@ -135,15 +135,17 @@ class BodyLimitFilter extends OncePerRequestFilter {
     }
 
     /**
-     * The request with its whole body read, for a filter that looks at the body before the request reads it, and the body
-     * kept until the request has read it: its room too. The body is never more than its limit: one that is gets
-     * {@link TooLarge} instead, once the first byte over the limit is read, through this filter's count or, should that
-     * not be in place, this method's own.
+     * The request with its whole body read, for a filter that looks at the body before the request reads it, and the
+     * body kept until the request has read it: its room too. A filter after another reads the other's copy, and its own
+     * copy takes that one's room over, so the body holds its room until the request has read the last copy. The body is
+     * never more than its limit: one that is gets {@link TooLarge} instead, once the first byte over the limit is read,
+     * through this filter's count or, should that not be in place, this method's own.
      */
     static CachedBodyRequest cached(HttpServletRequest request) throws IOException {
         int max = maxBody(request);
         ServletInputStream in = request.getInputStream();
-        Runnable giveBack = in instanceof Counted counted ? counted.keep() : () -> { };
+        Runnable giveBack = in instanceof Counted counted ? counted.keep()
+                : request instanceof CachedBodyRequest copy ? copy.handOver() : () -> { };
         byte[] body = in.readNBytes(max + 1);
         if (body.length > max) {
             throw new TooLarge(max);

@@ -12,6 +12,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.net.Socket;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -19,7 +20,10 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -66,10 +70,20 @@ class RequestBodyTotalsTest {
     private static final TestApi.StandInAnswers ANSWERS = new TestApi.StandInAnswers();
     /** Idempotency-Keys whose retry follows an answer, as a retry of a streamed request does (M2-10-2). */
     private static final Map<String, String> JOINS = new ConcurrentHashMap<>();
+    /** While there is one, a claim waits for it to open, as a claim may wait for a database connection. */
+    private static volatile @Nullable CountDownLatch claimsWait;
     private static final IdempotencyKeys KEYS_THAT_JOIN = new IdempotencyKeys() {
 
         @Override
         public Claim claim(Key key, String fingerprint) {
+            CountDownLatch wait = claimsWait;
+            if (wait != null) {
+                try {
+                    wait.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             String answer = JOINS.get(key.value());
             return answer == null ? new Claim.Acquired() : new Claim.Streamed(answer);
         }
@@ -233,6 +247,34 @@ class RequestBodyTotalsTest {
         assertThat(status(trade(20 * KIB))).isEqualTo(201);
     }
 
+    /**
+     * A trade's body that the Idempotency-Key's filter reads after the site key's, from the site key's copy, keeps its room
+     * past its first 8 KiB until the request has read the last copy: while the key's claim waits, as it may for a
+     * database connection, the body holds its room still.
+     */
+    @Test
+    void aTradesBodyThatTwoFiltersReadHoldsItsRoomUntilTheRequestReadsIt() throws Exception {
+        CountDownLatch claimed = new CountDownLatch(1);
+        claimsWait = claimed;
+        try {
+            CompletableFuture<String> traded = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return trade("Idempotency-Key: k-92-trade\r\n", FREE + 32 * KIB);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            });
+            awaitVisitors(null, 32 * KIB);
+
+            claimed.countDown();
+            assertThat(status(traded.get(10, TimeUnit.SECONDS))).isEqualTo(201);
+        } finally {
+            claimsWait = null;
+            claimed.countDown();
+        }
+        awaitVisitors(null, 0);
+    }
+
     /** A body gives its room back once it has been read, though its request goes on: here, as its answer streams. */
     @Test
     void aBodyGivesItsRoomBackOnceItIsRead() throws IOException {
@@ -319,14 +361,19 @@ class RequestBodyTotalsTest {
         return send(headers, MESSAGES, json(length));
     }
 
-    /** A trade of the site key, its whole body this many bytes long. */
+    /** A trade of the site key, from the page, its whole body this many bytes long. */
     private static String trade(int length) throws IOException {
+        return trade("", length);
+    }
+
+    /** A trade of the site key, from the page with these more headers, its whole body this many bytes long. */
+    private static String trade(String headers, int length) throws IOException {
         String head = "{\"site_key\":\"" + TestApi.SITE_KEY + "\"";
         byte[] body = new byte[Math.max(length, head.length() + 1)];
         Arrays.fill(body, (byte) ' ');
         System.arraycopy(head.getBytes(UTF_8), 0, body, 0, head.length());
         body[body.length - 1] = '}';
-        return send(FROM_THE_PAGE, TRADE, body);
+        return send(FROM_THE_PAGE + headers, TRADE, body);
     }
 
     /**
