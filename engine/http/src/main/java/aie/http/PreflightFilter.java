@@ -14,8 +14,9 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
- * The CORS preflights of the browser's operations. A preflight carries no credentials and no body, so this runs before
- * the key check, and it answers by the origin, the path and the method asked for alone.
+ * The CORS preflights of the browser's operations. A preflight carries no credentials, so this runs before the key
+ * check, and it answers by the origin, the path and the method asked for alone. It carries no body either, so one that
+ * states a body over the limit is refused before this, like any other request ({@link BodyLimitFilter}).
  *
  * <p>{@code POST /v1/anonymous-sessions} is what a page on the host's site calls before it has any token (blueprint
  * 6.5). A preflight cannot name its site key, so every origin a site key could list passes here, and the POST itself is
@@ -28,7 +29,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * one there goes on to the key check and is refused.
  */
 @Component
-@Order(Ordered.HIGHEST_PRECEDENCE + 2)
+@Order(Ordered.HIGHEST_PRECEDENCE + 3)
 class PreflightFilter extends OncePerRequestFilter {
 
     static final String PATH = "/v1/anonymous-sessions";

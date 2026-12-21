@@ -19,24 +19,31 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
- * A request's body is at most {@link #MAX_BODY}, whoever sends it and wherever it goes (point 85). This runs before
- * anything asks who sends the request, so no reader gets more of a body than that, for a request with a credential or
- * without one: a body whose stated length is over the limit is refused before any of it is read, and one sent without
- * its length is counted as it is read, and refused once it passes the limit. Both get 413, invalid_request. A request
- * whose body nothing reads, such as one without a credential, is refused for that as ever.
+ * A request's body is at most {@link #MAX_BODY}, whoever sends it and wherever it goes (point 85). This comes before
+ * every filter that answers a request, the CORS preflight's and the credential checks, so a body whose stated length is
+ * over the limit is refused before any of it is read, for a request with a credential or without one. One sent without
+ * its length is counted as it is read, and refused once it passes the limit, so no reader in the engine gets more than
+ * one byte past it. Both get 413, invalid_request. A request whose body nothing reads, such as one without a credential,
+ * is answered without it, as ever.
+ *
+ * <p>What nothing read of a body, such as the rest of a refused one, Tomcat reads after the answer and throws away, up to
+ * its swallow size of 2 MiB, so that the client may read the answer before the connection closes; it keeps none of it.
+ * A client that asks before it sends a body (Expect: 100-continue) is told to go on only once the engine reads the body
+ * ({@link TomcatContinue}), so one refused before that sends none of it.
  *
  * <p>A filter that needs the whole body before Spring reads it, such as the site key's or the Idempotency-Key's, reads it
  * with {@link #read}. A reader that finds a body over the limit gets {@link TooLarge}: one in a filter after this one
  * leaves its filter, and this answers it; one under Spring's message converters comes back as a body Spring could not
- * read, and {@link ProblemAdvice} answers it. On the browser's paths the page may read that answer, as it may read every
- * refusal there (see {@link ApiKeyFilter}).
+ * read, and {@link ProblemAdvice} answers it. On the browser's paths the page may read the refusal as it may read the
+ * others there (see {@link ApiKeyFilter}): one before the credential is known, and every one to a browser's token, but
+ * none to a request a server key passed.
  *
  * <p>Tomcat reads two kinds of body itself, past every filter: a form's, when its parameters are asked for, which it
- * reads up to the same limit, and a multipart body, which it does not read at all, as no operation takes one. Both are
- * set in application.yaml.
+ * reads up to about the same limit, keeping no parameters of a larger one, and a multipart body, which it does not read
+ * at all. No operation takes either. Both are set in application.yaml.
  */
 @Component
-@Order(Ordered.HIGHEST_PRECEDENCE + 3)
+@Order(Ordered.HIGHEST_PRECEDENCE + 2)
 class BodyLimitFilter extends OncePerRequestFilter {
 
     /**
@@ -87,7 +94,9 @@ class BodyLimitFilter extends OncePerRequestFilter {
     }
 
     private static void refuse(HttpServletRequest request, HttpServletResponse response) throws IOException {
-        ApiKeyFilter.allowPage(request, response);
+        if (request.getAttribute(ApiKeyFilter.CALLER) == null || request.getAttribute(ApiKeyFilter.BROWSER) != null) {
+            ApiKeyFilter.allowPage(request, response);
+        }
         response.sendError(HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE, DETAIL);
     }
 
@@ -134,7 +143,10 @@ class BodyLimitFilter extends OncePerRequestFilter {
         }
     }
 
-    /** The body as Tomcat gives it, read no further than one byte past the limit. */
+    /**
+     * The body as Tomcat gives it, read no further than one byte past the limit. Once that byte is read, every read after
+     * fails as that one did, and reads nothing.
+     */
     private static final class Counted extends ServletInputStream {
 
         private final ServletInputStream in;
@@ -146,6 +158,7 @@ class BodyLimitFilter extends OncePerRequestFilter {
 
         @Override
         public int read() throws IOException {
+            refusePastTheLimit();
             int next = in.read();
             if (next >= 0) {
                 count(1);
@@ -155,6 +168,7 @@ class BodyLimitFilter extends OncePerRequestFilter {
 
         @Override
         public int read(byte[] buffer, int offset, int length) throws IOException {
+            refusePastTheLimit();
             int got = in.read(buffer, offset, (int) Math.min(length, MAX_BODY + 1L - read));
             if (got > 0) {
                 count(got);
@@ -164,6 +178,10 @@ class BodyLimitFilter extends OncePerRequestFilter {
 
         private void count(int got) throws TooLarge {
             read += got;
+            refusePastTheLimit();
+        }
+
+        private void refusePastTheLimit() throws TooLarge {
             if (read > MAX_BODY) {
                 throw new TooLarge();
             }

@@ -200,7 +200,6 @@ class IdempotencyFilter extends OncePerRequestFilter {
         response.sendError(status, detail);
     }
 
-    /** Null when the body is over the limit. A stated length is checked before anything is read. */
     /** What a controller calls to answer an idempotent request as a stream. */
     @FunctionalInterface
     interface Streaming {

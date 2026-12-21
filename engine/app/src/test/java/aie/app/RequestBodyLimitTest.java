@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.tomcat.TomcatWebServer;
 import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -26,15 +27,19 @@ import org.springframework.web.multipart.MultipartResolver;
 
 /**
  * Point 85: a request's body is at most 1 MiB, whoever sends it, with a credential or none, and wherever it goes, and no
- * layer reads more of it than that. A body whose stated length is over the limit is refused before any of it comes, and
- * one sent without its length is refused once it passes the limit, both with 413 invalid_request. Tomcat's own readers
- * of a body, past the engine's filters, keep to the limit too: a form's is read up to it, and a multipart body not at all.
+ * reader in the engine gets more of it than that. A body whose stated length is over the limit is refused before any of
+ * it comes, a CORS preflight's too, and one sent without its length is refused once it passes the limit, both with 413
+ * invalid_request. A client that asks before it sends a body is refused before it sends any. Tomcat's own readers of a
+ * body, past the engine's filters, are held to the limit too: a form's is read up to about the limit, and a multipart
+ * body not at all.
  */
 class RequestBodyLimitTest {
 
     private static final int LIMIT = 1024 * 1024;
     /** A page the browser's paths answer, and the stand-in site key lists. */
     private static final String PAGE = "https://shop.example.com";
+    private static final String MESSAGES = "/v1/conversations/conv_1/messages";
+    private static final String WITH_KEY = "Authorization: Bearer " + TestApi.KEY + "\r\n";
     private static final Pattern STATUS = Pattern.compile("^HTTP/1\\.1 (\\d{3}) ");
 
     private static ConfigurableApplicationContext context;
@@ -43,27 +48,39 @@ class RequestBodyLimitTest {
     /** Who sends the request, and to where. */
     enum Sender {
         /** A host's server, the case that point 85 found: no Idempotency-Key, so only Spring reads the body. */
-        SERVER_KEY("/v1/conversations/conv_1/messages", "Authorization: Bearer " + TestApi.KEY + "\r\n", false),
+        SERVER_KEY("POST", MESSAGES, WITH_KEY, false, false),
         /** The same with an Idempotency-Key, whose filter reads the body first. */
-        SERVER_KEY_WITH_IDEMPOTENCY_KEY("/v1/conversations/conv_1/messages",
-                "Authorization: Bearer " + TestApi.KEY + "\r\nIdempotency-Key: k-85\r\n", false),
+        SERVER_KEY_WITH_IDEMPOTENCY_KEY("POST", MESSAGES, WITH_KEY + "Idempotency-Key: k-85\r\n", false, false),
+        /**
+         * A server key put in a page by mistake. The page reads a refusal that comes before the key is checked, as it
+         * reads one for a bad key, but none after the key passed, as it reads no answer to a server key (S-5).
+         */
+        SERVER_KEY_IN_A_PAGE("POST", MESSAGES, WITH_KEY + "Idempotency-Key: k-85-page\r\nOrigin: " + PAGE + "\r\n", true,
+                false),
         /** Anyone at all, with no credential. */
-        NOBODY("/v1/conversations/conv_1/messages", "", false),
+        NOBODY("POST", MESSAGES, "", false, false),
         /** A browser with its session token, whose page may read every answer on its paths. */
-        BROWSER("/v1/conversations/conv_1/messages",
-                "Authorization: Bearer " + TestApi.sessionToken("eu_85") + "\r\nOrigin: " + PAGE + "\r\n", true),
+        BROWSER("POST", MESSAGES, "Authorization: Bearer " + TestApi.sessionToken("eu_85") + "\r\nOrigin: " + PAGE + "\r\n",
+                true, true),
         /** A browser that trades a site key for a token: its filter reads the body before any credential is known. */
-        SITE_KEY("/v1/anonymous-sessions", "Origin: " + PAGE + "\r\n", false);
+        SITE_KEY("POST", "/v1/anonymous-sessions", "Origin: " + PAGE + "\r\n", false, false),
+        /** A CORS preflight. A browser sends none with a body, so one that states a body is refused like any other. */
+        PREFLIGHT("OPTIONS", MESSAGES, "Origin: " + PAGE + "\r\nAccess-Control-Request-Method: POST\r\n", true, false);
 
+        final String method;
         final String path;
         final String headers;
-        /** Whether the page may read the refusal. */
-        final boolean readable;
+        /** Whether the page may read a refusal that comes before the credential is checked. */
+        final boolean readableBefore;
+        /** Whether the page may read a refusal that comes after the credential passed. */
+        final boolean readableAfter;
 
-        Sender(String path, String headers, boolean readable) {
+        Sender(String method, String path, String headers, boolean readableBefore, boolean readableAfter) {
+            this.method = method;
             this.path = path;
             this.headers = headers;
-            this.readable = readable;
+            this.readableBefore = readableBefore;
+            this.readableAfter = readableAfter;
         }
     }
 
@@ -78,34 +95,65 @@ class RequestBodyLimitTest {
         context.close();
     }
 
-    /** The server answers before the body comes: nothing of it is sent, and nothing waits for it. */
+    /** The server answers before the body comes: none of it has been sent. */
     @ParameterizedTest
     @EnumSource(Sender.class)
     void aStatedLengthOverTheLimitIsRefusedBeforeAnyOfTheBodyComes(Sender sender) throws IOException {
         String answer = exchange(sender, "Content-Length: " + (LIMIT + 1) + "\r\n", new byte[0], false);
 
-        assertRefused(answer, sender);
+        assertRefused(answer, sender.readableBefore);
     }
 
     /**
-     * Counted as it is read: refused once it passes the limit, though its end never comes. A request without any
-     * credential is refused before anything reads its body, so it gets 401 as ever, and the limit is not in question.
+     * Counted as it is read: refused once it passes the limit, though its end never comes. Nothing reads the body of a
+     * request without any credential, or of a preflight: each is answered without it, as ever.
      */
     @ParameterizedTest
-    @EnumSource(value = Sender.class, names = "NOBODY", mode = EnumSource.Mode.EXCLUDE)
+    @EnumSource(value = Sender.class, names = {"NOBODY", "PREFLIGHT"}, mode = EnumSource.Mode.EXCLUDE)
     void aBodyWithoutItsLengthIsRefusedOnceItPassesTheLimit(Sender sender) throws IOException {
         String answer = exchange(sender, "Transfer-Encoding: chunked\r\n", chunked(text(LIMIT + 1), false), false);
 
-        assertRefused(answer, sender);
+        assertRefused(answer, sender.readableAfter);
     }
 
-    /** The limit is the limit: a body of exactly 1 MiB, sent without its length, is read and judged on what it holds. */
-    @Test
-    void aBodyOfExactlyTheLimitIsRead() throws IOException {
-        String answer = exchange(Sender.SERVER_KEY, "Transfer-Encoding: chunked\r\n", chunked(text(LIMIT), true), true);
+    /** The limit is the limit: a body of exactly 1 MiB, with its length or without, is read and judged on what it holds. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aBodyOfExactlyTheLimitIsRead(boolean stated) throws IOException {
+        String answer = stated
+                ? exchange(Sender.SERVER_KEY, "Content-Length: " + LIMIT + "\r\n", text(LIMIT), true)
+                : exchange(Sender.SERVER_KEY, "Transfer-Encoding: chunked\r\n", chunked(text(LIMIT), true), true);
 
         assertThat(status(answer)).isEqualTo(400);
         assertThat(answer).contains("\"code\":\"invalid_request\"").doesNotContain("1 MiB");
+    }
+
+    /**
+     * A client may ask before it sends a body (Expect: 100-continue). It is told to go on only once the engine reads the
+     * body, so a body over the limit is refused before the client sends any of it, and is never asked for.
+     */
+    @Test
+    void aClientThatAsksFirstIsRefusedBeforeItSendsTheBody() throws IOException {
+        try (Socket socket = socket()) {
+            send(socket, Sender.SERVER_KEY, "Expect: 100-continue\r\nContent-Length: " + (LIMIT + 1) + "\r\n");
+
+            assertRefused(answer(socket.getInputStream()), false);
+        }
+    }
+
+    /** One whose body the engine reads is told to go on, and its body is read as ever. */
+    @Test
+    void aClientThatAsksFirstIsToldToGoOnOnceItsBodyIsRead() throws IOException {
+        byte[] body = "{\"text\":[]}".getBytes(UTF_8);
+        try (Socket socket = socket()) {
+            send(socket, Sender.SERVER_KEY, "Expect: 100-continue\r\nContent-Length: " + body.length + "\r\n");
+            assertThat(status(answer(socket.getInputStream()))).isEqualTo(100);
+            socket.getOutputStream().write(body);
+
+            String answer = answer(socket.getInputStream());
+            assertThat(status(answer)).as(answer).isEqualTo(400);
+            assertThat(answer).contains("text");
+        }
     }
 
     /** No operation takes a multipart body, so Spring has no reader for one: Tomcat would read it past the filters. */
@@ -123,11 +171,11 @@ class RequestBodyLimitTest {
         assertThat(connector.getMaxPostSize()).isEqualTo(LIMIT);
     }
 
-    private static void assertRefused(String answer, Sender sender) {
+    private static void assertRefused(String answer, boolean readable) {
         assertThat(status(answer)).as(answer).isEqualTo(413);
         assertThat(answer).contains("application/problem+json").contains("\"code\":\"invalid_request\"")
                 .contains("The body may be at most 1 MiB");
-        if (sender.readable) {
+        if (readable) {
             assertThat(header(answer, "Access-Control-Allow-Origin")).isEqualTo(PAGE);
         } else {
             assertThat(header(answer, "Access-Control-Allow-Origin")).isNull();
@@ -165,12 +213,10 @@ class RequestBodyLimitTest {
      * stays open meanwhile, unless the body is all there, so the server cannot take the end of the input for the end of
      * the body: an answer that waits for the rest of the body runs out of time here.
      */
-    private static String exchange(Sender sender, String length, byte[] body, boolean whole) throws IOException {
-        try (Socket socket = new Socket("127.0.0.1", port)) {
-            socket.setSoTimeout(10_000);
+    private static String exchange(Sender sender, String framing, byte[] body, boolean whole) throws IOException {
+        try (Socket socket = socket()) {
+            send(socket, sender, framing);
             OutputStream out = socket.getOutputStream();
-            out.write(("POST " + sender.path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
-                    + sender.headers + length + "\r\n").getBytes(ISO_8859_1));
             out.write(body);
             out.flush();
             if (whole) {
@@ -180,7 +226,21 @@ class RequestBodyLimitTest {
         }
     }
 
-    /** The answer's head and its body, by its Content-Length or its chunks. */
+    private static Socket socket() throws IOException {
+        Socket socket = new Socket("127.0.0.1", port);
+        socket.setSoTimeout(10_000);
+        return socket;
+    }
+
+    /** The request's head, with how its body is framed. */
+    private static void send(Socket socket, Sender sender, String framing) throws IOException {
+        OutputStream out = socket.getOutputStream();
+        out.write((sender.method + " " + sender.path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+                + sender.headers + framing + "\r\n").getBytes(ISO_8859_1));
+        out.flush();
+    }
+
+    /** The next answer's head and its body, by its Content-Length or its chunks. An interim answer and 204 have no body. */
     private static String answer(InputStream in) throws IOException {
         ByteArrayOutputStream head = new ByteArrayOutputStream();
         while (!head.toString(ISO_8859_1).endsWith("\r\n\r\n")) {
@@ -191,6 +251,9 @@ class RequestBodyLimitTest {
             head.write(next);
         }
         String text = head.toString(ISO_8859_1);
+        if (status(text) < 200 || status(text) == 204) {
+            return text;
+        }
         String length = header(text, "Content-Length");
         if (length != null) {
             return text + new String(in.readNBytes(Integer.parseInt(length)), UTF_8);
