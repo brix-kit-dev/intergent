@@ -31,7 +31,13 @@ class ProblemErrorController implements ErrorController {
         if (!(request.getAttribute(RequestDispatcher.ERROR_STATUS_CODE) instanceof Integer status)) {
             return Problems.response(HttpStatus.NOT_FOUND.value(), null, HttpHeaders.EMPTY);
         }
-        if (request.getAttribute(RequestDispatcher.ERROR_EXCEPTION) instanceof Throwable failure) {
+        Throwable failure = request.getAttribute(RequestDispatcher.ERROR_EXCEPTION) instanceof Throwable thrown ? thrown : null;
+        // A body Tomcat refused itself, one that paused too long, is the caller's doing, and the answer says why (point 92).
+        BodyLimitFilter.Refused refused = BodyLimitFilter.refused(failure);
+        if (refused != null) {
+            return refused.problem(HttpHeaders.EMPTY);
+        }
+        if (failure != null) {
             MDC.put(RequestIdFilter.LOG_KEY, response.getHeader(RequestIdFilter.HEADER));
             if (request.getAttribute(RequestIdFilter.DATA_CLASS) instanceof String dataClass) {
                 MDC.put(LogContext.DATA_CLASS, dataClass);

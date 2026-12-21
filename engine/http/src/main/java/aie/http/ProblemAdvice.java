@@ -37,14 +37,16 @@ class ProblemAdvice extends ResponseEntityExceptionHandler {
     }
 
     /**
-     * Spring's own detail here is only "Failed to read request", so this one says which field is wrong. A body that
-     * passed the limit while it was read is too large rather than unreadable (point 85).
+     * Spring's own detail here is only "Failed to read request", so this one says which field is wrong. A body refused
+     * while it was read is refused for that rather than unreadable: too large (point 85), with no room for it now, or
+     * not come in time (point 92).
      */
     @Override
     protected @Nullable ResponseEntity<Object> handleHttpMessageNotReadable(
             HttpMessageNotReadableException failure, HttpHeaders headers, HttpStatusCode status, WebRequest request) {
-        if (BodyLimitFilter.tooLarge(failure)) {
-            return Problems.response(HttpStatus.CONTENT_TOO_LARGE.value(), BodyLimitFilter.DETAIL, headers);
+        BodyLimitFilter.Refused refused = BodyLimitFilter.refused(failure);
+        if (refused != null) {
+            return refused.problem(headers);
         }
         return Problems.response(status.value(), UnreadableBodies.detail(failure.getCause()), headers);
     }

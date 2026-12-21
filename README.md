@@ -1492,7 +1492,9 @@ const answer = await fetch("https://引擎地址/v1/anonymous-sessions", {
 | Tomcat 自己拒绝：路径非法、请求行错误、缺 `Host`、请求头过大 | 400 | `invalid_request` |
 | 引擎内部出错 | 500 | `internal_error` |
 
-**请求体的上限（第 85 点）：** 每个请求的请求体最多 1 MiB，不管用什么凭证，没带凭证也一样，超过就回 413 `invalid_request`。这一步在 CORS 预检和核对凭证之前（`aie.http.BodyLimitFilter`）：写明的长度超过上限，引擎不读请求体就回答；没写长度的，边读边数，超过上限就停。回答以后，Tomcat 把没读的部分读掉扔掉，最多 2 MiB，好让客户端读到回答再断开。带 `Expect: 100-continue` 的请求，引擎开始读请求体时才回 100，所以被拒的请求不用发请求体（`aie.http.TomcatContinue`）。浏览器的路径上，用会话令牌的页面读得到这个回答。Tomcat 自己读的两种请求体也守这个上限：表单最多读 1 MiB 左右，multipart 根本不读；没有接口收这两种请求体（`application.yaml`）。
+**请求体的上限（第 85 点）：** 每个请求的请求体最多 1 MiB，不管用什么凭证，没带凭证也一样，超过就回 413 `invalid_request`。这一步在 CORS 预检和核对凭证之前（`aie.http.BodyLimitFilter`）：写明的长度超过上限，引擎不读请求体就回答；没写长度的，边读边数，超过上限就停。回答以后，Tomcat 把没读的部分读掉扔掉，最多 2 MiB，好让客户端读到回答再断开。带 `Expect: 100-continue` 的请求，引擎开始读请求体时才回 100，所以被拒的请求不用发请求体（`aie.http.TomcatBodies`）。浏览器的路径上，用会话令牌的页面读得到这个回答。Tomcat 自己读的两种请求体也守这个上限：表单最多读 1 MiB 左右，multipart 根本不读；没有接口收这两种请求体（`application.yaml`）。
+
+**请求体的总量和时限（第 92 点）：** 一个实例同时占着的请求体，一共最多 32 MiB，一个租户（连同它的访客）最多占一半。还没验身份就要读的请求体只有一种，就是拿站点密钥换令牌：它每个最多 32 KiB，一共最多 4 MiB，和别的请求体分开算。请求体读进来就占着，请求结束才放开；流式回答在开始推流时放开。读的时候没有空余，马上回 429 `rate_limited`，带 `Retry-After`，不排队。请求体要在引擎开始读以后 10 秒内发完，中间停顿不能到 5 秒，否则回 408 `invalid_request`。停顿的那种由 Tomcat 自己回答，说明一样（`aie.http.TomcatBodies`）。写在 `aie.http.BodyLimitFilter`，数字在 `aie.http.BodyLimits`。
 
 **读不了的请求体：** 正文不是合法的 JSON、没有正文，或者字段的类型不对、取值不在契约列出的范围里时，返回 400 `invalid_request`，`detail` 写明是哪个字段、应该是什么，比如 `identity_level must be one of: unverified, verified`、`scopes[1] must be a string`。它不重复调用方发来的值，也不转述解析器的原话，因为原话里有引擎内部的类名。键值表的键名是调用方自己起的，所以写成 `each value in context`。写在 `aie.http.UnreadableBodies`。
 

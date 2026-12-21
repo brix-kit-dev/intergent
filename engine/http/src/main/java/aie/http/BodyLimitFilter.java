@@ -1,7 +1,9 @@
 package aie.http;
 
+import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ReadListener;
+import jakarta.servlet.RequestDispatcher;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.ServletInputStream;
 import jakarta.servlet.http.HttpServletRequest;
@@ -10,11 +12,17 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.net.SocketTimeoutException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import org.jspecify.annotations.Nullable;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
@@ -24,19 +32,28 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * over the limit is refused before any of it is read, for a request with a credential or without one. One sent without
  * its length is counted as it is read, and refused once it passes the limit, so no reader in the engine gets more than
  * one byte past it. Both get 413, invalid_request. A request whose body nothing reads, such as one without a credential,
- * is answered without it, as ever.
+ * is answered without it, as ever. The trade of a site key for a token is the one request whose body is read before any
+ * credential is known, so its body is at most {@link #TRADE_MAX_BODY} (point 92).
+ *
+ * <p>The instance holds no more of the bodies than its {@link BodyLimits} (point 92). Each read takes its bytes from the
+ * room for the bodies of the caller's tenant, or for those read before any credential, and the request gives them back
+ * when it ends; a read that finds no room gets {@link TooBusy}, so the request is refused at once with 429 and
+ * Retry-After. A body that has not come within the deadline, counted from when the engine first reads it, gets
+ * {@link TooSlow}, 408, as does one that pauses for half the deadline, which is as long as Tomcat waits for the next of
+ * its bytes ({@link TomcatBodies}). Tomcat answers that one itself, as soon as its wait is over, and its answer comes
+ * from {@link ProblemErrorController}. So no body holds its room for long, however slowly it comes.
  *
  * <p>What nothing read of a body, such as the rest of a refused one, Tomcat reads after the answer and throws away, up to
  * its swallow size of 2 MiB, so that the client may read the answer before the connection closes; it keeps none of it.
- * A client that asks before it sends a body (Expect: 100-continue) is told to go on only once the engine reads the body
- * ({@link TomcatContinue}), so one refused before that sends none of it.
+ * A client that asks before it sends a body (Expect: 100-continue) is told to go on only once the engine reads the body,
+ * so one refused before that sends none of it.
  *
  * <p>A filter that needs the whole body before Spring reads it, such as the site key's or the Idempotency-Key's, reads it
- * with {@link #read}. A reader that finds a body over the limit gets {@link TooLarge}: one in a filter after this one
- * leaves its filter, and this answers it; one under Spring's message converters comes back as a body Spring could not
- * read, and {@link ProblemAdvice} answers it. On the browser's paths the page may read the refusal as it may read the
- * others there (see {@link ApiKeyFilter}): one before the credential is known, and every one to a browser's token, but
- * none to a request a server key passed.
+ * with {@link #read}. A reader whose body is refused gets a {@link Refused}: one in a filter after this one leaves its
+ * filter, and this answers it; one under Spring's message converters comes back as a body Spring could not read, and
+ * {@link ProblemAdvice} answers it. On the browser's paths the page may read the refusal as it may read the others there
+ * (see {@link ApiKeyFilter}): one before the credential is known, and every one to a browser's token, but none to a
+ * request a server key passed.
  *
  * <p>Tomcat reads two kinds of body itself, past every filter: a form's, when its parameters are asked for, which it
  * reads up to about the same limit, keeping no parameters of a larger one, and a multipart body, which it does not read
@@ -51,71 +68,183 @@ class BodyLimitFilter extends OncePerRequestFilter {
      * as a JSON escape, and small enough that the body of a request in memory never matters much on its own.
      */
     static final int MAX_BODY = 1024 * 1024;
-    static final String DETAIL = "The body may be at most 1 MiB";
+    /** 32 KiB: above the largest trade of a site key, about 26 KB with each of its characters written as an escape. */
+    static final int TRADE_MAX_BODY = 32 * 1024;
+    /** Bodies come within seconds, and the room comes back as each request ends. */
+    static final Duration RETRY_AFTER = Duration.ofSeconds(1);
+
+    private final BodyLimits limits;
+    private final BodyBudget budget;
+
+    @Autowired
+    BodyLimitFilter(ObjectProvider<BodyLimits> limits) {
+        this(limits.getIfAvailable(() -> BodyLimits.DEFAULT));
+    }
+
+    BodyLimitFilter(BodyLimits limits) {
+        this.limits = limits;
+        this.budget = new BodyBudget(limits);
+    }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        if (request.getContentLengthLong() > MAX_BODY) {
-            refuse(request, response);
+        int max = maxBody(request);
+        if (request.getContentLengthLong() > max) {
+            refuse(request, response, new TooLarge(max));
             return;
         }
+        Limited limited = new Limited(request, max);
         try {
-            chain.doFilter(new Limited(request), response);
-        } catch (TooLarge tooLarge) {
-            if (response.isCommitted()) {
-                throw tooLarge;
+            chain.doFilter(limited, response);
+        } catch (Refused refused) {
+            // Committed, the answer is out already, or Tomcat gives it: the 408 to a body it waited too long for.
+            if (!response.isCommitted()) {
+                refuse(request, response, refused);
             }
-            refuse(request, response);
+        } finally {
+            limited.giveBack();
         }
     }
 
+    /** What the bodies of the tenant's requests hold now, or of those read before any credential when it is null. */
+    long held(@Nullable String tenant) {
+        return budget.held(tenant);
+    }
+
     /**
-     * The whole body of a request, which is never more than the limit: a body that is gets {@link TooLarge} instead,
+     * The whole body of a request, which is never more than its limit: a body that is gets {@link TooLarge} instead,
      * once the first byte over the limit is read, through this filter's count or, should that not be in place, this
      * method's own.
      */
     static byte[] read(HttpServletRequest request) throws IOException {
-        byte[] body = request.getInputStream().readNBytes(MAX_BODY + 1);
-        if (body.length > MAX_BODY) {
-            throw new TooLarge();
+        int max = maxBody(request);
+        byte[] body = request.getInputStream().readNBytes(max + 1);
+        if (body.length > max) {
+            throw new TooLarge(max);
         }
         return body;
     }
 
-    /** Whether a failure is a body over the limit, anywhere among its causes. */
-    static boolean tooLarge(@Nullable Throwable failure) {
+    /** Why a body was refused, anywhere among a failure's causes, or null when it was not. */
+    static @Nullable Refused refused(@Nullable Throwable failure) {
         for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-            if (cause instanceof TooLarge) {
-                return true;
+            if (cause instanceof Refused refused) {
+                return refused;
             }
         }
-        return false;
+        return null;
     }
 
-    private static void refuse(HttpServletRequest request, HttpServletResponse response) throws IOException {
+    private static int maxBody(HttpServletRequest request) {
+        return SiteKeyFilter.handles(request) ? TRADE_MAX_BODY : MAX_BODY;
+    }
+
+    private static void refuse(HttpServletRequest request, HttpServletResponse response, Refused refused) throws IOException {
         if (request.getAttribute(ApiKeyFilter.CALLER) == null || request.getAttribute(ApiKeyFilter.BROWSER) != null) {
             ApiKeyFilter.allowPage(request, response);
         }
-        response.sendError(HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE, DETAIL);
+        String retryAfter = refused.retryAfter();
+        if (retryAfter != null) {
+            response.setHeader(HttpHeaders.RETRY_AFTER, retryAfter);
+        }
+        response.sendError(refused.status(), refused.getMessage());
     }
 
-    /** What a reader of a body gets once the body passes the limit. */
-    static final class TooLarge extends IOException {
+    /** What a reader of a body gets once the body is refused, and every time it reads again after. */
+    abstract static sealed class Refused extends IOException permits TooLarge, TooBusy, TooSlow {
 
-        TooLarge() {
-            super(DETAIL);
+        private static final long serialVersionUID = 1L;
+
+        Refused(String detail) {
+            super(detail);
+        }
+
+        abstract int status();
+
+        /** The seconds a caller waits before it tries again, when trying again soon may work. */
+        @Nullable String retryAfter() {
+            return null;
+        }
+
+        /** The answer to a request whose body this refused, with these headers besides its own. */
+        ResponseEntity<Object> problem(HttpHeaders headers) {
+            HttpHeaders answer = new HttpHeaders();
+            answer.addAll(headers);
+            String retryAfter = retryAfter();
+            if (retryAfter != null) {
+                answer.set(HttpHeaders.RETRY_AFTER, retryAfter);
+            }
+            return Problems.response(status(), getMessage(), answer);
         }
     }
 
-    /** The request, whose body counts what is read of it and throws {@link TooLarge} once that passes the limit. */
-    private static final class Limited extends HttpServletRequestWrapper {
+    /** A body past its limit: 413. */
+    static final class TooLarge extends Refused {
 
+        private static final long serialVersionUID = 1L;
+
+        TooLarge(int max) {
+            super("The body may be at most " + (max % MAX_BODY == 0 ? max / MAX_BODY + " MiB" : max / 1024 + " KiB"));
+        }
+
+        @Override
+        int status() {
+            return HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE;
+        }
+    }
+
+    /** A body the instance has no room for now: 429, to try again soon. */
+    static final class TooBusy extends Refused {
+
+        private static final long serialVersionUID = 1L;
+
+        TooBusy() {
+            super("This instance holds as many request bodies as it may, so try again after Retry-After");
+        }
+
+        @Override
+        int status() {
+            return 429;
+        }
+
+        @Override
+        String retryAfter() {
+            return Long.toString(RETRY_AFTER.toSeconds());
+        }
+    }
+
+    /** A body that did not come in time: 408. */
+    static final class TooSlow extends Refused {
+
+        private static final long serialVersionUID = 1L;
+
+        TooSlow(Duration deadline) {
+            super("The body must arrive within " + words(deadline) + ", with no pause of " + words(deadline.dividedBy(2)));
+        }
+
+        private static String words(Duration time) {
+            long millis = time.toMillis();
+            return millis % 1000 != 0 ? millis + " milliseconds" : millis == 1000 ? "1 second" : millis / 1000 + " seconds";
+        }
+
+        @Override
+        int status() {
+            return HttpServletResponse.SC_REQUEST_TIMEOUT;
+        }
+    }
+
+    /** The request, whose body is read through one {@link Counted} stream, as bytes or as characters. */
+    private final class Limited extends HttpServletRequestWrapper {
+
+        private final int max;
+        private @Nullable Counted counted;
         private @Nullable ServletInputStream body;
         private @Nullable BufferedReader reader;
 
-        Limited(HttpServletRequest request) {
+        Limited(HttpServletRequest request, int max) {
             super(request);
+            this.max = max;
         }
 
         @Override
@@ -124,7 +253,7 @@ class BodyLimitFilter extends OncePerRequestFilter {
                 throw new IllegalStateException("The body is already being read as characters");
             }
             if (body == null) {
-                body = new Counted(super.getInputStream());
+                body = counted();
             }
             return body;
         }
@@ -137,64 +266,133 @@ class BodyLimitFilter extends OncePerRequestFilter {
                 }
                 String encoding = getCharacterEncoding();
                 Charset charset = encoding == null ? StandardCharsets.UTF_8 : Charset.forName(encoding);
-                reader = new BufferedReader(new InputStreamReader(new Counted(super.getInputStream()), charset));
+                reader = new BufferedReader(new InputStreamReader(counted(), charset));
             }
             return reader;
+        }
+
+        private Counted counted() throws IOException {
+            counted = new Counted((HttpServletRequest) getRequest(), super.getInputStream(), max);
+            return counted;
+        }
+
+        /** The room the body took, given back as the request ends. */
+        void giveBack() {
+            if (counted != null) {
+                counted.giveBack();
+            }
         }
     }
 
     /**
-     * The body as Tomcat gives it, read no further than one byte past the limit. Once that byte is read, every read after
-     * fails as that one did, and reads nothing.
+     * The body as Tomcat gives it, read no further than one byte past its limit, no later than its deadline from the first
+     * read, and only into room the budget has. Once a read is refused, every read after fails as that one did, and reads
+     * nothing. What it read is held as the request's tenant's when the request has a caller by then, or as read before
+     * any credential when it has none; a request reads all of its body on one side of its credential check, so the first
+     * read decides.
      */
-    private static final class Counted extends ServletInputStream {
+    private final class Counted extends ServletInputStream {
 
+        private final HttpServletRequest request;
         private final ServletInputStream in;
+        private final int max;
+        private boolean started;
+        private long deadline;
         private long read;
+        private boolean ended;
+        private long held;
+        private @Nullable String tenant;
+        private @Nullable Refused refused;
 
-        Counted(ServletInputStream in) {
+        Counted(HttpServletRequest request, ServletInputStream in, int max) {
+            this.request = request;
             this.in = in;
+            this.max = max;
         }
 
         @Override
         public int read() throws IOException {
-            refusePastTheLimit();
-            int next = in.read();
-            if (next >= 0) {
-                count(1);
-            }
-            return next;
+            byte[] one = new byte[1];
+            int got = read(one, 0, 1);
+            return got <= 0 ? -1 : one[0] & 0xff;
         }
 
         @Override
         public int read(byte[] buffer, int offset, int length) throws IOException {
-            refusePastTheLimit();
-            int got = in.read(buffer, offset, (int) Math.min(length, MAX_BODY + 1L - read));
-            if (got > 0) {
-                count(got);
+            if (refused != null) {
+                throw refused;
+            }
+            if (ended || length == 0) {
+                return ended ? -1 : 0;
+            }
+            if (!started) {
+                started = true;
+                deadline = System.nanoTime() + limits.deadline().toNanos();
+            } else if (System.nanoTime() - deadline > 0) {
+                throw remember(new TooSlow(limits.deadline()));
+            }
+            int got;
+            try {
+                got = in.read(buffer, offset, (int) Math.min(length, max + 1L - read));
+            } catch (IOException e) {
+                if (!timedOut(e)) {
+                    throw e;
+                }
+                // Tomcat has answered 408 already, and its error page takes the failure it notes for why.
+                TooSlow slow = new TooSlow(limits.deadline());
+                request.setAttribute(RequestDispatcher.ERROR_EXCEPTION, slow);
+                throw remember(slow);
+            }
+            if (got < 0) {
+                ended = true;
+            } else if (got > 0) {
+                read += got;
+                if (read > max) {
+                    throw remember(new TooLarge(max));
+                }
+                hold(got);
             }
             return got;
         }
 
-        private void count(int got) throws TooLarge {
-            read += got;
-            refusePastTheLimit();
+        private void hold(int got) throws Refused {
+            if (held == 0) {
+                tenant = request.getAttribute(ApiKeyFilter.CALLER) instanceof Owner owner ? owner.tenantId() : null;
+            }
+            if (!budget.take(tenant, got)) {
+                throw remember(new TooBusy());
+            }
+            held += got;
         }
 
-        private void refusePastTheLimit() throws TooLarge {
-            if (read > MAX_BODY) {
-                throw new TooLarge();
+        private Refused remember(Refused refusal) {
+            refused = refusal;
+            return refusal;
+        }
+
+        /** Tomcat waited as long as it may for the next bytes of the body. */
+        private static boolean timedOut(IOException failure) {
+            for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+                if (cause instanceof SocketTimeoutException) {
+                    return true;
+                }
             }
+            return false;
+        }
+
+        void giveBack() {
+            budget.giveBack(tenant, held);
+            held = 0;
         }
 
         @Override
         public int available() throws IOException {
-            return in.available();
+            return refused != null || ended ? 0 : in.available();
         }
 
         @Override
         public boolean isFinished() {
-            return in.isFinished();
+            return ended || in.isFinished();
         }
 
         @Override

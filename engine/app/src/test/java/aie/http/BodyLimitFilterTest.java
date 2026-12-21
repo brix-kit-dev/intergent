@@ -27,7 +27,7 @@ class BodyLimitFilterTest {
         request.setContent(new byte[BodyLimitFilter.MAX_BODY + 100]);
         InputStream sent = request.getInputStream();
 
-        new BodyLimitFilter().doFilter(request, response, (limited, unused) -> {
+        new BodyLimitFilter(BodyLimits.DEFAULT).doFilter(request, response, (limited, unused) -> {
             InputStream body = limited.getInputStream();
             assertThatThrownBy(() -> body.readNBytes(BodyLimitFilter.MAX_BODY + 1)).isInstanceOf(BodyLimitFilter.TooLarge.class);
             int left = sent.available();
@@ -35,7 +35,7 @@ class BodyLimitFilterTest {
             assertThatThrownBy(() -> body.read(new byte[10], 0, 10)).isInstanceOf(BodyLimitFilter.TooLarge.class);
             assertThatThrownBy(body::read).isInstanceOf(BodyLimitFilter.TooLarge.class);
             assertThat(sent.available()).as("what is left of the body").isEqualTo(left);
-            throw new BodyLimitFilter.TooLarge();
+            throw new BodyLimitFilter.TooLarge(BodyLimitFilter.MAX_BODY);
         });
 
         assertThat(response.getStatus()).isEqualTo(413);

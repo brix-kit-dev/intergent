@@ -11,6 +11,11 @@ info:
 
     Errors: any request can also fail with `internal_error` (500) or, for a wrong method, media
     type or size, with `invalid_request` and the HTTP status that says so (405, 406, 413, 415).
+    A request body may be at most 1 MiB, or 32 KiB to create an anonymous session, and must
+    arrive within 10 seconds of when the engine starts to read it, without a pause of 5
+    seconds, or the request fails with `invalid_request` (413 or 408). A request with a body
+    can also fail with `rate_limited` (429) and `Retry-After` while the instance holds as many
+    request bodies as it may.
 servers:
   - url: http://127.0.0.1:18080
     description: Dev server. Each cell has its own address.

@@ -62,7 +62,10 @@ class RequestBodyLimitTest {
         /** A browser with its session token, whose page may read every answer on its paths. */
         BROWSER("POST", MESSAGES, "Authorization: Bearer " + TestApi.sessionToken("eu_85") + "\r\nOrigin: " + PAGE + "\r\n",
                 true, true),
-        /** A browser that trades a site key for a token: its filter reads the body before any credential is known. */
+        /**
+         * A browser that trades a site key for a token: its filter reads the body before any credential is known, so
+         * the body may be no more than 32 KiB (point 92).
+         */
         SITE_KEY("POST", "/v1/anonymous-sessions", "Origin: " + PAGE + "\r\n", false, false),
         /** A CORS preflight. A browser sends none with a body, so one that states a body is refused like any other. */
         PREFLIGHT("OPTIONS", MESSAGES, "Origin: " + PAGE + "\r\nAccess-Control-Request-Method: POST\r\n", true, false);
@@ -81,6 +84,11 @@ class RequestBodyLimitTest {
             this.headers = headers;
             this.readableBefore = readableBefore;
             this.readableAfter = readableAfter;
+        }
+
+        /** The largest body it may send, as the refusal says it. */
+        String limit() {
+            return this == SITE_KEY ? "32 KiB" : "1 MiB";
         }
     }
 
@@ -101,7 +109,7 @@ class RequestBodyLimitTest {
     void aStatedLengthOverTheLimitIsRefusedBeforeAnyOfTheBodyComes(Sender sender) throws IOException {
         String answer = exchange(sender, "Content-Length: " + (LIMIT + 1) + "\r\n", new byte[0], false);
 
-        assertRefused(answer, sender.readableBefore);
+        assertRefused(answer, sender, sender.readableBefore);
     }
 
     /**
@@ -113,7 +121,7 @@ class RequestBodyLimitTest {
     void aBodyWithoutItsLengthIsRefusedOnceItPassesTheLimit(Sender sender) throws IOException {
         String answer = exchange(sender, "Transfer-Encoding: chunked\r\n", chunked(text(LIMIT + 1), false), false);
 
-        assertRefused(answer, sender.readableAfter);
+        assertRefused(answer, sender, sender.readableAfter);
     }
 
     /** The limit is the limit: a body of exactly 1 MiB, with its length or without, is read and judged on what it holds. */
@@ -128,6 +136,22 @@ class RequestBodyLimitTest {
         assertThat(answer).contains("\"code\":\"invalid_request\"").doesNotContain("1 MiB");
     }
 
+    /** The trade of a site key takes a body of 32 KiB, with its length or without, and refuses one byte more (point 92). */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aTradeOfASiteKeyTakesABodyOf32KiBAtMost(boolean stated) throws IOException {
+        int limit = 32 * 1024;
+        String read = stated
+                ? exchange(Sender.SITE_KEY, "Content-Length: " + limit + "\r\n", trade(limit), true)
+                : exchange(Sender.SITE_KEY, "Transfer-Encoding: chunked\r\n", chunked(trade(limit), true), true);
+        String refused = stated
+                ? exchange(Sender.SITE_KEY, "Content-Length: " + (limit + 1) + "\r\n", new byte[0], false)
+                : exchange(Sender.SITE_KEY, "Transfer-Encoding: chunked\r\n", chunked(trade(limit + 1), false), false);
+
+        assertThat(status(read)).as(read).isEqualTo(201);
+        assertRefused(refused, Sender.SITE_KEY, false);
+    }
+
     /**
      * A client may ask before it sends a body (Expect: 100-continue). It is told to go on only once the engine reads the
      * body, so a body over the limit is refused before the client sends any of it, and is never asked for.
@@ -137,7 +161,7 @@ class RequestBodyLimitTest {
         try (Socket socket = socket()) {
             send(socket, Sender.SERVER_KEY, "Expect: 100-continue\r\nContent-Length: " + (LIMIT + 1) + "\r\n");
 
-            assertRefused(answer(socket.getInputStream()), false);
+            assertRefused(answer(socket.getInputStream()), Sender.SERVER_KEY, false);
         }
     }
 
@@ -171,10 +195,10 @@ class RequestBodyLimitTest {
         assertThat(connector.getMaxPostSize()).isEqualTo(LIMIT);
     }
 
-    private static void assertRefused(String answer, boolean readable) {
+    private static void assertRefused(String answer, Sender sender, boolean readable) {
         assertThat(status(answer)).as(answer).isEqualTo(413);
         assertThat(answer).contains("application/problem+json").contains("\"code\":\"invalid_request\"")
-                .contains("The body may be at most 1 MiB");
+                .contains("The body may be at most " + sender.limit());
         if (readable) {
             assertThat(header(answer, "Access-Control-Allow-Origin")).isEqualTo(PAGE);
         } else {
@@ -190,6 +214,16 @@ class RequestBodyLimitTest {
         Arrays.fill(body, (byte) 'x');
         System.arraycopy(head.getBytes(UTF_8), 0, body, 0, head.length());
         System.arraycopy(tail.getBytes(UTF_8), 0, body, length - tail.length(), tail.length());
+        return body;
+    }
+
+    /** A trade of the site key, in a JSON body of exactly this many bytes, padded with spaces. */
+    private static byte[] trade(int length) {
+        byte[] start = ("{\"site_key\":\"" + TestApi.SITE_KEY + "\"").getBytes(UTF_8);
+        byte[] body = new byte[length];
+        Arrays.fill(body, (byte) ' ');
+        System.arraycopy(start, 0, body, 0, start.length);
+        body[length - 1] = '}';
         return body;
     }
 

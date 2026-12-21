@@ -28,6 +28,7 @@ import aie.core.tenancy.internal.SignedSessionTokens;
 import aie.core.trust.api.DataClass;
 import aie.core.trust.api.TaskGate;
 import aie.http.AnswerWait;
+import aie.http.BodyLimits;
 import aie.http.StreamLimit;
 import aie.modules.conversation.api.Answers;
 import aie.modules.conversation.api.Conversations;
@@ -405,6 +406,12 @@ final class TestApi {
         return start(LOOKUP, new StandInKeys(), args);
     }
 
+    /** With limits on the request bodies the instance holds and waits for, such as small ones a test can fill (point 92). */
+    static ConfigurableApplicationContext start(BodyLimits bodies, String... args) {
+        return start(LOOKUP, new StandInKeys(), new StandInEndUsers(), new StandInConversations(), new StandInAnswers(),
+                NO_REPLAYS, StreamLimit.DEFAULT, WAIT, new StandInApplications(), task -> true, bodies, args);
+    }
+
     static ConfigurableApplicationContext start(ApiKeyLookup keys, String... args) {
         return start(keys, new StandInKeys(), args);
     }
@@ -474,6 +481,14 @@ final class TestApi {
     static ConfigurableApplicationContext start(ApiKeyLookup keys, ApiKeyManagement management, EndUsers endUsers,
             Conversations conversations, StandInAnswers answers, IdempotencyKeys idempotency, StreamLimit streams,
             AnswerWait wait, Applications applications, TaskGate gate, String... args) {
+        return start(keys, management, endUsers, conversations, answers, idempotency, streams, wait, applications, gate,
+                BodyLimits.DEFAULT, args);
+    }
+
+    private static ConfigurableApplicationContext start(ApiKeyLookup keys, ApiKeyManagement management,
+            EndUsers endUsers, Conversations conversations, StandInAnswers answers, IdempotencyKeys idempotency,
+            StreamLimit streams, AnswerWait wait, Applications applications, TaskGate gate, BodyLimits bodies,
+            String... args) {
         return ApiRole.serve(context -> {
             // Each context its own exporter, reader and tracing, since a context that closes shuts them down (M3-7-3-1).
             InMemorySpanExporter spans = InMemorySpanExporter.create();
@@ -489,6 +504,7 @@ final class TestApi {
             context.registerBean(ModelKeyProviders.class, () -> TENANT_KEY_PROVIDERS);
             context.registerBean(ModelKeyChecks.class, () -> KEY_CHECKS);
             context.registerBean(StreamLimit.class, () -> streams);
+            context.registerBean(BodyLimits.class, () -> bodies);
             context.registerBean(ApiKeyLookup.class, () -> keys);
             context.registerBean(ApiKeyManagement.class, () -> management);
             context.registerBean(IdempotencyKeys.class, () -> idempotency);
