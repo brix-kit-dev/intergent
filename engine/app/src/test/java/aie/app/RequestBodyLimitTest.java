@@ -64,7 +64,7 @@ class RequestBodyLimitTest {
                 true, true),
         /**
          * A browser that trades a site key for a token: its filter reads the body before any credential is known, so
-         * the body may be no more than 32 KiB (point 92).
+         * the body may be no more than 64 KiB (point 92).
          */
         SITE_KEY("POST", "/v1/anonymous-sessions", "Origin: " + PAGE + "\r\n", false, false),
         /** A CORS preflight. A browser sends none with a body, so one that states a body is refused like any other. */
@@ -88,7 +88,7 @@ class RequestBodyLimitTest {
 
         /** The largest body it may send, as the refusal says it. */
         String limit() {
-            return this == SITE_KEY ? "32 KiB" : "1 MiB";
+            return this == SITE_KEY ? "64 KiB" : "1 MiB";
         }
     }
 
@@ -136,11 +136,11 @@ class RequestBodyLimitTest {
         assertThat(answer).contains("\"code\":\"invalid_request\"").doesNotContain("1 MiB");
     }
 
-    /** The trade of a site key takes a body of 32 KiB, with its length or without, and refuses one byte more (point 92). */
+    /** The trade of a site key takes a body of 64 KiB, with its length or without, and refuses one byte more (point 92). */
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    void aTradeOfASiteKeyTakesABodyOf32KiBAtMost(boolean stated) throws IOException {
-        int limit = 32 * 1024;
+    void aTradeOfASiteKeyTakesABodyOf64KiBAtMost(boolean stated) throws IOException {
+        int limit = 64 * 1024;
         String read = stated
                 ? exchange(Sender.SITE_KEY, "Content-Length: " + limit + "\r\n", trade(limit), true)
                 : exchange(Sender.SITE_KEY, "Transfer-Encoding: chunked\r\n", chunked(trade(limit), true), true);

@@ -56,8 +56,8 @@ class SiteKeyFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         response.setHeader(HttpHeaders.VARY, HttpHeaders.ORIGIN);
-        byte[] body = BodyLimitFilter.read(request);
-        String siteKey = siteKey(body);
+        CachedBodyRequest body = BodyLimitFilter.cached(request);
+        String siteKey = siteKey(body.body());
         if (siteKey == null) {
             response.sendError(HttpServletResponse.SC_BAD_REQUEST, "The body must be a JSON object with a site_key string");
             return;
@@ -71,7 +71,7 @@ class SiteKeyFilter extends OncePerRequestFilter {
                 request.setAttribute(ApiKeyFilter.CALLER, owner);
                 response.setHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, origin);
                 response.setHeader(HttpHeaders.ACCESS_CONTROL_EXPOSE_HEADERS, EXPOSED);
-                chain.doFilter(new CachedBodyRequest(request, body), response);
+                chain.doFilter(body, response);
             }
         }
     }

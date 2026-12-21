@@ -16,6 +16,7 @@ import java.net.SocketTimeoutException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Objects;
 import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -32,16 +33,22 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * over the limit is refused before any of it is read, for a request with a credential or without one. One sent without
  * its length is counted as it is read, and refused once it passes the limit, so no reader in the engine gets more than
  * one byte past it. Both get 413, invalid_request. A request whose body nothing reads, such as one without a credential,
- * is answered without it, as ever. The trade of a site key for a token is the one request whose body is read before any
- * credential is known, so its body is at most {@link #TRADE_MAX_BODY} (point 92).
+ * is answered without it, as ever. Before any credential is known, a body is at most {@link #ANONYMOUS_MAX_BODY}, on any
+ * path and whoever reads it (point 92): only the trade of a site key for a token reads one then, and Spring's form filter,
+ * which would read a form's on any path, is off (application.yaml).
  *
- * <p>The instance holds no more of the bodies than its {@link BodyLimits} (point 92). Each read takes its bytes from the
- * room for the bodies of the caller's tenant, or for those read before any credential, and the request gives them back
- * when it ends; a read that finds no room gets {@link TooBusy}, so the request is refused at once with 429 and
- * Retry-After. A body that has not come within the deadline, counted from when the engine first reads it, gets
- * {@link TooSlow}, 408, as does one that pauses for half the deadline, which is as long as Tomcat waits for the next of
- * its bytes ({@link TomcatBodies}). Tomcat answers that one itself, as soon as its wait is over, and its answer comes
- * from {@link ProblemErrorController}. So no body holds its room for long, however slowly it comes.
+ * <p>The instance holds no more of the bodies than its {@link BodyLimits} (point 92). A body takes room for its bytes as
+ * they come, from the room of the caller's tenant, and gives it back once it has been read to its end: so a request
+ * holds none while it works or streams its answer, however long that is. A body a filter reads first, the site key's or
+ * the Idempotency-Key's, keeps its room until the request has read the filter's copy, which then lets the body go
+ * ({@link CachedBodyRequest}). A body that is refused, or not read to its end, gives its room back at the latest when its
+ * request ends. A read that finds no room gets {@link TooBusy}, so the request is refused at once with 429 and
+ * Retry-After. A body read before any credential takes no room: each is small, and the connections bound how many
+ * there are, as they bound all else, so no one can fill a room that callers need. A body that has not come within the deadline, counted from when the engine first reads it, gets
+ * {@link TooSlow}, 408, at its first read after the deadline, as does one that pauses for half the deadline, which is as
+ * long as Tomcat waits for the next of its bytes ({@link TomcatBodies}). Tomcat answers that one itself, as soon as its
+ * wait is over, and its answer comes from {@link ProblemErrorController}. So no body holds room for long, however slowly
+ * it comes: at most the deadline and half of it.
  *
  * <p>What nothing read of a body, such as the rest of a refused one, Tomcat reads after the answer and throws away, up to
  * its swallow size of 2 MiB, so that the client may read the answer before the connection closes; it keeps none of it.
@@ -49,7 +56,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * so one refused before that sends none of it.
  *
  * <p>A filter that needs the whole body before Spring reads it, such as the site key's or the Idempotency-Key's, reads it
- * with {@link #read}. A reader whose body is refused gets a {@link Refused}: one in a filter after this one leaves its
+ * with {@link #cached}. A reader whose body is refused gets a {@link Refused}: one in a filter after this one leaves its
  * filter, and this answers it; one under Spring's message converters comes back as a body Spring could not read, and
  * {@link ProblemAdvice} answers it. On the browser's paths the page may read the refusal as it may read the others there
  * (see {@link ApiKeyFilter}): one before the credential is known, and every one to a browser's token, but none to a
@@ -57,7 +64,8 @@ import org.springframework.web.filter.OncePerRequestFilter;
  *
  * <p>Tomcat reads two kinds of body itself, past every filter: a form's, when its parameters are asked for, which it
  * reads up to about the same limit, keeping no parameters of a larger one, and a multipart body, which it does not read
- * at all. No operation takes either. Both are set in application.yaml.
+ * at all. No operation takes either, and none asks for a form's parameters, since every operation takes JSON alone.
+ * Both are set in application.yaml.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 2)
@@ -68,9 +76,14 @@ class BodyLimitFilter extends OncePerRequestFilter {
      * as a JSON escape, and small enough that the body of a request in memory never matters much on its own.
      */
     static final int MAX_BODY = 1024 * 1024;
-    /** 32 KiB: above the largest trade of a site key, about 26 KB with each of its characters written as an escape. */
-    static final int TRADE_MAX_BODY = 32 * 1024;
-    /** Bodies come within seconds, and the room comes back as each request ends. */
+    /**
+     * 64 KiB, for a body read before any credential is known: above the largest trade of a site key the contract allows,
+     * about 52 KB with each of its characters written as a JSON escape, as {@link #MAX_BODY} is above the largest
+     * message: its previous_token may have 4,096 characters outside the basic plane (point 43), 12 bytes each as escapes,
+     * besides a site_key of 255 characters and a locale of 35.
+     */
+    static final int ANONYMOUS_MAX_BODY = 64 * 1024;
+    /** Bodies come within seconds, and give their room back once read. */
     static final Duration RETRY_AFTER = Duration.ofSeconds(1);
 
     private final BodyLimits limits;
@@ -107,23 +120,26 @@ class BodyLimitFilter extends OncePerRequestFilter {
         }
     }
 
-    /** What the bodies of the tenant's requests hold now, or of those read before any credential when it is null. */
-    long held(@Nullable String tenant) {
+    /** What the bodies of the tenant's requests hold now. */
+    long held(String tenant) {
         return budget.held(tenant);
     }
 
     /**
-     * The whole body of a request, which is never more than its limit: a body that is gets {@link TooLarge} instead,
-     * once the first byte over the limit is read, through this filter's count or, should that not be in place, this
-     * method's own.
+     * The request with its whole body read, for a filter that looks at the body before the request reads it, and the body
+     * kept until the request has read it: its room too. The body is never more than its limit: one that is gets
+     * {@link TooLarge} instead, once the first byte over the limit is read, through this filter's count or, should that
+     * not be in place, this method's own.
      */
-    static byte[] read(HttpServletRequest request) throws IOException {
+    static CachedBodyRequest cached(HttpServletRequest request) throws IOException {
         int max = maxBody(request);
-        byte[] body = request.getInputStream().readNBytes(max + 1);
+        ServletInputStream in = request.getInputStream();
+        Runnable giveBack = in instanceof Counted counted ? counted.keep() : () -> { };
+        byte[] body = in.readNBytes(max + 1);
         if (body.length > max) {
             throw new TooLarge(max);
         }
-        return body;
+        return new CachedBodyRequest(request, body, giveBack);
     }
 
     /** Why a body was refused, anywhere among a failure's causes, or null when it was not. */
@@ -137,7 +153,7 @@ class BodyLimitFilter extends OncePerRequestFilter {
     }
 
     private static int maxBody(HttpServletRequest request) {
-        return SiteKeyFilter.handles(request) ? TRADE_MAX_BODY : MAX_BODY;
+        return SiteKeyFilter.handles(request) ? ANONYMOUS_MAX_BODY : MAX_BODY;
     }
 
     private static void refuse(HttpServletRequest request, HttpServletResponse response, Refused refused) throws IOException {
@@ -276,7 +292,7 @@ class BodyLimitFilter extends OncePerRequestFilter {
             return counted;
         }
 
-        /** The room the body took, given back as the request ends. */
+        /** What room the body holds still, given back as the request ends. */
         void giveBack() {
             if (counted != null) {
                 counted.giveBack();
@@ -285,11 +301,10 @@ class BodyLimitFilter extends OncePerRequestFilter {
     }
 
     /**
-     * The body as Tomcat gives it, read no further than one byte past its limit, no later than its deadline from the first
-     * read, and only into room the budget has. Once a read is refused, every read after fails as that one did, and reads
-     * nothing. What it read is held as the request's tenant's when the request has a caller by then, or as read before
-     * any credential when it has none; a request reads all of its body on one side of its credential check, so the first
-     * read decides.
+     * The body as Tomcat gives it, read no further than one byte past its limit, which is {@link #ANONYMOUS_MAX_BODY}
+     * while the request has no caller, no later than its deadline from the first read, and only into room the budget has.
+     * Once a read is refused, every read after fails as that one did, and reads nothing. What it reads with a caller is
+     * held as the caller's tenant's, until the body ends, unless a filter keeps it longer, or is refused.
      */
     private final class Counted extends ServletInputStream {
 
@@ -300,6 +315,7 @@ class BodyLimitFilter extends OncePerRequestFilter {
         private long deadline;
         private long read;
         private boolean ended;
+        private boolean kept;
         private long held;
         private @Nullable String tenant;
         private @Nullable Refused refused;
@@ -331,9 +347,10 @@ class BodyLimitFilter extends OncePerRequestFilter {
             } else if (System.nanoTime() - deadline > 0) {
                 throw remember(new TooSlow(limits.deadline()));
             }
+            int limit = request.getAttribute(ApiKeyFilter.CALLER) == null ? Math.min(max, ANONYMOUS_MAX_BODY) : max;
             int got;
             try {
-                got = in.read(buffer, offset, (int) Math.min(length, max + 1L - read));
+                got = in.read(buffer, offset, (int) Math.min(length, Math.max(1, limit + 1L - read)));
             } catch (IOException e) {
                 if (!timedOut(e)) {
                     throw e;
@@ -345,29 +362,44 @@ class BodyLimitFilter extends OncePerRequestFilter {
             }
             if (got < 0) {
                 ended = true;
+                if (!kept) {
+                    giveBack();
+                }
             } else if (got > 0) {
                 read += got;
-                if (read > max) {
-                    throw remember(new TooLarge(max));
+                if (read > limit) {
+                    throw remember(new TooLarge(limit));
                 }
                 hold(got);
             }
             return got;
         }
 
+        /** Room for what was read, taken only once the request has a caller, whose tenant then holds the body. */
         private void hold(int got) throws Refused {
             if (held == 0) {
-                tenant = request.getAttribute(ApiKeyFilter.CALLER) instanceof Owner owner ? owner.tenantId() : null;
+                if (!(request.getAttribute(ApiKeyFilter.CALLER) instanceof Owner owner)) {
+                    return;
+                }
+                tenant = owner.tenantId();
             }
-            if (!budget.take(tenant, got)) {
+            if (!budget.take(Objects.requireNonNull(tenant), got)) {
                 throw remember(new TooBusy());
             }
             held += got;
         }
 
+        /** A refused body holds no room: its reader stops, and nothing of it is kept. */
         private Refused remember(Refused refusal) {
             refused = refusal;
+            giveBack();
             return refusal;
+        }
+
+        /** Keeps the room past the body's end, for a filter's copy of the body; what is returned gives it back. */
+        Runnable keep() {
+            kept = true;
+            return this::giveBack;
         }
 
         /** Tomcat waited as long as it may for the next bytes of the body. */
@@ -381,8 +413,10 @@ class BodyLimitFilter extends OncePerRequestFilter {
         }
 
         void giveBack() {
-            budget.giveBack(tenant, held);
-            held = 0;
+            if (held > 0) {
+                budget.giveBack(Objects.requireNonNull(tenant), held);
+                held = 0;
+            }
         }
 
         @Override

@@ -102,17 +102,18 @@ class IdempotencyFilter extends OncePerRequestFilter {
             return;
         }
         // The fingerprint covers the whole body, so the body is read into memory: no more than any body may be (point 85).
-        byte[] body = BodyLimitFilter.read(request);
+        // The request reads it from there, and the copy goes once it has (point 92).
+        CachedBodyRequest body = BodyLimitFilter.cached(request);
         Owner caller = Objects.requireNonNull((Owner) request.getAttribute(ApiKeyFilter.CALLER), "No caller on a /v1 request");
         Key key = new Key(caller.tenantId(), caller.applicationId(), values.getFirst());
-        switch (keys.claim(key, fingerprint(request, body, StreamedRequests.wanted(request), endUser(request)))) {
-            case Claim.Acquired acquired -> run(new CachedBodyRequest(request, body), response, chain, key);
+        switch (keys.claim(key, fingerprint(request, body.body(), StreamedRequests.wanted(request), endUser(request)))) {
+            case Claim.Acquired acquired -> run(body, response, chain, key);
             case Claim.InUse inUse -> refuse(request, response, HttpServletResponse.SC_CONFLICT,
                     "idempotency_key_in_use", "A request with this " + HEADER + " is still running");
             case Claim.Reused reused -> refuse(request, response, 422,
                     "idempotency_key_reused", "This " + HEADER + " belongs to a different request");
             case Claim.Finished(int status, String answer) -> replay(response, status, answer);
-            case Claim.Streamed(String messageId) -> resend(new CachedBodyRequest(request, body), response, chain, messageId);
+            case Claim.Streamed(String messageId) -> resend(body, response, chain, messageId);
         }
     }
 

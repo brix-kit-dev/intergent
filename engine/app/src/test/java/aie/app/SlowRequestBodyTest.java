@@ -27,8 +27,7 @@ import org.springframework.context.ConfigurableApplicationContext;
 @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class SlowRequestBodyTest {
 
-    private static final BodyLimits LIMITS = new BodyLimits(BodyLimits.DEFAULT.callers(), BodyLimits.DEFAULT.anonymous(),
-            Duration.ofSeconds(1));
+    private static final BodyLimits LIMITS = new BodyLimits(BodyLimits.DEFAULT.room(), Duration.ofSeconds(1));
     private static final String PAGE = "https://shop.example.com";
     private static final String SLOW = "The body must arrive within 1 second, with no pause of 500 milliseconds";
 

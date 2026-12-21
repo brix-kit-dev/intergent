@@ -10,14 +10,30 @@ import java.io.InputStreamReader;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 
-/** A request whose body was read up front, so the idempotency fingerprint and the controller both see all of it. */
+/**
+ * A request whose body a filter read up front, to look at it before the request reads it: the idempotency fingerprint,
+ * the site key. Once the request has read the body to its end, the copy lets it go, and gives back the room it held
+ * (point 92), so a request that goes on for minutes, as one that streams its answer does, holds neither. The body is read
+ * once, as Tomcat's is: a read after that finds it ended.
+ */
 final class CachedBodyRequest extends HttpServletRequestWrapper {
 
-    private final byte[] body;
+    private static final byte[] READ = new byte[0];
 
-    CachedBodyRequest(HttpServletRequest request, byte[] body) {
+    private final int length;
+    private final Runnable giveBack;
+    private byte[] body;
+
+    CachedBodyRequest(HttpServletRequest request, byte[] body, Runnable giveBack) {
         super(request);
+        this.length = body.length;
+        this.giveBack = giveBack;
         this.body = body;
+    }
+
+    /** The body, for the filter that read it, before the request reads it. */
+    byte[] body() {
+        return body;
     }
 
     @Override
@@ -27,12 +43,21 @@ final class CachedBodyRequest extends HttpServletRequestWrapper {
 
             @Override
             public int read() {
-                return in.read();
+                return ended(in.read());
             }
 
             @Override
             public int read(byte[] buffer, int offset, int length) {
-                return in.read(buffer, offset, length);
+                return ended(in.read(buffer, offset, length));
+            }
+
+            /** At the body's end, the request has it all, so the copy and its room go. */
+            private int ended(int got) {
+                if (got < 0) {
+                    body = READ;
+                    giveBack.run();
+                }
+                return got;
             }
 
             @Override
@@ -62,11 +87,11 @@ final class CachedBodyRequest extends HttpServletRequestWrapper {
 
     @Override
     public int getContentLength() {
-        return body.length;
+        return length;
     }
 
     @Override
     public long getContentLengthLong() {
-        return body.length;
+        return length;
     }
 }

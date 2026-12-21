@@ -12,7 +12,9 @@ import org.springframework.stereotype.Component;
  * its body is read, as one over the body's limit or without a credential is, gets its refusal before the client sends
  * any of the body (point 85). And Tomcat waits at most half of {@link BodyLimits#deadline()} for the next bytes of a
  * body, where it would wait a minute, so that a body that stops coming is refused in time ({@link BodyLimitFilter},
- * point 92). That holds as well for what Tomcat reads of a body to throw away once the answer is out.
+ * point 92). That wait holds as well for what Tomcat reads of a body to throw away once the answer is out, though no
+ * deadline does: a client that sends a byte every few seconds keeps its connection then, as one that sends the head of
+ * its request that way does. Only a proxy in front of the instance stops that (README).
  */
 @Component
 class TomcatBodies implements WebServerFactoryCustomizer<TomcatServletWebServerFactory> {

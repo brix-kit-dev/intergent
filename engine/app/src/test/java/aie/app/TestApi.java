@@ -408,8 +408,14 @@ final class TestApi {
 
     /** With limits on the request bodies the instance holds and waits for, such as small ones a test can fill (point 92). */
     static ConfigurableApplicationContext start(BodyLimits bodies, String... args) {
-        return start(LOOKUP, new StandInKeys(), new StandInEndUsers(), new StandInConversations(), new StandInAnswers(),
-                NO_REPLAYS, StreamLimit.DEFAULT, WAIT, new StandInApplications(), task -> true, bodies, args);
+        return start(bodies, new StandInAnswers(), NO_REPLAYS, args);
+    }
+
+    /** With body limits, the stand-in a test steers its answers through, and the Idempotency-Keys it gives (point 92). */
+    static ConfigurableApplicationContext start(BodyLimits bodies, StandInAnswers answers, IdempotencyKeys idempotency,
+            String... args) {
+        return start(LOOKUP, new StandInKeys(), new StandInEndUsers(), new StandInConversations(), answers, idempotency,
+                StreamLimit.DEFAULT, WAIT, new StandInApplications(), task -> true, bodies, args);
     }
 
     static ConfigurableApplicationContext start(ApiKeyLookup keys, String... args) {

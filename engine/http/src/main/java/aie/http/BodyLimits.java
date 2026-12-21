@@ -3,28 +3,28 @@ package aie.http;
 import java.time.Duration;
 
 /**
- * How much of the request bodies an instance holds at once, and how long it waits for one (point 92). A body's bytes
- * count from when they are read until its request ends: within {@link #callers()} for requests whose credential passed,
- * of which one tenant, with its end users, holds at most half, and within {@link #anonymous()} for those read before
- * any credential is known, which only the trade of a site key for a token is. A body must have come within
+ * How much of the request bodies an instance holds at once, and how long it waits for one (point 92). A body takes
+ * {@link #room()} as it comes, and gives it back once it has been read to its end, or, for a body a filter reads first,
+ * once the request has read the filter's copy; one tenant, with its end users, holds at most half of it. A body read
+ * before any credential is known takes none, being small ({@link BodyLimitFilter}). A body must have come within
  * {@link #deadline()} of when the engine first reads it, and without pausing for half that. The api role uses
- * {@link #DEFAULT}; a test may register others.
+ * {@link #DEFAULT}; a test may register others. Below 2 MiB of room, a body over half of it never finds room, and is
+ * refused with 429 rather than 413.
  */
-public record BodyLimits(long callers, long anonymous, Duration deadline) {
+public record BodyLimits(long room, Duration deadline) {
 
     private static final long MIB = 1024 * 1024;
 
     /**
-     * 32 MiB for the callers' bodies and 4 MiB for those before any credential, 128 trades at their largest: a small part
-     * of any heap the api runs with, though a body being read can cost the heap twice its size. 10 seconds: the largest
-     * body, 1 MiB, takes 8 on an uplink of 1 Mbit/s.
+     * 32 MiB. A body costs the heap about three times its size while it is read, so these take about 100 MiB of it at
+     * most: a small part of the quarter of the machine's memory that Java takes for its heap when nothing sets it. 10
+     * seconds: the largest body, 1 MiB, takes 8 on an uplink of 1 Mbit/s.
      */
-    public static final BodyLimits DEFAULT = new BodyLimits(32 * MIB, 4 * MIB, Duration.ofSeconds(10));
+    public static final BodyLimits DEFAULT = new BodyLimits(32 * MIB, Duration.ofSeconds(10));
 
     public BodyLimits {
-        if (callers < 2 || anonymous < 1) {
-            throw new IllegalArgumentException("Bodies must have room: " + callers + " bytes for callers, " + anonymous
-                    + " before any credential");
+        if (room < 2) {
+            throw new IllegalArgumentException("Bodies must have room, not " + room + " bytes");
         }
         if (deadline == null || deadline.toMillis() < 2) {
             throw new IllegalArgumentException("A body needs some time to come, not " + deadline);

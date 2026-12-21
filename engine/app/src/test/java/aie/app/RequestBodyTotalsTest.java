@@ -4,6 +4,7 @@ import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import aie.core.tenancy.api.IdempotencyKeys;
 import aie.core.tenancy.api.SessionTokens;
 import aie.http.BodyLimits;
 import aie.http.BodyRoom;
@@ -18,41 +19,74 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.context.ConfigurableApplicationContext;
 
 /**
  * Point 92: an instance holds no more of the request bodies than its limits, and refuses a body it has no room for at
- * once, with 429 and Retry-After, rather than run out of memory. A body's bytes count from when they are read until its
- * request ends, so a body that stops coming holds what came of it: that is how these tests take room. Here the callers'
- * bodies may hold 256 KiB together, one tenant's half of that, and the bodies read before any credential, which only the
- * trade of a site key for a token is, 64 KiB.
+ * once, with 429 and Retry-After, rather than run out of memory. A body takes room as it comes, and gives it back once it
+ * has been read to its end, or, when a filter reads it first, once the request has read the filter's copy, however long
+ * the request goes on; a body that stops coming holds what came of it until its request ends: that is how these tests
+ * take room. Here the bodies may hold 256 KiB together, one tenant's half of that. A body read before any credential,
+ * which only the trade of a site key for a token is, takes none: it is small, as a connection is.
  */
 @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class RequestBodyTotalsTest {
 
     private static final int KIB = 1024;
-    private static final BodyLimits LIMITS = new BodyLimits(256 * KIB, 64 * KIB, Duration.ofMinutes(1));
+    private static final BodyLimits LIMITS = new BodyLimits(256 * KIB, Duration.ofMinutes(1));
     private static final String MESSAGES = "/v1/conversations/conv_1/messages";
     private static final String TRADE = "/v1/anonymous-sessions";
     /** A page the stand-in site key lists. */
     private static final String PAGE = "https://shop.example.com";
     private static final String BUSY = "This instance holds as many request bodies as it may, so try again after Retry-After";
+    private static final Pattern STARTED = Pattern.compile("\"message_id\":\"(msg_[^\"]+)\"");
+    private static final TestApi.StandInAnswers ANSWERS = new TestApi.StandInAnswers();
+    /** Idempotency-Keys whose retry follows an answer, as a retry of a streamed request does (M2-10-2). */
+    private static final Map<String, String> JOINS = new ConcurrentHashMap<>();
+    private static final IdempotencyKeys KEYS_THAT_JOIN = new IdempotencyKeys() {
+
+        @Override
+        public Claim claim(Key key, String fingerprint) {
+            String answer = JOINS.get(key.value());
+            return answer == null ? new Claim.Acquired() : new Claim.Streamed(answer);
+        }
+
+        @Override
+        public void finish(Key key, int status, String body) {
+        }
+
+        @Override
+        public void finishStreamed(Key key, String messageId) {
+        }
+
+        @Override
+        public void release(Key key) {
+        }
+    };
 
     private static ConfigurableApplicationContext context;
     private static int port;
 
-    /** The connections a test keeps open, each with a body that stopped coming. */
+    /** The connections a test keeps open, each with a body that stopped coming or an answer that goes on. */
     private final List<Socket> held = new ArrayList<>();
+    /** The answers a test left in progress. */
+    private final List<String> going = new ArrayList<>();
 
     @BeforeAll
     static void start() {
-        context = TestApi.start(LIMITS, "--server.port=0");
+        context = TestApi.start(LIMITS, ANSWERS, KEYS_THAT_JOIN, "--server.port=0");
         port = TestApi.port(context);
     }
 
@@ -61,16 +95,26 @@ class RequestBodyTotalsTest {
         context.close();
     }
 
+    @BeforeEach
+    void answersEndAtOnce() {
+        ANSWERS.outcome = TestApi.StandInAnswers.Outcome.COMPLETED;
+        JOINS.clear();
+    }
+
     /** The bodies a test held end with their connections, and give their room back for the next test. */
     @AfterEach
     void letGo() throws IOException {
+        for (String answer : going) {
+            ANSWERS.cancel(TestApi.OWNER, "conv_1", answer);
+        }
+        going.clear();
         for (Socket socket : held) {
             socket.close();
         }
         held.clear();
         awaitHeld("ten_a", 0);
         awaitHeld("ten_b", 0);
-        awaitHeld(null, 0);
+        awaitHeld("ten_test", 0);
     }
 
     @Test
@@ -94,15 +138,74 @@ class RequestBodyTotalsTest {
         assertBusy(ask("ten_c", KIB), true);
     }
 
-    /** No one can take the callers' room before any credential is known: those bodies have their own. */
+    /**
+     * A body read before any credential is known takes no room, so however many such bodies stop coming, the next is
+     * read: none is refused for want of room, as none could take room from the callers.
+     */
     @Test
-    void bodiesReadBeforeAnyCredentialHoldNoMoreThanTheirOwnRoom() throws IOException {
-        hold("Origin: " + PAGE + "\r\n", TRADE, 32 * KIB - 1);
-        hold("Origin: " + PAGE + "\r\n", TRADE, 32 * KIB - 1);
-        awaitHeld(null, 64 * KIB - 2);
+    void bodiesReadBeforeAnyCredentialTakeNoRoom() throws Exception {
+        for (int i = 0; i < 10; i++) {
+            hold("Origin: " + PAGE + "\r\n", TRADE, 8 * KIB - 1);
+        }
 
-        assertBusy(trade(100), false);
-        assertThat(status(ask("ten_a", KIB))).as("the callers have their room").isNotEqualTo(429);
+        for (int i = 0; i < 20; i++) {
+            assertThat(status(trade(100))).as("a trade while ten stop coming").isEqualTo(201);
+            Thread.sleep(100);
+        }
+    }
+
+    /** A body gives its room back once it has been read, though its request goes on: here, as its answer streams. */
+    @Test
+    void aBodyGivesItsRoomBackOnceItIsRead() throws IOException {
+        ANSWERS.outcome = TestApi.StandInAnswers.Outcome.NEVER_ENDS;
+
+        streamInTwoParts(null);
+
+        awaitHeld("ten_test", 0);
+    }
+
+    /**
+     * A body a filter reads first, here the Idempotency-Key's, gives its room back once the request has read the filter's
+     * copy; so does a retry, which follows the first request's answer for as long as that streams.
+     */
+    @Test
+    void aBodyReadTwiceGivesItsRoomBackOnceItsCopyIsRead() throws IOException {
+        ANSWERS.outcome = TestApi.StandInAnswers.Outcome.NEVER_ENDS;
+
+        String answer = streamInTwoParts("k-92");
+        awaitHeld("ten_test", 0);
+
+        JOINS.put("k-92", answer);
+        assertThat(streamInTwoParts("k-92")).as("the retry follows the first answer").isEqualTo(answer);
+        awaitHeld("ten_test", 0);
+    }
+
+    /**
+     * No operation takes a form, so nothing reads one, with a credential or without: no operation, as each takes JSON
+     * alone, and not Spring, for the parameters of a PUT. Each is answered at once, though its body has not ended.
+     */
+    @ParameterizedTest
+    @CsvSource({"POST /v1/conversations/conv_1/messages, browser, 415", "PUT /v1/conversations/conv_1, server, 405",
+        "PUT /anything, none, 404"})
+    void nothingReadsAForm(String request, String credential, int status) throws IOException {
+        String headers = switch (credential) {
+            case "browser" -> asker("ten_a");
+            case "server" -> "Authorization: " + TestApi.AUTHORIZATION + "\r\n";
+            default -> "";
+        };
+        for (String framing : List.of("Transfer-Encoding: chunked\r\n", "Content-Length: 1000\r\n")) {
+            try (Socket socket = socket()) {
+                socket.setSoTimeout(5_000);
+                OutputStream out = socket.getOutputStream();
+                out.write((request + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+                        + headers + framing + "\r\n").getBytes(ISO_8859_1));
+                out.write((framing.startsWith("Transfer") ? "3\r\nk=v\r\n" : "k=v").getBytes(ISO_8859_1));
+                out.flush();
+
+                String answer = answer(socket.getInputStream());
+                assertThat(status(answer)).as(framing + answer).isEqualTo(status);
+            }
+        }
     }
 
     /** A body holds its room until its request ends: here, as its connection closes. */
@@ -146,6 +249,51 @@ class RequestBodyTotalsTest {
         System.arraycopy(head.getBytes(UTF_8), 0, body, 0, head.length());
         body[body.length - 1] = '}';
         return send("Origin: " + PAGE + "\r\n", TRADE, body);
+    }
+
+    /**
+     * A streamed ask of the server key's in conv_1, with a body of 64 KiB sent in two parts: all but its last byte, which
+     * the test waits to see held, then the rest. Returns the ID of the answer, once its stream has started; the stream
+     * stays open until the test ends.
+     */
+    private String streamInTwoParts(@Nullable String idempotencyKey) throws IOException {
+        Socket socket = socket();
+        held.add(socket);
+        OutputStream out = socket.getOutputStream();
+        out.write(head("Authorization: " + TestApi.AUTHORIZATION + "\r\nAccept: text/event-stream\r\n"
+                + (idempotencyKey == null ? "" : "Idempotency-Key: " + idempotencyKey + "\r\n"), MESSAGES,
+                "Transfer-Encoding: chunked\r\n").getBytes(ISO_8859_1));
+        byte[] body = new byte[64 * KIB];
+        Arrays.fill(body, (byte) ' ');
+        byte[] start = "{\"text\":\"Hi\"".getBytes(UTF_8);
+        System.arraycopy(start, 0, body, 0, start.length);
+        body[body.length - 1] = '}';
+        chunk(out, Arrays.copyOf(body, body.length - 1));
+        awaitHeld("ten_test", body.length - 1);
+        chunk(out, new byte[] {'}'});
+        out.write("0\r\n\r\n".getBytes(ISO_8859_1));
+        out.flush();
+
+        InputStream in = socket.getInputStream();
+        StringBuilder seen = new StringBuilder();
+        Matcher started = STARTED.matcher(seen);
+        while (!started.reset().find()) {
+            int next = in.read();
+            if (next < 0) {
+                throw new IOException("The answer ended before its stream named the answer: " + seen);
+            }
+            seen.append((char) next);
+        }
+        assertThat(status(seen.toString())).as(seen.toString()).isEqualTo(200);
+        going.add(started.group(1));
+        return started.group(1);
+    }
+
+    private static void chunk(OutputStream out, byte[] part) throws IOException {
+        out.write((Integer.toHexString(part.length) + "\r\n").getBytes(ISO_8859_1));
+        out.write(part);
+        out.write("\r\n".getBytes(ISO_8859_1));
+        out.flush();
     }
 
     /**
@@ -200,11 +348,10 @@ class RequestBodyTotalsTest {
     }
 
     /**
-     * Waits, for up to 10 seconds, until the instance holds this much of the tenant's bodies, or of those read before any
-     * credential when it is null. Only then does a test ask: a request made while the held bodies are still being read
-     * could take room that they need.
+     * Waits, for up to 10 seconds, until the instance holds this much of the tenant's bodies. Only then does a test ask: a
+     * request made while the held bodies are still being read could take room that they need.
      */
-    private static void awaitHeld(@Nullable String tenant, long bytes) {
+    private static void awaitHeld(String tenant, long bytes) {
         long end = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         long now;
         while ((now = BodyRoom.held(context, tenant)) != bytes) {

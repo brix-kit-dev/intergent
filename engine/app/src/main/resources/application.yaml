@@ -14,6 +14,12 @@ logging:
 spring:
   main:
     banner-mode: "off"
+  mvc:
+    formcontent:
+      filter:
+        # No operation takes a form, and Spring's form filter would read the body of a PUT, PATCH or DELETE on any path,
+        # before any credential is known, so none is read (point 92).
+        enabled: false
   servlet:
     multipart:
       # No operation takes a multipart body, and Tomcat would read one past the engine's filters, so none is read
