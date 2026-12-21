@@ -14,6 +14,7 @@ import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.apache.catalina.connector.Connector;
+import org.apache.coyote.http11.AbstractHttp11Protocol;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -196,15 +197,18 @@ class RequestBodyLimitTest {
     }
 
     /**
-     * Tomcat holds at most 8,192 connections, its own default, set so that it stays: they bound the bodies read before
-     * any credential, whose first 8 KiB take no room (point 92).
+     * Tomcat holds at most 8,192 connections, its own default, set so that it stays, and reads one request at a time on
+     * each, as it speaks HTTP/1.1 alone, with no upgrade to HTTP/2, whose streams would read many: so the connections
+     * bound the first 8 KiB of the bodies, which take no room (point 92).
      */
     @Test
-    void tomcatHoldsAtMost8192Connections() {
+    void tomcatHoldsAtMost8192ConnectionsEachReadingOneBodyAtATime() {
         Connector connector = ((TomcatWebServer) ((ServletWebServerApplicationContext) context).getWebServer())
                 .getTomcat().getConnector();
 
         assertThat(connector.getProperty("maxConnections")).isEqualTo(8192);
+        assertThat(connector.getProtocolHandler()).isInstanceOf(AbstractHttp11Protocol.class);
+        assertThat(connector.findUpgradeProtocols()).isEmpty();
     }
 
     private static void assertRefused(String answer, Sender sender, boolean readable) {

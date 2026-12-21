@@ -7,9 +7,11 @@ import java.util.Map;
  * The room for request bodies that the instance has left within its {@link BodyLimits} (point 92). Half of the room is
  * the servers', for bodies sent with server keys, and one tenant's servers hold at most half of that. Half is the
  * visitors', for bodies sent with browsers' tokens, and one tenant's visitors hold at most a sixteenth of the room; the
- * bodies read before any credential hold a visitors' share of their own, as {@link #BEFORE_ANY_CREDENTIAL}. A public site
- * key lets anyone be a visitor, so visitors fill no room but their own tenant's visitors', and never the servers'. A read
- * takes room for all its bytes or none, and gives it back as {@link BodyLimitFilter} says.
+ * bodies read before any credential hold a visitors' share of their own, as {@link #BEFORE_ANY_CREDENTIAL}. A public
+ * site key lets anyone be a visitor: one site key fills no room but its tenant's visitors' share, and the site keys of
+ * eight tenants, or of seven and the bodies read before any credential, fill the visitors' half, though never the
+ * servers'. As the first 8 KiB of a body take no room ({@link BodyLimitFilter#FREE}), a full share refuses only the
+ * bodies past them. A read takes room for all its bytes or none, and gives it back as {@link BodyLimitFilter} says.
  */
 final class BodyBudget {
 
@@ -40,7 +42,7 @@ final class BodyBudget {
         if (held(side) + bytes > limits.room() / 2 || tenantHeld + bytes > share) {
             return false;
         }
-        // The map first: should it fail, as it may when the heap runs out, nothing has changed.
+        // The map before the totals: should the heap run out in between, the totals, which all tenants share, stay right.
         tenants.put(tenant, tenantHeld + bytes);
         add(side, bytes);
         return true;

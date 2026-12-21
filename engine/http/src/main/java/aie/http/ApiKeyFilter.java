@@ -63,7 +63,8 @@ class ApiKeyFilter extends OncePerRequestFilter {
     static final String BROWSER = "aie.http.browser";
     /**
      * The request attribute that holds the tenant of the server key a request was made with, the key's own even when the
-     * request acts On-Behalf-Of a lower tenant: whose servers sent it (point 92). It is not there for a session token.
+     * request acts On-Behalf-Of a lower tenant: whose servers sent it, whose room its body takes (point 92). It is not
+     * there for a session token. Whose data the request may touch, {@link #CALLER} says, never this.
      */
     static final String SERVER_TENANT = "aie.http.serverTenant";
 
