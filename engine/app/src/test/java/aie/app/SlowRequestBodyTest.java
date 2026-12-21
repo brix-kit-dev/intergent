@@ -34,19 +34,26 @@ class SlowRequestBodyTest {
     private static ConfigurableApplicationContext context;
     private static int port;
 
-    /** Who sends the body, and so who reads it: Spring, the Idempotency-Key's filter or the site key's. */
+    /**
+     * Who sends the body, and so who reads it: Spring, the Idempotency-Key's filter or the site key's. Only a browser's
+     * page, with its token, may read the refusal, as it may read every answer on its paths.
+     */
     enum Sender {
-        SERVER_KEY("/v1/conversations/conv_1/messages", "Authorization: Bearer " + TestApi.KEY + "\r\n"),
+        SERVER_KEY("/v1/conversations/conv_1/messages", "Authorization: Bearer " + TestApi.KEY + "\r\n", false),
         SERVER_KEY_WITH_IDEMPOTENCY_KEY("/v1/conversations/conv_1/messages",
-                "Authorization: Bearer " + TestApi.KEY + "\r\nIdempotency-Key: k-92\r\n"),
-        SITE_KEY("/v1/anonymous-sessions", "Origin: " + PAGE + "\r\n");
+                "Authorization: Bearer " + TestApi.KEY + "\r\nIdempotency-Key: k-92\r\n", false),
+        BROWSER("/v1/conversations/conv_1/messages",
+                "Authorization: Bearer " + TestApi.sessionToken("eu_92") + "\r\nOrigin: " + PAGE + "\r\n", true),
+        SITE_KEY("/v1/anonymous-sessions", "Origin: " + PAGE + "\r\n", false);
 
         final String path;
         final String headers;
+        final boolean readable;
 
-        Sender(String path, String headers) {
+        Sender(String path, String headers, boolean readable) {
             this.path = path;
             this.headers = headers;
+            this.readable = readable;
         }
     }
 
@@ -69,7 +76,7 @@ class SlowRequestBodyTest {
             long start = System.nanoTime();
             send(socket, sender, "{\"text\":\"");
 
-            assertSlow(answer(socket.getInputStream()), start);
+            assertSlow(answer(socket.getInputStream()), start, sender);
         }
     }
 
@@ -92,7 +99,7 @@ class SlowRequestBodyTest {
                 }
             });
             try {
-                assertSlow(answer(socket.getInputStream()), start);
+                assertSlow(answer(socket.getInputStream()), start, sender);
             } finally {
                 trickle.interrupt();
             }
@@ -118,9 +125,10 @@ class SlowRequestBodyTest {
         }
     }
 
-    private static void assertSlow(String answer, long start) {
+    private static void assertSlow(String answer, long start, Sender sender) {
         assertThat(status(answer)).as(answer).isEqualTo(408);
         assertThat(answer).contains("application/problem+json").contains("\"code\":\"invalid_request\"").contains(SLOW);
+        assertThat(header(answer, "Access-Control-Allow-Origin")).as(answer).isEqualTo(sender.readable ? PAGE : null);
         assertThat(Duration.ofNanos(System.nanoTime() - start)).as("refused about when the deadline passed")
                 .isLessThan(Duration.ofSeconds(4));
     }

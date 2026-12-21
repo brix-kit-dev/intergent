@@ -6,6 +6,9 @@ server:
     # Tomcat reads a form's body itself, past the engine's filters, when its parameters are asked for: about as far as
     # any body may go, keeping no parameters of a larger one. No operation takes a form (point 85, BodyLimitFilter).
     max-http-form-post-size: 1MB
+    # Tomcat's own default, set so that it stays: the connections bound the bodies read before any credential, whose
+    # first 8 KiB take no room (point 92, BodyLimitFilter). Only a proxy in front keeps one client from holding them all.
+    max-connections: 8192
 # A log line carries the ID of its request and the caller's trace, so both lead to the logs, and the data class of its
 # call (M3-7-2-1), which tells how the line is handled.
 logging:

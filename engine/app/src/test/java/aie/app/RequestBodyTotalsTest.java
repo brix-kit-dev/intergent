@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.AfterAll;
@@ -38,19 +39,27 @@ import org.springframework.context.ConfigurableApplicationContext;
  * once, with 429 and Retry-After, rather than run out of memory. A body takes room as it comes, and gives it back once it
  * has been read to its end, or, when a filter reads it first, once the request has read the filter's copy, however long
  * the request goes on; a body that stops coming holds what came of it until its request ends: that is how these tests
- * take room. Here the bodies may hold 256 KiB together, one tenant's half of that. A body read before any credential,
- * which only the trade of a site key for a token is, takes none for its first 8 KiB, more than a trade needs, and what
- * comes past them takes room of its own, an eighth of the callers': 32 KiB here.
+ * take room. Here the bodies may hold 1 MiB together. Half of it is the servers', with server keys, and one tenant's
+ * servers hold at most half of that. Half is the visitors', with browsers' tokens, and one tenant's visitors hold at
+ * most a sixteenth of the room, 64 KiB, so visitors fill no room but their own tenant's visitors'. A body read before any
+ * credential, which only the trade of a site key for a token is, takes none for its first 8 KiB, more than a trade
+ * needs, and what comes past them takes a visitors' share of its own.
  */
 @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class RequestBodyTotalsTest {
 
     private static final int KIB = 1024;
-    private static final BodyLimits LIMITS = new BodyLimits(256 * KIB, Duration.ofMinutes(1));
+    private static final BodyLimits LIMITS = new BodyLimits(1024 * KIB, Duration.ofMinutes(1));
     private static final String MESSAGES = "/v1/conversations/conv_1/messages";
     private static final String TRADE = "/v1/anonymous-sessions";
     /** A page the stand-in site key lists. */
     private static final String PAGE = "https://shop.example.com";
+    /** The headers of a request from ten_test's servers, with its server key. */
+    private static final String SERVER = "Authorization: " + TestApi.AUTHORIZATION + "\r\n";
+    /** The headers of a trade of the site key, from the page. */
+    private static final String FROM_THE_PAGE = "Origin: " + PAGE + "\r\n";
+    /** Eight tenants whose visitors, with a share each, fill the visitors' half of the room. */
+    private static final List<String> EIGHT = List.of("ten_a", "ten_b", "ten_c", "ten_d", "ten_e", "ten_f", "ten_g", "ten_h");
     private static final String BUSY = "This instance holds as many request bodies as it may, so try again after Retry-After";
     private static final Pattern STARTED = Pattern.compile("\"message_id\":\"(msg_[^\"]+)\"");
     private static final TestApi.StandInAnswers ANSWERS = new TestApi.StandInAnswers();
@@ -113,66 +122,102 @@ class RequestBodyTotalsTest {
             socket.close();
         }
         held.clear();
-        awaitHeld("ten_a", 0);
-        awaitHeld("ten_b", 0);
-        awaitHeld("ten_test", 0);
-        awaitHeld(null, 0);
+        awaitServers("ten_test", 0);
+        awaitServers("ten_lower", 0);
+        awaitVisitors("ten_test", 0);
+        awaitVisitors("ten_i", 0);
+        for (String tenant : EIGHT) {
+            awaitVisitors(tenant, 0);
+        }
+        awaitVisitors(null, 0);
     }
 
+    /**
+     * A tenant's visitors hold at most a sixteenth of the room: once they do, the next of them is refused, and its page
+     * may read why, while the tenant's servers, and other tenants' visitors, still have room.
+     */
     @Test
-    void aTenantHoldsAtMostHalfOfTheCallersRoom() throws IOException {
-        hold(asker("ten_a"), MESSAGES, 64 * KIB);
-        hold(asker("ten_a"), MESSAGES, 64 * KIB);
-        awaitHeld("ten_a", 128 * KIB);
+    void aTenantsVisitorsHoldASixteenthOfTheRoomAtMost() throws IOException {
+        hold(asker("ten_test"), MESSAGES, 64 * KIB);
+        awaitVisitors("ten_test", 64 * KIB);
 
-        assertBusy(ask("ten_a", KIB), true);
-        assertThat(status(ask("ten_b", KIB))).as("another tenant has room").isNotEqualTo(429);
+        assertBusy(ask(asker("ten_test"), KIB), true);
+        assertThat(status(ask(asker("ten_a"), KIB))).as("another tenant's visitors have room").isNotEqualTo(429);
+        assertThat(status(ask(SERVER, 64 * KIB))).as("the tenant's servers have room").isNotEqualTo(429);
     }
 
+    /** The visitors of all tenants hold at most half the room, and the servers keep the other half. */
     @Test
-    void theCallersHoldNoMoreThanTheirRoomTogether() throws IOException {
-        for (String tenant : List.of("ten_a", "ten_a", "ten_b", "ten_b")) {
+    void theVisitorsHoldHalfTheRoomAtMostTogether() throws IOException {
+        for (String tenant : EIGHT) {
             hold(asker(tenant), MESSAGES, 64 * KIB);
         }
-        awaitHeld("ten_a", 128 * KIB);
-        awaitHeld("ten_b", 128 * KIB);
+        for (String tenant : EIGHT) {
+            awaitVisitors(tenant, 64 * KIB);
+        }
 
-        assertBusy(ask("ten_c", KIB), true);
+        assertBusy(ask(asker("ten_i"), KIB), true);
+        assertThat(status(ask(SERVER, 64 * KIB))).as("the servers have their half").isNotEqualTo(429);
+    }
+
+    /**
+     * A tenant's servers hold at most half the servers' half, whichever tenant they act for: a body sent On-Behalf-Of a
+     * lower tenant holds as the server key's own tenant's. Its visitors have their own room still.
+     */
+    @Test
+    void aTenantsServersHoldAQuarterOfTheRoomAtMostWhoeverTheyActFor() throws IOException {
+        for (int i = 0; i < 4; i++) {
+            hold(SERVER + "On-Behalf-Of: ten_lower\r\n", MESSAGES, 64 * KIB);
+        }
+        awaitServers("ten_test", 256 * KIB);
+
+        assertBusy(ask(SERVER, KIB), false);
+        assertThat(BodyRoom.servers(context, "ten_lower")).as("the lower tenant holds nothing").isZero();
+        assertThat(status(ask(asker("ten_test"), KIB))).as("the tenant's visitors have room").isNotEqualTo(429);
+    }
+
+    /** A browser's body that the Idempotency-Key's filter reads is refused as any other of the browser's: readably. */
+    @Test
+    void aBrowsersBodyThatTheIdempotencyKeysFilterReadsIsRefusedReadably() throws IOException {
+        hold(asker("ten_test"), MESSAGES, 64 * KIB);
+        awaitVisitors("ten_test", 64 * KIB);
+
+        assertBusy(ask(asker("ten_test") + "Idempotency-Key: k-92\r\n", KIB), true);
     }
 
     /**
      * The first 8 KiB of a body read before any credential is known take no room, so however many such bodies stop
-     * coming, the next is read: none is refused for want of room, as none could take room from the callers.
+     * coming, more than all the room would hold, the next is read: none is refused for want of room.
      */
     @Test
     void theFirst8KiBOfABodyReadBeforeAnyCredentialTakeNoRoom() throws Exception {
-        for (int i = 0; i < 10; i++) {
-            hold("Origin: " + PAGE + "\r\n", TRADE, 8 * KIB - 1);
+        for (int i = 0; i < 20; i++) {
+            hold(FROM_THE_PAGE, TRADE, 8 * KIB - 1);
         }
 
         for (int i = 0; i < 20; i++) {
-            assertThat(status(trade(100))).as("a trade while ten stop coming").isEqualTo(201);
+            assertThat(status(trade(100))).as("a trade while twenty stop coming").isEqualTo(201);
             Thread.sleep(100);
         }
     }
 
     /**
-     * What comes of a body read before any credential past its first 8 KiB takes room of its own: when that is full, such
-     * a body is refused, and a trade of 8 KiB is not, nor a body of the callers'. The page cannot read the refusal, as no
-     * refusal of a trade's body before its site key is known (RequestBodyLimitTest).
+     * What comes of a body read before any credential past its first 8 KiB takes a visitors' share of its own: when that
+     * is full, such a body is refused, and a trade of 8 KiB is not, nor a visitor's body with a token. The page cannot read
+     * the refusal, as no refusal of a trade's body before its site key is known (RequestBodyLimitTest).
      */
     @Test
-    void bodiesReadBeforeAnyCredentialTakeRoomOfTheirOwnPastTheirFirst8KiB() throws IOException {
-        hold("Origin: " + PAGE + "\r\n", TRADE, 20 * KIB);
-        hold("Origin: " + PAGE + "\r\n", TRADE, 20 * KIB);
-        awaitHeld(null, 24 * KIB);
+    void bodiesReadBeforeAnyCredentialTakeAShareOfTheirOwnPastTheirFirst8KiB() throws IOException {
+        hold(FROM_THE_PAGE, TRADE, 40 * KIB);
+        hold(FROM_THE_PAGE, TRADE, 40 * KIB);
+        awaitVisitors(null, 64 * KIB);
 
         assertBusy(trade(20 * KIB), false);
         assertThat(status(trade(8 * KIB))).as("a trade of 8 KiB takes no room").isEqualTo(201);
-        assertThat(status(ask("ten_a", 64 * KIB))).as("the callers have their room").isNotEqualTo(429);
+        assertThat(status(ask(asker("ten_a"), KIB))).as("a visitor with a token has room").isNotEqualTo(429);
 
         held.removeFirst().close();
-        awaitHeld(null, 12 * KIB);
+        awaitVisitors(null, 32 * KIB);
         assertThat(status(trade(20 * KIB))).isEqualTo(201);
     }
 
@@ -183,7 +228,7 @@ class RequestBodyTotalsTest {
 
         streamInTwoParts(null);
 
-        awaitHeld("ten_test", 0);
+        awaitServers("ten_test", 0);
     }
 
     /**
@@ -195,11 +240,11 @@ class RequestBodyTotalsTest {
         ANSWERS.outcome = TestApi.StandInAnswers.Outcome.NEVER_ENDS;
 
         String answer = streamInTwoParts("k-92");
-        awaitHeld("ten_test", 0);
+        awaitServers("ten_test", 0);
 
         JOINS.put("k-92", answer);
         assertThat(streamInTwoParts("k-92")).as("the retry follows the first answer").isEqualTo(answer);
-        awaitHeld("ten_test", 0);
+        awaitServers("ten_test", 0);
     }
 
     /**
@@ -212,7 +257,7 @@ class RequestBodyTotalsTest {
     void nothingReadsAForm(String request, String credential, int status) throws IOException {
         String headers = switch (credential) {
             case "browser" -> asker("ten_a");
-            case "server" -> "Authorization: " + TestApi.AUTHORIZATION + "\r\n";
+            case "server" -> SERVER;
             default -> "";
         };
         for (String framing : List.of("Transfer-Encoding: chunked\r\n", "Content-Length: 1000\r\n")) {
@@ -234,14 +279,13 @@ class RequestBodyTotalsTest {
     @Test
     void theRoomComesBackWhenTheRequestEnds() throws IOException {
         hold(asker("ten_a"), MESSAGES, 64 * KIB);
-        hold(asker("ten_a"), MESSAGES, 64 * KIB);
-        awaitHeld("ten_a", 128 * KIB);
-        assertThat(status(ask("ten_a", KIB))).isEqualTo(429);
+        awaitVisitors("ten_a", 64 * KIB);
+        assertThat(status(ask(asker("ten_a"), KIB))).isEqualTo(429);
 
         held.removeFirst().close();
 
-        awaitHeld("ten_a", 64 * KIB);
-        assertThat(status(ask("ten_a", KIB))).isNotEqualTo(429);
+        awaitVisitors("ten_a", 0);
+        assertThat(status(ask(asker("ten_a"), KIB))).isNotEqualTo(429);
     }
 
     private static void assertBusy(String answer, boolean readable) {
@@ -251,16 +295,16 @@ class RequestBodyTotalsTest {
         assertThat(header(answer, "Access-Control-Allow-Origin")).isEqualTo(readable ? PAGE : null);
     }
 
-    /** A browser's token for an end user of the tenant's application: it holds as that tenant. */
+    /** The headers of a browser with a token for an end user of the tenant's application: one of its visitors. */
     private static String asker(String tenant) {
         String token = TestApi.SESSION_TOKENS.issue(new SessionTokens.Session(tenant, "app_" + tenant.substring(4), "eu_92",
                 SessionTokens.IdentityLevel.VERIFIED, List.of(), Map.of(), null)).token();
         return "Authorization: Bearer " + token + "\r\nOrigin: " + PAGE + "\r\n";
     }
 
-    /** A message of the tenant's whole body, this many bytes long. */
-    private static String ask(String tenant, int length) throws IOException {
-        return send(asker(tenant), MESSAGES, json(length));
+    /** A message in conv_1 with these headers, its whole body this many bytes long. */
+    private static String ask(String headers, int length) throws IOException {
+        return send(headers, MESSAGES, json(length));
     }
 
     /** A trade of the site key, its whole body this many bytes long. */
@@ -270,7 +314,7 @@ class RequestBodyTotalsTest {
         Arrays.fill(body, (byte) ' ');
         System.arraycopy(head.getBytes(UTF_8), 0, body, 0, head.length());
         body[body.length - 1] = '}';
-        return send("Origin: " + PAGE + "\r\n", TRADE, body);
+        return send(FROM_THE_PAGE, TRADE, body);
     }
 
     /**
@@ -282,7 +326,7 @@ class RequestBodyTotalsTest {
         Socket socket = socket();
         held.add(socket);
         OutputStream out = socket.getOutputStream();
-        out.write(head("Authorization: " + TestApi.AUTHORIZATION + "\r\nAccept: text/event-stream\r\n"
+        out.write(head(SERVER + "Accept: text/event-stream\r\n"
                 + (idempotencyKey == null ? "" : "Idempotency-Key: " + idempotencyKey + "\r\n"), MESSAGES,
                 "Transfer-Encoding: chunked\r\n").getBytes(ISO_8859_1));
         byte[] body = new byte[64 * KIB];
@@ -291,7 +335,7 @@ class RequestBodyTotalsTest {
         System.arraycopy(start, 0, body, 0, start.length);
         body[body.length - 1] = '}';
         chunk(out, Arrays.copyOf(body, body.length - 1));
-        awaitHeld("ten_test", body.length - 1);
+        awaitServers("ten_test", body.length - 1);
         chunk(out, new byte[] {'}'});
         out.write("0\r\n\r\n".getBytes(ISO_8859_1));
         out.flush();
@@ -369,17 +413,26 @@ class RequestBodyTotalsTest {
         return body;
     }
 
+    /** Waits until the bodies of the tenant's servers hold this much. */
+    private static void awaitServers(String tenant, long bytes) {
+        awaitHeld(() -> BodyRoom.servers(context, tenant), bytes, tenant + "'s servers");
+    }
+
+    /** Waits until the bodies of the tenant's visitors hold this much, or, for none, those read before any credential. */
+    private static void awaitVisitors(@Nullable String tenant, long bytes) {
+        awaitHeld(() -> BodyRoom.visitors(context, tenant), bytes,
+                tenant == null ? "The bodies read before any credential" : tenant + "'s visitors");
+    }
+
     /**
-     * Waits, for up to 10 seconds, until the instance holds this much of the tenant's bodies, or, for none, of the bodies
-     * read before any credential. Only then does a test ask: a request made while the held bodies are still being read
-     * could take room that they need.
+     * Waits, for up to 10 seconds, until the instance holds this much of some bodies. Only then does a test ask: a request
+     * made while the held bodies are still being read could take room that they need.
      */
-    private static void awaitHeld(@Nullable String tenant, long bytes) {
+    private static void awaitHeld(LongSupplier held, long bytes, String whose) {
         long end = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         long now;
-        while ((now = BodyRoom.held(context, tenant)) != bytes) {
-            assertThat(System.nanoTime() - end).as("%s holds %d bytes, not %d",
-                    tenant == null ? "Before any credential, the instance" : tenant, now, bytes).isNegative();
+        while ((now = held.getAsLong()) != bytes) {
+            assertThat(System.nanoTime() - end).as("%s hold %d bytes, not %d", whose, now, bytes).isNegative();
             try {
                 Thread.sleep(20);
             } catch (InterruptedException e) {

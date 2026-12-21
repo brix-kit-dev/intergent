@@ -195,6 +195,18 @@ class RequestBodyLimitTest {
         assertThat(connector.getMaxPostSize()).isEqualTo(LIMIT);
     }
 
+    /**
+     * Tomcat holds at most 8,192 connections, its own default, set so that it stays: they bound the bodies read before
+     * any credential, whose first 8 KiB take no room (point 92).
+     */
+    @Test
+    void tomcatHoldsAtMost8192Connections() {
+        Connector connector = ((TomcatWebServer) ((ServletWebServerApplicationContext) context).getWebServer())
+                .getTomcat().getConnector();
+
+        assertThat(connector.getProperty("maxConnections")).isEqualTo(8192);
+    }
+
     private static void assertRefused(String answer, Sender sender, boolean readable) {
         assertThat(status(answer)).as(answer).isEqualTo(413);
         assertThat(answer).contains("application/problem+json").contains("\"code\":\"invalid_request\"")

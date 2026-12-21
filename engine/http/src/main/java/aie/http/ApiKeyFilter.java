@@ -61,6 +61,11 @@ class ApiKeyFilter extends OncePerRequestFilter {
      * not there for one made with a key. The browser's end user is the only one whose conversations it reaches.
      */
     static final String BROWSER = "aie.http.browser";
+    /**
+     * The request attribute that holds the tenant of the server key a request was made with, the key's own even when the
+     * request acts On-Behalf-Of a lower tenant: whose servers sent it (point 92). It is not there for a session token.
+     */
+    static final String SERVER_TENANT = "aie.http.serverTenant";
 
     private static final String SCHEME = "Bearer";
     /** RFC 6750 3.1: a request without Bearer credentials gets the challenge alone, a bad key gets the error too. */
@@ -141,6 +146,7 @@ class ApiKeyFilter extends OncePerRequestFilter {
                 }
             }
         }
+        request.setAttribute(SERVER_TENANT, owner.get().tenantId());
         request.setAttribute(CALLER, caller);
         chain.doFilter(request, response);
     }
