@@ -39,7 +39,8 @@ import org.springframework.context.ConfigurableApplicationContext;
  * has been read to its end, or, when a filter reads it first, once the request has read the filter's copy, however long
  * the request goes on; a body that stops coming holds what came of it until its request ends: that is how these tests
  * take room. Here the bodies may hold 256 KiB together, one tenant's half of that. A body read before any credential,
- * which only the trade of a site key for a token is, takes none: it is small, as a connection is.
+ * which only the trade of a site key for a token is, takes none for its first 8 KiB, more than a trade needs, and what
+ * comes past them takes room of its own, an eighth of the callers': 32 KiB here.
  */
 @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class RequestBodyTotalsTest {
@@ -115,6 +116,7 @@ class RequestBodyTotalsTest {
         awaitHeld("ten_a", 0);
         awaitHeld("ten_b", 0);
         awaitHeld("ten_test", 0);
+        awaitHeld(null, 0);
     }
 
     @Test
@@ -139,11 +141,11 @@ class RequestBodyTotalsTest {
     }
 
     /**
-     * A body read before any credential is known takes no room, so however many such bodies stop coming, the next is
-     * read: none is refused for want of room, as none could take room from the callers.
+     * The first 8 KiB of a body read before any credential is known take no room, so however many such bodies stop
+     * coming, the next is read: none is refused for want of room, as none could take room from the callers.
      */
     @Test
-    void bodiesReadBeforeAnyCredentialTakeNoRoom() throws Exception {
+    void theFirst8KiBOfABodyReadBeforeAnyCredentialTakeNoRoom() throws Exception {
         for (int i = 0; i < 10; i++) {
             hold("Origin: " + PAGE + "\r\n", TRADE, 8 * KIB - 1);
         }
@@ -152,6 +154,26 @@ class RequestBodyTotalsTest {
             assertThat(status(trade(100))).as("a trade while ten stop coming").isEqualTo(201);
             Thread.sleep(100);
         }
+    }
+
+    /**
+     * What comes of a body read before any credential past its first 8 KiB takes room of its own: when that is full, such
+     * a body is refused, and a trade of 8 KiB is not, nor a body of the callers'. The page cannot read the refusal, as no
+     * refusal of a trade's body before its site key is known (RequestBodyLimitTest).
+     */
+    @Test
+    void bodiesReadBeforeAnyCredentialTakeRoomOfTheirOwnPastTheirFirst8KiB() throws IOException {
+        hold("Origin: " + PAGE + "\r\n", TRADE, 20 * KIB);
+        hold("Origin: " + PAGE + "\r\n", TRADE, 20 * KIB);
+        awaitHeld(null, 24 * KIB);
+
+        assertBusy(trade(20 * KIB), false);
+        assertThat(status(trade(8 * KIB))).as("a trade of 8 KiB takes no room").isEqualTo(201);
+        assertThat(status(ask("ten_a", 64 * KIB))).as("the callers have their room").isNotEqualTo(429);
+
+        held.removeFirst().close();
+        awaitHeld(null, 12 * KIB);
+        assertThat(status(trade(20 * KIB))).isEqualTo(201);
     }
 
     /** A body gives its room back once it has been read, though its request goes on: here, as its answer streams. */
@@ -348,14 +370,16 @@ class RequestBodyTotalsTest {
     }
 
     /**
-     * Waits, for up to 10 seconds, until the instance holds this much of the tenant's bodies. Only then does a test ask: a
-     * request made while the held bodies are still being read could take room that they need.
+     * Waits, for up to 10 seconds, until the instance holds this much of the tenant's bodies, or, for none, of the bodies
+     * read before any credential. Only then does a test ask: a request made while the held bodies are still being read
+     * could take room that they need.
      */
-    private static void awaitHeld(String tenant, long bytes) {
+    private static void awaitHeld(@Nullable String tenant, long bytes) {
         long end = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         long now;
         while ((now = BodyRoom.held(context, tenant)) != bytes) {
-            assertThat(System.nanoTime() - end).as("%s holds %d bytes, not %d", tenant, now, bytes).isNegative();
+            assertThat(System.nanoTime() - end).as("%s holds %d bytes, not %d",
+                    tenant == null ? "Before any credential, the instance" : tenant, now, bytes).isNegative();
             try {
                 Thread.sleep(20);
             } catch (InterruptedException e) {

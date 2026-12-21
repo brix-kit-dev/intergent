@@ -14,9 +14,9 @@ info:
     A request body may be at most 1 MiB, or 64 KiB to create an anonymous session, or the
     request fails with `invalid_request` (413). A body must arrive within 10 seconds of when
     the engine starts to read it, without a pause of 5 seconds, or the request fails with 408.
-    A request with a body, other than one to create an anonymous session, can also fail with
-    `rate_limited` (429) and `Retry-After` while the instance holds as many request bodies as it
-    may.
+    A request with a body can also fail with `rate_limited` (429) and `Retry-After` while the
+    instance holds as many request bodies as it may; to create an anonymous session, only one
+    whose body is over 8 KiB can.
 servers:
   - url: http://127.0.0.1:18080
     description: Dev server. Each cell has its own address.
