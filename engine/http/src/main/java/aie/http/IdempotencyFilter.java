@@ -54,14 +54,12 @@ import tools.jackson.databind.node.ObjectNode;
  * asking for JSON, so the same key on both is refused.
  */
 @Component
-@Order(Ordered.HIGHEST_PRECEDENCE + 5)
+@Order(Ordered.HIGHEST_PRECEDENCE + 6)
 class IdempotencyFilter extends OncePerRequestFilter {
 
     static final String HEADER = "Idempotency-Key";
     /** The contract allows 1 to 255 characters. */
     static final int MAX_KEY = 255;
-    /** The fingerprint covers the whole body, so the body is read into memory, and only this much of it. */
-    static final int MAX_BODY = 1024 * 1024;
     /** rate_limited: nothing ran, so the answer is not one to replay. */
     static final int TOO_MANY_REQUESTS = 429;
     /**
@@ -103,12 +101,8 @@ class IdempotencyFilter extends OncePerRequestFilter {
             response.sendError(HttpServletResponse.SC_BAD_REQUEST, "Send one " + HEADER + " of 1 to " + MAX_KEY + " characters");
             return;
         }
-        byte[] body = body(request);
-        if (body == null) {
-            response.sendError(HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE,
-                    "The body of a request with an " + HEADER + " may be at most 1 MiB");
-            return;
-        }
+        // The fingerprint covers the whole body, so the body is read into memory: no more than any body may be (point 85).
+        byte[] body = BodyLimitFilter.read(request);
         Owner caller = Objects.requireNonNull((Owner) request.getAttribute(ApiKeyFilter.CALLER), "No caller on a /v1 request");
         Key key = new Key(caller.tenantId(), caller.applicationId(), values.getFirst());
         switch (keys.claim(key, fingerprint(request, body, StreamedRequests.wanted(request), endUser(request)))) {
@@ -216,14 +210,6 @@ class IdempotencyFilter extends OncePerRequestFilter {
          * keep it is logged, and the stream goes out all the same.
          */
         HttpServletResponse start(String messageId);
-    }
-
-    private static byte @Nullable [] body(HttpServletRequest request) throws IOException {
-        if (request.getContentLengthLong() > MAX_BODY) {
-            return null;
-        }
-        byte[] body = request.getInputStream().readNBytes(MAX_BODY + 1);
-        return body.length > MAX_BODY ? null : body;
     }
 
     /** The end user of a request made with a browser's token, or null for one made with a server key. */

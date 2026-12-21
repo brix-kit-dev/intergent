@@ -48,7 +48,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * {@link SiteKeyFilter} checks it, in the same place in the chain.
  */
 @Component
-@Order(Ordered.HIGHEST_PRECEDENCE + 3)
+@Order(Ordered.HIGHEST_PRECEDENCE + 4)
 class ApiKeyFilter extends OncePerRequestFilter {
 
     /**
@@ -179,7 +179,7 @@ class ApiKeyFilter extends OncePerRequestFilter {
      * the origin is one a page could have (M2 decision 8). The headers go out before the request goes on, so a refusal
      * further on, an error and a stream keep them. Without cookies, no credentials are allowed.
      */
-    private static void allowPage(HttpServletRequest request, HttpServletResponse response) {
+    static void allowPage(HttpServletRequest request, HttpServletResponse response) {
         String origin = request.getHeader(HttpHeaders.ORIGIN);
         if (SiteKeys.origin(origin).isPresent() && !TokenOperations.methods(request).isEmpty()) {
             response.setHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, origin);

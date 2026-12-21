@@ -28,7 +28,7 @@ import tools.jackson.databind.json.JsonMapper;
  * answer, whatever it turns out to be, may be read by that origin alone.
  */
 @Component
-@Order(Ordered.HIGHEST_PRECEDENCE + 3)
+@Order(Ordered.HIGHEST_PRECEDENCE + 4)
 class SiteKeyFilter extends OncePerRequestFilter {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -56,11 +56,7 @@ class SiteKeyFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         response.setHeader(HttpHeaders.VARY, HttpHeaders.ORIGIN);
-        byte[] body = body(request);
-        if (body == null) {
-            response.sendError(HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE, "The body may be at most 1 MiB");
-            return;
-        }
+        byte[] body = BodyLimitFilter.read(request);
         String siteKey = siteKey(body);
         if (siteKey == null) {
             response.sendError(HttpServletResponse.SC_BAD_REQUEST, "The body must be a JSON object with a site_key string");
@@ -78,15 +74,6 @@ class SiteKeyFilter extends OncePerRequestFilter {
                 chain.doFilter(new CachedBodyRequest(request, body), response);
             }
         }
-    }
-
-    /** Null when the body is over the limit. A stated length is checked before anything is read. */
-    private static byte[] body(HttpServletRequest request) throws IOException {
-        if (request.getContentLengthLong() > IdempotencyFilter.MAX_BODY) {
-            return null;
-        }
-        byte[] body = request.getInputStream().readNBytes(IdempotencyFilter.MAX_BODY + 1);
-        return body.length > IdempotencyFilter.MAX_BODY ? null : body;
     }
 
     /** The site_key of a JSON object, or null for anything else. The model reads the whole body again later. */
