@@ -35,7 +35,8 @@ public final class RuleModeration implements ModerationPort {
     private static final Set<Integer> HALF_WIDTH_MARKS = Set.of(0xFF9E, 0xFF9F);
     /**
      * After so many characters, a stretch of the text that is folded at once ends as soon as what follows surely joins
-     * nothing before it, and after twice as many whatever follows ({@link #plain}).
+     * nothing before it; after twice as many, before anything but a mark; and after three times as many, whatever follows
+     * ({@link #plain}).
      */
     private static final int STRETCH = 32;
     /** Two ligatures of whole Arabic phrases, which fold into 18 and 8 characters each; no other makes more than 6. */
@@ -114,8 +115,9 @@ public final class RuleModeration implements ModerationPort {
      * The text with compatibility forms folded into their plain ones (NFKC), a short stretch at a time. Java folds what may
      * join, such as a letter and the marks after it, in a time that grows with the square of its length, and more characters
      * join than marks do. A stretch is short whatever it is made of, so the time for all of them grows with the text's length
-     * alone (point 100). A stretch that ends where something would have joined leaves the two apart, which only text that no
-     * phrase of the rules is written with ever comes to.
+     * alone (point 100). A stretch that ends where something would have joined leaves the two apart: letters of scripts that
+     * no phrase of the rules is written in, which stay letters. No letter is parted from its marks: {@link #readable} leaves
+     * at most eight in a row, and more come only of marks in halves, with a character between them that it leaves out.
      */
     private static String plain(String text) {
         StringBuilder plain = new StringBuilder(text.length());
@@ -123,7 +125,7 @@ public final class RuleModeration implements ModerationPort {
         int length = 0;
         for (int at = 0; at < text.length(); length++) {
             int point = text.codePointAt(at);
-            if (length >= STRETCH && (joinsNothing(point) || length >= 2 * STRETCH)) {
+            if (length >= STRETCH && (joinsNothing(point) || length >= 2 * STRETCH && !isMark(point) || length >= 3 * STRETCH)) {
                 plain.append(Normalizer.normalize(text.substring(from, at), Normalizer.Form.NFKC));
                 from = at;
                 length = 0;
