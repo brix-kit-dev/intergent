@@ -7,6 +7,7 @@ import static org.junit.jupiter.params.provider.Arguments.arguments;
 import aie.core.gateway.api.ModelSpec;
 import aie.core.gateway.internal.Prompt;
 import aie.core.gateway.internal.Route;
+import aie.core.tenancy.api.ModelOffers;
 import aie.core.trust.api.CheckMode;
 import aie.core.trust.api.DataClass;
 import java.io.IOException;
@@ -351,6 +352,49 @@ class RegionPacksTest {
         assertThat(route.prompts()).containsOnlyKeys("fake", "anthropic/claude-test", "anthropic/claude-b");
         assertThat(route.prompts().get("anthropic/claude-test").id()).isEqualTo("customer_chat/claude/v1");
         assertThat(RegionPacks.parse("test", MODELS, ROUTES, POLICY).routes().get("customer_chat").choices()).isEmpty();
+    }
+
+    /**
+     * Point 53-7-2: an application may chain up to three models it chose, and no more than its route offers, so the
+     * route's time leaves each of those its turn too, as it does the route's models: one model and four to choose need as
+     * long as three models, and one model and two to choose as long as two.
+     */
+    @Test
+    void theModelsAnApplicationMayChooseHaveTheirTurnsWithinTheRoutesTime() {
+        String claude = ANTHROPIC.replace("models:\n", "");
+        String models = MODELS + claude + "    paid_by: [tenant]\n" + claude.replace("claude-test", "claude-b") + "    paid_by: [tenant]\n"
+                + claude.replace("claude-test", "claude-c") + "    paid_by: [tenant]\n" + claude.replace("claude-test", "claude-d")
+                + "    paid_by: [tenant]\n";
+        String four = choosing("anthropic/claude-test, anthropic/claude-b, anthropic/claude-c, anthropic/claude-d");
+        String two = choosing("anthropic/claude-test, anthropic/claude-b");
+
+        assertThatThrownBy(() -> RegionPacks.parse("test", models, four, POLICY)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageEndingWith(": the route of customer_chat: silence_seconds can be 6 at most, as timeout_seconds must leave"
+                        + " each model its turn after the silent ones before it, of the route's or of up to 3 that an application"
+                        + " chose, and the last one three times as long, not 10");
+        assertThat(RegionPacks.parse("test", models, four.replace("silence_seconds: 10", "silence_seconds: 6"), POLICY).routes()
+                .get("customer_chat").silence()).isEqualTo(Duration.ofSeconds(6));
+        assertThatThrownBy(() -> RegionPacks.parse("test", models, two, POLICY)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageEndingWith(": the route of customer_chat: silence_seconds can be 7 at most, as timeout_seconds must leave"
+                        + " each model its turn after the silent ones before it, of the route's or of up to 2 that an application"
+                        + " chose, and the last one three times as long, not 10");
+        assertThat(RegionPacks.parse("test", models, two.replace("silence_seconds: 10", "silence_seconds: 7"), POLICY).routes()
+                .get("customer_chat").silence()).isEqualTo(Duration.ofSeconds(7));
+    }
+
+    /** The test routes, with these models to choose for customer_chat and 30 s for an answer. */
+    private static String choosing(String choices) {
+        return ROUTES.replace("    models: [fake]\n", "    models: [fake]\n    choices: [" + choices + "]\n")
+                .replace("timeout_seconds: 120", "timeout_seconds: 30") + "      claude: { version: customer_chat/claude/v1 }\n";
+    }
+
+    /** Point 53-7-2: a pack offers for each task what its route lets an application choose, with whose key calls it. */
+    @Test
+    void aPackOffersTheChoicesOfItsRoutes() {
+        assertThat(RegionPacks.read("jp").offers()).containsExactly(Map.entry("customer_chat", List.of(
+                new ModelOffers.Offer(CLAUDE, "anthropic"), new ModelOffers.Offer(SONNET, "anthropic"))));
+        assertThat(RegionPacks.read("dev").offers()).isEqualTo(RegionPacks.read("jp").offers());
+        assertThat(RegionPacks.parse("test", MODELS, ROUTES, POLICY).offers()).as("a task with nothing to choose").isEmpty();
     }
 
     /**

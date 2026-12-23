@@ -1,5 +1,6 @@
 package aie.core.tenancy.internal;
 
+import aie.core.DatabaseBusy;
 import aie.core.Ids;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.ModelKey;
@@ -11,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
@@ -27,6 +29,8 @@ import java.util.regex.Pattern;
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * {@link ModelKeys} on the database (ADR-0002 decision 4). Each key is sealed with AES-256-GCM by the master key, which
@@ -42,6 +46,8 @@ import javax.crypto.spec.SecretKeySpec;
  * #read} does not open it.
  */
 public final class DatabaseModelKeys implements ModelKeys {
+
+    private static final Logger LOG = LoggerFactory.getLogger(DatabaseModelKeys.class);
 
     /** The master key's length: AES-256. */
     public static final int MASTER_KEY_BYTES = 32;
@@ -64,6 +70,12 @@ public final class DatabaseModelKeys implements ModelKeys {
     private static final String END = """
             UPDATE tenancy_model_keys SET master_key_id = NULL, sealed = NULL, ended_at = now()
             WHERE application_id = ? AND provider = ? AND ended_at IS NULL
+            """;
+    /** The tasks the application chose models for, while it has no key in use, so that its choices count no more. */
+    private static final String IDLE_CHOICES = """
+            SELECT task FROM tenancy_model_choices c WHERE c.application_id = ?
+                AND NOT EXISTS (SELECT 1 FROM tenancy_model_keys k WHERE k.application_id = c.application_id AND k.ended_at IS NULL)
+            ORDER BY task
             """;
     private static final String ADD = """
             INSERT INTO tenancy_model_keys (model_key_id, tenant_id, application_id, provider, last4, master_key_id, sealed,
@@ -183,12 +195,48 @@ public final class DatabaseModelKeys implements ModelKeys {
         return new PlacedKey(modelKeyId, provider, key.last4(), createdAt);
     }
 
+    /**
+     * The removal is kept in a transaction of its own. Then the log tells of an application left with no key in use while
+     * it chose models for a task, as its choices count no more then (point 53-7-2), as {@link #tellOfIdleChoices} reads.
+     */
     @Override
     public boolean remove(Owner caller, String provider) {
-        return database.inTenantTx(caller.tenantId(), tx -> {
+        boolean removed = database.inTenantTx(caller.tenantId(), tx -> {
             tx.query(HOLD_APPLICATION, row -> row.string("application_id"), caller.applicationId());
             return tx.update(END, caller.applicationId(), provider) == 1;
         });
+        if (removed) {
+            tellOfIdleChoices(caller, provider);
+        }
+        return removed;
+    }
+
+    /**
+     * Logs the tasks that the application chose models for, when it has no key in use, once a removal is kept: in a
+     * transaction after the removal's, so that the removal never fails of it, as it would of a table that a migration
+     * holds. One that fails leaves a WARN in place of the line, and the key stays removed: one line with no stack trace when
+     * the database is busy, as that is no fault of the engine's (point 82).
+     */
+    private void tellOfIdleChoices(Owner caller, String provider) {
+        List<String> tasks;
+        try {
+            tasks = database.inTenantTx(caller.tenantId(), tx -> tx.query(IDLE_CHOICES, row -> row.string("task"),
+                    caller.applicationId()));
+        } catch (RuntimeException e) {
+            String line = "The application {} removed its key for {}, but whether it chose models that answer none of its"
+                    + " questions now could not be read, so the log does not tell";
+            if (DatabaseBusy.causes(e)) {
+                LOG.warn(line + ": {}", caller.applicationId(), provider, e.toString());
+            } else {
+                LOG.warn(line, caller.applicationId(), provider, e);
+            }
+            return;
+        }
+        if (!tasks.isEmpty()) {
+            LOG.info("The application {} removed its key for {} and has no key of its own in use now, so the models it chose for"
+                    + " {} answer none of its questions: the route's models do, with the platform's keys, until it places a key"
+                    + " again", caller.applicationId(), provider, tasks);
+        }
     }
 
     @Override
@@ -207,7 +255,12 @@ public final class DatabaseModelKeys implements ModelKeys {
     /** The gateway reads it for an answer it has taken on, so it goes on trying a busy database (point 82). */
     @Override
     public Optional<InUse> read(String tenantId, String applicationId, String provider) {
-        return database.inTenantTx(tenantId, DatabasePort.UNDER_WAY, tx -> tx.query(FIND,
+        return read(tenantId, applicationId, provider, DatabasePort.UNDER_WAY);
+    }
+
+    @Override
+    public Optional<InUse> read(String tenantId, String applicationId, String provider, Duration trying) {
+        return database.inTenantTx(tenantId, trying, tx -> tx.query(FIND,
                 row -> inUse(tenantId, applicationId, provider, row), applicationId, provider)).stream().findFirst();
     }
 

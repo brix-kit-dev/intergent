@@ -75,6 +75,12 @@ class TenantIsolationTest {
                     """, """
                     UPDATE tenancy_model_keys SET master_key_id = NULL, sealed = NULL, ended_at = now() WHERE ended_at IS NULL
                     """),
+            Sample.wipesOwnRows("tenancy_model_choices", """
+                    INSERT INTO tenancy_model_choices (tenant_id, application_id, task, models, chosen_by)
+                    VALUES ('{tenant}', 'app_{tenant}', 'customer_chat', '{anthropic/claude}', 'key_' || repeat('0', 26))
+                    """, """
+                    UPDATE tenancy_model_choices SET models = '{anthropic/other}', chosen_at = now() WHERE models = '{anthropic/claude}'
+                    """),
             new Sample("conversation_conversations", """
                     INSERT INTO conversation_conversations (conversation_id, tenant_id, application_id, end_user_id)
                     VALUES ('conv_{tenant}', '{tenant}', 'app_{tenant}', 'eu_{tenant}')
@@ -184,7 +190,7 @@ class TenantIsolationTest {
             return new Sample(table, insert, Writes.VOIDS_ONLY, "permission denied", deleteRefusal, null);
         }
 
-        /** UPDATE of the secret's columns alone, which this statement wipes in every row it reaches that holds one. */
+        /** UPDATE of some columns alone, such as a secret's, which this statement changes once in every row it reaches. */
         static Sample wipesOwnRows(String table, String insert, String wipe) {
             return new Sample(table, insert, Writes.WIPES_OWN_ROWS, "permission denied", "permission denied", wipe);
         }

@@ -19,9 +19,11 @@ import aie.core.tenancy.api.IdempotencyKeys;
 import aie.core.tenancy.api.LowerTenants;
 import aie.core.tenancy.api.LowerTenants.Acting;
 import aie.core.tenancy.api.ModelKey;
+import aie.core.tenancy.api.ModelChoices;
 import aie.core.tenancy.api.ModelKeyProviders;
 import aie.core.tenancy.api.ModelKeys;
 import aie.core.tenancy.api.ModelKeys.PlacedKey;
+import aie.core.tenancy.api.ModelOffers;
 import aie.core.tenancy.api.SessionTokens;
 import aie.core.tenancy.api.SiteKeyLookup;
 import aie.core.tenancy.internal.SignedSessionTokens;
@@ -60,6 +62,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
@@ -189,6 +192,55 @@ final class TestApi {
 
     /** The providers' checks of the keys that the web layer without a gateway places (point 53-4-2-2). */
     static final StandInKeyChecks KEY_CHECKS = new StandInKeyChecks();
+
+    /**
+     * What an application may choose in the web layer without a database (point 53-7-2): what the tests' pack offers for
+     * customer_chat, and two tasks more, so that a test sees more than one, with a model of another provider.
+     */
+    static final ModelOffers MODEL_OFFERS = () -> {
+        Map<String, List<ModelOffers.Offer>> offers = new HashMap<>(RegionPacks.read(REGION).offers());
+        offers.put("summary", List.of(new ModelOffers.Offer("other/model", "other"), new ModelOffers.Offer("anthropic/claude-haiku-5-5", "anthropic")));
+        offers.put("a_task", List.of(new ModelOffers.Offer("other/model", "other")));
+        return offers;
+    };
+
+    /** The applications' choices of models of that web layer. */
+    static final StandInModelChoices MODEL_CHOICES = new StandInModelChoices();
+
+    /** Keeps the choices in memory, by tenant, application and task, for applications with a key in {@link #MODEL_KEYS}. */
+    static final class StandInModelChoices implements ModelChoices {
+
+        final List<String> calls = new CopyOnWriteArrayList<>();
+        private final Map<String, List<String>> chosen = new ConcurrentHashMap<>();
+
+        @Override
+        public Set<String> choose(Owner caller, String task, List<String> models, Set<String> providers) {
+            calls.add(caller.tenantId() + "/" + caller.applicationId() + " chooses " + models + " for " + task);
+            Set<String> without = new TreeSet<>(providers);
+            without.removeAll(MODEL_KEYS.providersInUse(caller.tenantId(), caller.applicationId()));
+            if (without.isEmpty()) {
+                chosen.put(caller.tenantId() + "/" + caller.applicationId() + " " + task, List.copyOf(models));
+            }
+            return without;
+        }
+
+        @Override
+        public Map<String, List<String>> list(Owner caller) {
+            String application = caller.tenantId() + "/" + caller.applicationId() + " ";
+            return chosen.entrySet().stream().filter(choice -> choice.getKey().startsWith(application))
+                    .collect(Collectors.toMap(choice -> choice.getKey().substring(application.length()), Map.Entry::getValue));
+        }
+
+        @Override
+        public List<String> chosen(String tenantId, String applicationId, String task) {
+            return chosen.getOrDefault(tenantId + "/" + applicationId + " " + task, List.of());
+        }
+
+        void reset() {
+            calls.clear();
+            chosen.clear();
+        }
+    }
 
     /**
      * Keeps the keys placed in memory, by tenant, application and provider, and remembers every call without its key.
@@ -540,6 +592,8 @@ final class TestApi {
             context.registerBean(ModelKeys.class, () -> MODEL_KEYS);
             context.registerBean(ModelKeyProviders.class, () -> TENANT_KEY_PROVIDERS);
             context.registerBean(ModelKeyChecks.class, () -> KEY_CHECKS);
+            context.registerBean(ModelChoices.class, () -> MODEL_CHOICES);
+            context.registerBean(ModelOffers.class, () -> MODEL_OFFERS);
             context.registerBean(StreamLimit.class, () -> streams);
             context.registerBean(BodyLimits.class, () -> bodies);
             context.registerBean(ApiKeyLookup.class, () -> keys);

@@ -82,8 +82,9 @@ public record Route(List<String> models, List<String> choices, Duration timeout,
     /**
      * This route cut down to one of its models, to answer or to choose, with its prompt and nothing to choose, which the
      * gateway waits for as long as in the whole route (point 84). Alone, a model is the last there is and gets {@link
-     * #LAST_ONE_WAITS} times the silence, so one that others stand behind gets that part of it here: a model chosen by an
-     * application has the route's models behind it (point 53-7-1).
+     * #LAST_ONE_WAITS} times the silence, so one that others may stand behind gets that part of it here: any of the route's
+     * but its last, and any that an application may choose, as it may choose others to stand behind it (point 53-7-2). One
+     * it chose alone or last waits three times that in an answer, so this asks more of such a model than an answer does.
      *
      * @throws IllegalArgumentException for a model the route does not name
      */

@@ -157,7 +157,9 @@ final class Models {
 
     /**
      * The adapter of each model that the pack's routes use, each new and made with its deployment's settings (M3-11-2),
-     * so that a setting that is missing or wrong stops the role before it serves. Then the adapter that checks a tenant's
+     * so that a setting that is missing or wrong stops the role before it serves. One that only an application with its own
+     * key may choose is made with the deployment's address alone, so that it holds no key of the platform's (point 53-7-2),
+     * and so is any other that the platform's key may not call. Then the adapter that checks a tenant's
      * key for each provider that takes one (point 53-4-2-1): a routed model's of the provider's deployment, or else a new
      * one that only checks keys, made with the deployment's address alone (point 53-4 decision 4). Any other model that no
      * route uses gets none and needs no settings. When one cannot be made, those made before it are closed.
@@ -178,8 +180,13 @@ final class Models {
      */
     static Adapters adapters(RegionPack pack, Function<String, Optional<String>> settings, SecretPort secrets,
             Map<String, Adapter> byName) {
+        Set<String> platforms = new TreeSet<>();
         Set<String> routed = new TreeSet<>();
-        pack.routes().values().forEach(route -> routed.addAll(route.models()));
+        pack.routes().values().forEach(route -> {
+            platforms.addAll(route.models());
+            routed.addAll(route.models());
+            routed.addAll(route.choices());
+        });
         Map<String, ModelPort> made = new LinkedHashMap<>();
         Map<String, ModelPort.KeyChecker> checkers = new TreeMap<>();
         try {
@@ -193,7 +200,10 @@ final class Models {
                     throw new IllegalArgumentException("The model " + id + " needs the adapter " + spec.adapter()
                             + ", which this engine does not have");
                 }
-                made.put(id, adapter.make(id, pack.options().getOrDefault(id, Map.of()), settings, secrets));
+                Map<String, Object> options = pack.options().getOrDefault(id, Map.of());
+                // Each adapter of this engine calls its model as well as checking keys, with the key that a call goes with.
+                made.put(id, platforms.contains(id) && spec.paidBy().contains(ModelSpec.Payer.PLATFORM)
+                        ? adapter.make(id, options, settings, secrets) : (ModelPort) adapter.checking(id, options, settings));
             }
             pack.tenantKeyModels().forEach((provider, ids) -> {
                 Optional<String> called = ids.stream().filter(made::containsKey).findFirst();

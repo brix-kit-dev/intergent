@@ -2,6 +2,7 @@ package aie.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import aie.core.tenancy.api.ModelKey;
 import aie.core.tenancy.api.SessionTokens;
 import aie.http.api.model.Problem;
 import java.io.IOException;
@@ -52,7 +53,7 @@ class RequestTextTest {
     private static final Pattern PATH_PARAMETER = Pattern.compile("\\{([^}]+)}");
     /** A well-formed value for each path parameter of the contract. */
     private static final Map<String, String> PATH_VALUES = Map.of("conversation_id", "conv_1", "message_id", "msg_1", "key_id", "key_1",
-            "provider", "anthropic");
+            "provider", "anthropic", "task", "customer_chat");
     /** A page the stand-in site key lists, for the operation that takes no credential but a site key. */
     private static final String PAGE = "https://shop.example.com";
     /** A body for each operation that passes every check and holds every string of the operation's schema. */
@@ -66,7 +67,8 @@ class RequestTextTest {
             "createConversation", "{\"external_user_id\":\"host-user-1\",\"locale\":\"ja-JP\"}",
             "createMessage", "{\"text\":\"Hi\",\"locale\":\"ja-JP\",\"data_class\":\"internal\"}",
             "putModelKey", "{\"api_key\":\"" + FakeModelKeys.anthropic(37) + "\",\"attestation_version\":\""
-                    + ModelKeysControllerTest.ATTESTATION_VERSION + "\"}");
+                    + ModelKeysControllerTest.ATTESTATION_VERSION + "\"}",
+            "putModelChoice", "{\"models\":[\"anthropic/claude-haiku-5-5\"]}");
     /** The strings that are credentials, as operation and path. Wrong in any way, a credential reads as unknown. */
     private static final Set<String> CREDENTIALS = Set.of("createAnonymousSession: site_key");
     /** Stands in a path for every value of a map, such as each value of a session's context. */
@@ -142,6 +144,7 @@ class RequestTextTest {
         CONVERSATIONS.calls.clear();
         ANSWERS.calls.clear();
         TestApi.MODEL_KEYS.reset();
+        TestApi.MODEL_CHOICES.reset();
         ANSWERS.outcome = TestApi.StandInAnswers.Outcome.COMPLETED;
     }
 
@@ -298,6 +301,7 @@ class RequestTextTest {
         assertThat(CONVERSATIONS.calls).as("no conversation is started").isEmpty();
         assertThat(ANSWERS.calls).as("nothing is asked").isEmpty();
         assertThat(TestApi.MODEL_KEYS.calls).as("no model key is placed").isEmpty();
+        assertThat(TestApi.MODEL_CHOICES.calls).as("no model is chosen").isEmpty();
     }
 
     /** So that a contract this test cannot read fails here, rather than leaving the tests below with nothing to call. */
@@ -314,6 +318,11 @@ class RequestTextTest {
     @ParameterizedTest
     @MethodSource("operations")
     void eachBodyHereIsTaken(Operation operation) throws Exception {
+        if (operation.operationId().equals("putModelChoice")) {
+            // A choice is kept once the application has placed its own key for the provider of each model it chose.
+            TestApi.MODEL_KEYS.place(TestApi.OWNER, "anthropic", ModelKey.of(FakeModelKeys.anthropic(38)),
+                    ModelKeysControllerTest.ATTESTATION_VERSION);
+        }
         HttpResponse<String> response = send(operation, body(operation));
 
         assertThat(response.statusCode()).as(response.body()).isBetween(200, 299);

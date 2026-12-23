@@ -18,6 +18,7 @@ import aie.core.metering.api.Budgets;
 import aie.core.metering.api.Metering;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.ModelKey;
+import aie.core.tenancy.api.ModelChoices;
 import aie.core.tenancy.api.ModelKeys;
 import aie.core.trust.api.Audit;
 import aie.core.trust.api.CheckMode;
@@ -42,6 +43,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -71,6 +73,8 @@ class OwnKeysTest {
     /** Two models that an application's key for anthropic may call too. */
     private static final String CLAUDE = "anthropic/claude";
     private static final String BACKUP = "anthropic/claude-backup";
+    /** A model that only an application's key for anthropic may call, once the application chose it (point 53-7-2). */
+    private static final String CHOSEN = "anthropic/claude-chosen";
     private static final String ANTHROPIC = "anthropic";
     /** Another provider whose keys the gateway checks and reads, though no model of the route is of it. */
     private static final String OTHER = "other";
@@ -126,6 +130,15 @@ class OwnKeysTest {
     private final List<String> reads = new CopyOnWriteArrayList<>();
     /** The keys in use, by tenant/application/provider: opened, or refused, once a refusal of the key was noted. */
     private final Map<String, ModelKeys.InUse> placed = new ConcurrentHashMap<>();
+    /** What an application chose for {@link #TASK}, by tenant/application (point 53-7-2), and who was asked about. */
+    private final Map<String, List<String>> choices = new ConcurrentHashMap<>();
+    private final List<String> choicesRead = new CopyOnWriteArrayList<>();
+    /** How long each read before an answer's first call was let go on trying a busy database, in order (point 53-7-2). */
+    private final List<String> tries = new CopyOnWriteArrayList<>();
+    /** How long each read of a key takes by the gateway's clock, while a test says so. */
+    private volatile Duration readTakes = Duration.ZERO;
+    /** What reading a choice throws instead, while a test says so. */
+    private volatile RuntimeException unreadableChoice;
     /** What a read throws instead, while a test says so. */
     private volatile RuntimeException unreadable;
     /** What asking for the providers of the keys in use throws instead, while a test says so. */
@@ -208,8 +221,10 @@ class OwnKeysTest {
      */
     private final RoutingGateway.Keys keys = new RoutingGateway.Keys() {
         @Override
-        public Optional<ModelKeys.InUse> read(String tenantId, String applicationId, String provider) {
+        public Optional<ModelKeys.InUse> read(String tenantId, String applicationId, String provider, Duration trying) {
             reads.add(tenantId + "/" + applicationId + "/" + provider);
+            tries.add("the key for " + provider + ", trying for " + trying);
+            clock.addAndGet(readTakes.toNanos());
             if (unreadable != null) {
                 throw unreadable;
             }
@@ -224,6 +239,16 @@ class OwnKeysTest {
             String application = tenantId + "/" + applicationId + "/";
             return placed.keySet().stream().filter(at -> at.startsWith(application)).map(at -> at.substring(application.length()))
                     .collect(Collectors.toSet());
+        }
+
+        @Override
+        public List<String> chosen(String tenantId, String applicationId, String task, Duration trying) {
+            choicesRead.add(tenantId + "/" + applicationId + " " + task);
+            tries.add("the choice, trying for " + trying);
+            if (unreadableChoice != null) {
+                throw unreadableChoice;
+            }
+            return choices.getOrDefault(tenantId + "/" + applicationId, List.of());
         }
 
         @Override
@@ -300,11 +325,26 @@ class OwnKeysTest {
     }
 
     private static Route route(String... models) {
+        return route(List.of(models), List.of());
+    }
+
+    /** A route to these models that lets an application choose from those (point 53-7-1). */
+    private static Route route(List<String> models, List<String> choices) {
         Map<String, Prompt> prompts = new HashMap<>();
-        for (String model : models) {
-            prompts.put(model, new Prompt("chat/test/v1", "Answer the test."));
-        }
-        return new Route(List.of(models), Duration.ofMinutes(1), CheckMode.SENTENCE, prompts);
+        Stream.concat(models.stream(), choices.stream()).forEach(model -> prompts.put(model, new Prompt("chat/test/v1", "Answer the test.")));
+        return new Route(models, choices, Duration.ofMinutes(1), Duration.ofSeconds(10), CheckMode.SENTENCE, prompts);
+    }
+
+    /** The application of {@link #CALLER} chose these models for {@link #TASK}, first choice first. */
+    private void choose(String... models) {
+        choices.put(CALLER.tenantId() + "/" + CALLER.applicationId(), List.of(models));
+    }
+
+    /** The models of {@link #models}, and the one that only an application's own key calls, as this script says. */
+    private Map<String, RoutingGateway.Model> andTheChosen(Function<ModelPort.Request, ModelPort.Result> chosen) {
+        Map<String, RoutingGateway.Model> models = new HashMap<>(answering());
+        models.put(CHOSEN, model(CHOSEN, DataClass.PUBLIC, ANTHROPIC, chosen));
+        return models;
     }
 
     /** A gateway that checks and reads keys for anthropic and the other provider, and waits for no retry. */
@@ -923,6 +963,58 @@ class OwnKeysTest {
     }
 
     /**
+     * Point 53-7-2: the reads before an answer's first call go on trying a busy database for 25 seconds in all, from the
+     * first, as long as the answer's lease surely holds (ADR-0003). A read that took 24 s leaves the next one 1 s, and once
+     * the time is used up a read tries once, without waiting. The limit of who pays, asked when the keys changed after the
+     * check, shares the time too.
+     */
+    @Test
+    void theReadsBeforeTheFirstCallTryABusyDatabaseFor25SecondsInAll() {
+        place(ANTHROPIC, KEY, KEY_ID);
+        choose(CHOSEN);
+        Gateway gateway = gateway(andTheChosen(request -> DONE), route(List.of(PLATFORMS, CLAUDE), List.of(CHOSEN)));
+        readTakes = Duration.ofSeconds(24);
+
+        assertThat(answer(gateway)).isEqualTo(new Completed(new Usage(5, 2)));
+        assertThat(tries).containsExactly("the key for anthropic, trying for PT25S", "the key for other, trying for PT1S",
+                "the choice, trying for PT0S");
+        assertThat(calls).containsExactly(CHOSEN + " with its key");
+
+        tries.clear();
+        budgetsAsked.clear();
+        readTakes = Duration.ofSeconds(10);
+        placed.clear();
+        Checked question = (Checked) gateway.checkInput(CALLER, TASK, "Hello");
+        place(ANTHROPIC, KEY, KEY_ID);
+        assertThat(answer(gateway, question)).isEqualTo(new Completed(new Usage(5, 2)));
+        assertThat(tries).containsExactly("the key for anthropic, trying for PT25S", "the key for other, trying for PT15S",
+                "the choice, trying for PT5S");
+        assertThat(budgetsAsked).containsExactly("the platform's of ten_a", "own keys of ten_a/app_a, trying for PT5S");
+    }
+
+    /**
+     * Point 53-7-2: a choice that cannot be read ends the answer before any model is asked, with what the read threw, as a
+     * key that cannot be read does: no call with the application's key or the platform's, no entry, no use, and the
+     * answer's place among the tenant's calls is given back.
+     */
+    @Test
+    void aChoiceThatCannotBeReadEndsTheAnswerBeforeAnyModelIsAsked() {
+        place(ANTHROPIC, KEY, KEY_ID);
+        choose(CHOSEN);
+        unreadableChoice = new IllegalStateException("The database is busy");
+        Gateway gateway = gateway(andTheChosen(request -> DONE), route(List.of(PLATFORMS, CLAUDE), List.of(CHOSEN)), 1);
+
+        assertThatThrownBy(() -> answer(gateway)).isSameAs(unreadableChoice);
+
+        assertThat(calls).isEmpty();
+        assertThat(audited).isEmpty();
+        assertThat(metered).isEmpty();
+        assertThat(telemetry.spans).isEmpty();
+        unreadableChoice = null;
+        assertThat(answer(gateway)).as("the tenant's one place is free again").isEqualTo(new Completed(new Usage(5, 2)));
+    }
+
+    /**
      * Point 53-6-1: a question whose keys in use, or whose application's own limit, cannot be read at the check fails with
      * what went wrong, before it takes a place among the tenant's calls, as one whose budget cannot be read does.
      */
@@ -954,7 +1046,12 @@ class OwnKeysTest {
         ModelKeys tenancy = new ModelKeys() {
             @Override
             public Optional<InUse> read(String tenantId, String applicationId, String provider) {
-                asked.add("read " + tenantId + "/" + applicationId + "/" + provider);
+                throw new UnsupportedOperationException("The gateway says how long a read may wait");
+            }
+
+            @Override
+            public Optional<InUse> read(String tenantId, String applicationId, String provider, Duration trying) {
+                asked.add("read " + tenantId + "/" + applicationId + "/" + provider + ", trying for " + trying);
                 if (ANTHROPIC.equals(provider)) {
                     return Optional.of(new Opened(KEY_ID, ModelKey.of(KEY)));
                 }
@@ -988,21 +1085,168 @@ class OwnKeysTest {
                 throw new UnsupportedOperationException("The gateway lists no keys");
             }
         };
-        RoutingGateway.Keys keys = RoutingGateway.Keys.of(tenancy);
+        ModelChoices chosen = new ModelChoices() {
+            @Override
+            public List<String> chosen(String tenantId, String applicationId, String task) {
+                throw new UnsupportedOperationException("The gateway says how long a read may wait");
+            }
 
-        assertThat(keys.read("ten_a", "app_a", ANTHROPIC)).get().isInstanceOf(ModelKeys.Opened.class)
+            @Override
+            public List<String> chosen(String tenantId, String applicationId, String task, Duration trying) {
+                asked.add("chosen by " + tenantId + "/" + applicationId + " for " + task + ", trying for " + trying);
+                return List.of(CLAUDE);
+            }
+
+            @Override
+            public Set<String> choose(Owner caller, String task, List<String> models, Set<String> providers) {
+                throw new UnsupportedOperationException("The gateway chooses nothing");
+            }
+
+            @Override
+            public Map<String, List<String>> list(Owner caller) {
+                throw new UnsupportedOperationException("The gateway asks for one task at a time");
+            }
+        };
+        RoutingGateway.Keys keys = RoutingGateway.Keys.of(tenancy, chosen);
+
+        assertThat(keys.read("ten_a", "app_a", ANTHROPIC, Duration.ofSeconds(3))).get().isInstanceOf(ModelKeys.Opened.class)
                 .returns(KEY_ID, ModelKeys.InUse::modelKeyId);
-        assertThat(keys.read("ten_a", "app_a", OTHER)).containsSame(refused);
+        assertThat(keys.read("ten_a", "app_a", OTHER, Duration.ZERO)).containsSame(refused);
         assertThat(keys.providersInUse("ten_a", "app_a")).containsExactlyInAnyOrder(ANTHROPIC, OTHER);
         assertThat(keys.markRefused("ten_a", "app_a", KEY_ID, 401)).isTrue();
         assertThat(keys.markRefused("ten_a", "app_a", KEY_ID, 429)).isFalse();
-        assertThat(asked).containsExactly("read ten_a/app_a/anthropic", "read ten_a/app_a/other",
-                "providers of ten_a/app_a", "mark refused ten_a/app_a " + KEY_ID + " 401", "mark refused ten_a/app_a " + KEY_ID + " 429");
-        assertThat(RoutingGateway.Keys.NONE.read("ten_a", "app_a", ANTHROPIC)).isEmpty();
+        assertThat(keys.chosen("ten_a", "app_a", TASK, Duration.ofSeconds(2))).containsExactly(CLAUDE);
+        assertThat(asked).containsExactly("read ten_a/app_a/anthropic, trying for PT3S", "read ten_a/app_a/other, trying for PT0S",
+                "providers of ten_a/app_a", "mark refused ten_a/app_a " + KEY_ID + " 401", "mark refused ten_a/app_a " + KEY_ID + " 429",
+                "chosen by ten_a/app_a for chat, trying for PT2S");
+        assertThat(RoutingGateway.Keys.NONE.read("ten_a", "app_a", ANTHROPIC, Duration.ZERO)).isEmpty();
         assertThat(RoutingGateway.Keys.NONE.providersInUse("ten_a", "app_a")).isEmpty();
         assertThat(RoutingGateway.Keys.NONE.markRefused("ten_a", "app_a", KEY_ID, 401)).isFalse();
-        assertThatThrownBy(() -> RoutingGateway.Keys.of(null)).isInstanceOf(NullPointerException.class)
+        assertThat(RoutingGateway.Keys.NONE.chosen("ten_a", "app_a", TASK, Duration.ZERO)).isEmpty();
+        assertThatThrownBy(() -> RoutingGateway.Keys.of(null, chosen)).isInstanceOf(NullPointerException.class)
                 .hasMessage("The gateway reads the applications' own keys from the tenancy module's");
+        assertThatThrownBy(() -> RoutingGateway.Keys.of(tenancy, null)).isInstanceOf(NullPointerException.class)
+                .hasMessage("The gateway reads the applications' choices of models from the tenancy module's");
+    }
+
+    /**
+     * Point 53-7-2: an application that pays for its own calls has its answers go to the models it chose, in its order,
+     * whether the platform's route uses them or not; the next one answers when the one before fails, and no other does.
+     */
+    @Test
+    void anApplicationsAnswerGoesToTheModelsItChoseInItsOrder(CapturedOutput output) {
+        place(ANTHROPIC, KEY, KEY_ID);
+        choose(CHOSEN, BACKUP);
+        Gateway gateway = gateway(andTheChosen(request -> DOWN), route(List.of(PLATFORMS, CLAUDE), List.of(BACKUP, CHOSEN)));
+
+        assertThat(answer(gateway)).isEqualTo(new Completed(new Usage(8, 2)));
+
+        assertThat(calls).containsExactly(CHOSEN + " with its key", CHOSEN + " with its key", CHOSEN + " with its key",
+                BACKUP + " with its key");
+        assertThat(metered).extracting(Metering.Use::paidBy).containsOnly(Metering.Payer.TENANT);
+        assertThat(choicesRead).as("read once, before the answer").containsExactly("ten_a/app_a chat");
+        assertThat(output).contains("the model(s) [anthropic/claude-chosen, anthropic/claude-backup] may answer").doesNotContain("may answer: the region pack");
+    }
+
+    /** Once the models it chose have failed, the answer has: no model that it did not choose answers for them. */
+    @Test
+    void noModelAnswersThatTheApplicationDidNotChoose() {
+        place(ANTHROPIC, KEY, KEY_ID);
+        choose(CHOSEN);
+        Gateway gateway = gateway(andTheChosen(request -> DOWN), route(List.of(CLAUDE, PLATFORMS), List.of(CLAUDE, CHOSEN)));
+
+        assertThat(answer(gateway)).isEqualTo(new Failed(0, new Usage(3, 0)));
+
+        assertThat(calls).containsOnly(CHOSEN + " with its key").hasSize(3);
+    }
+
+    /** A model it chose that does not take the class of the call is not asked, and neither is another in its place. */
+    @Test
+    void aChosenModelThatDoesNotTakeTheClassIsNotAsked() {
+        place(ANTHROPIC, KEY, KEY_ID);
+        choose(CHOSEN);
+        Gateway gateway = gateway(andTheChosen(request -> DONE), route(List.of(CLAUDE), List.of(CLAUDE, CHOSEN)));
+
+        assertThat(answer(gateway, CALLER, DataClass.INTERNAL)).isEqualTo(new Failed(0, new Usage(0, 0)));
+
+        assertThat(calls).isEmpty();
+    }
+
+    /** A choice counts only for calls the application pays for: without a key of its own it is not even read. */
+    @Test
+    void aChoiceCountsOnlyWithAKeyOfTheApplicationsOwn() {
+        choose(CHOSEN);
+        Gateway gateway = gateway(andTheChosen(request -> DONE), route(List.of(PLATFORMS, CLAUDE), List.of(CHOSEN)));
+
+        assertThat(answer(gateway)).isEqualTo(new Completed(new Usage(5, 2)));
+
+        assertThat(calls).containsExactly(PLATFORMS + " with the platform's key");
+        assertThat(choicesRead).isEmpty();
+    }
+
+    /**
+     * A later region pack may no longer let an application choose a model that it chose. That model answers nothing, and the
+     * log says so; the others it chose do, and with none left the route's models that its key calls, as if it had not chosen.
+     */
+    @Test
+    void aChosenModelThatThePackNoLongerOffersAnswersNothing(CapturedOutput output) {
+        place(ANTHROPIC, KEY, KEY_ID);
+        choose("anthropic/claude-gone", BACKUP);
+        Gateway gateway = gateway(answering(), route(List.of(PLATFORMS, CLAUDE), List.of(CLAUDE, BACKUP)));
+
+        assertThat(answer(gateway)).isEqualTo(new Completed(new Usage(5, 2)));
+        assertThat(calls).containsExactly(BACKUP + " with its key");
+        assertThat(lineWith(output, "The application app_a chose the models")).contains(" WARN ").endsWith("The application app_a"
+                + " chose the models [anthropic/claude-gone, anthropic/claude-backup] for the task chat, of which"
+                + " [anthropic/claude-backup] may answer: the route no longer lets an application choose the others, or the"
+                + " application has no key of its own for them");
+
+        calls.clear();
+        choose("anthropic/claude-gone");
+        assertThat(answer(gateway)).isEqualTo(new Completed(new Usage(5, 2)));
+        assertThat(calls).containsExactly(CLAUDE + " with its key");
+        assertThat(lineWith(output, "of which [] may answer")).endsWith("for them, so the route's models answer");
+    }
+
+    /**
+     * A later region pack may let an application choose no model for the task at all. What it chose answers nothing then,
+     * and is not even read, so it adds no transaction, no way to fail and no line to an answer: the route's models that
+     * its key calls answer.
+     */
+    @Test
+    void aChoiceForATaskThatOffersNoneNowIsNotRead(CapturedOutput output) {
+        place(ANTHROPIC, KEY, KEY_ID);
+        choose(CHOSEN);
+        unreadableChoice = new IllegalStateException("The choice cannot be read");
+        Gateway gateway = gateway(answering(), route(PLATFORMS, CLAUDE));
+
+        assertThat(answer(gateway)).isEqualTo(new Completed(new Usage(5, 2)));
+
+        assertThat(calls).containsExactly(CLAUDE + " with its key");
+        assertThat(choicesRead).isEmpty();
+        assertThat(output.getAll()).doesNotContain("chose the models");
+    }
+
+    /** A chosen model of a provider whose key the application has no more answers nothing either. */
+    @Test
+    void aChosenModelWithoutAKeyForItsProviderAnswersNothing() {
+        place(OTHER, OTHER_KEY, OTHER_KEY_ID);
+        choose(CHOSEN, "other/model");
+        Map<String, RoutingGateway.Model> models = new HashMap<>(andTheChosen(request -> DONE));
+        models.put("other/model", model("other/model", DataClass.INTERNAL, OTHER, request -> DONE));
+        Gateway gateway = gateway(models, route(List.of(PLATFORMS, CLAUDE), List.of(CHOSEN, "other/model")));
+
+        assertThat(answer(gateway)).isEqualTo(new Completed(new Usage(5, 2)));
+
+        assertThat(calls).containsExactly("other/model with its other key");
+    }
+
+    /** A route that lets an application choose a model the gateway was not given stops the role as it starts. */
+    @Test
+    void aRouteLetsAnApplicationChooseOnlyModelsTheGatewayHas() {
+        assertThatThrownBy(() -> gateway(answering(), route(List.of(CLAUDE), List.of(CHOSEN))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("The route of chat names the model anthropic/claude-chosen, which the gateway was not given");
     }
 
     @Test

@@ -6,6 +6,7 @@ import aie.core.gateway.api.ModelKeyChecks;
 import aie.core.gateway.api.ModelSpec;
 import aie.core.metering.api.Budgets;
 import aie.core.metering.api.Metering;
+import aie.core.tenancy.api.ModelChoices;
 import aie.core.tenancy.api.ModelKeys;
 import aie.core.trust.api.Audit;
 import aie.core.trust.api.Checks;
@@ -37,6 +38,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -155,6 +157,8 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     private final Backoff backoff;
     /** Each model's breaker on this instance (M3-12-3), and each key's of each model (point 53-5-3-2). */
     private final Breakers breakers;
+    /** The time of the breakers and of the reads before an answer's first call, in nanoseconds as System.nanoTime. */
+    private final LongSupplier clock;
     /** Where the applications' own keys are read (point 53-5-3-3). */
     private final Keys keys;
     /**
@@ -208,8 +212,8 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     }
 
     /**
-     * A gateway whose breakers tell the time by this clock, in nanoseconds as {@link System#nanoTime}, for tests that may
-     * not wait 30 s (M3-12-3).
+     * A gateway whose breakers, and the reads before an answer's first call, tell the time by this clock, in nanoseconds as
+     * {@link System#nanoTime}, for tests that may not wait 30 s (M3-12-3) or 25 s (point 53-7-2).
      */
     RoutingGateway(Backoff backoff, LongSupplier clock, Map<String, Model> models, Map<String, Route> routes, Checks checks,
             Audit audit, Metering metering, Budgets budgets, TelemetryPort telemetry, int tenantCalls, BooleanSupplier insideTx) {
@@ -237,7 +241,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
             throw new IllegalArgumentException("A tenant may have 1 model call or more under way at once, not " + tenantCalls
                     + " (M3-6-3, T-4)");
         }
-        routes.forEach((task, route) -> route.models().forEach(model -> {
+        routes.forEach((task, route) -> Stream.concat(route.models().stream(), route.choices().stream()).forEach(model -> {
             if (!models.containsKey(model)) {
                 throw new IllegalArgumentException(
                         "The route of " + task + " names the model " + model + ", which the gateway was not given");
@@ -259,6 +263,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         this.insideTx = insideTx;
         this.backoff = backoff;
         this.breakers = new Breakers(clock, this.models.keySet());
+        this.clock = clock;
         this.keys = keys;
         this.tenantKeyProviders = this.keyCheckers.keySet().stream().sorted().toList();
     }
@@ -294,7 +299,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
             throw new IllegalArgumentException("The input check needs the text the end user said");
         }
         boolean ownKeys = paysWithItsOwnKeys(caller);
-        if (!allowsACall(caller, ownKeys, false)) {
+        if (!allowsACall(caller, ownKeys, null)) {
             return new OverBudget();
         }
         if (!hold(caller.tenantId())) {
@@ -371,7 +376,8 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      *
      * <p>The application's own keys come first (point 53-5-3-3): with any, the answer goes to the models that take the
      * class and that one of its keys may call alone, each call with that key, and none of the platform's; the log tells
-     * the keys by their IDs and the models, and with no such model, the answer fails at once, with no call. A call
+     * the keys by their IDs and the models, and with no such model, the answer fails at once, with no call. When the
+     * application chose models for the task, they are the ones, in its order (point 53-7-2), as {@link #preferred} says. A call
      * whose provider refused such a key ends the answer as it ended, with no retry and no other model, once the key's
      * refusal is noted, as {@link #refused} says (point 53-5-4-3-1). A key read as refused, as its refusal was noted
      * before, fails the answer at once, with no call, and the log tells the key by its ID, when its provider refused it
@@ -379,24 +385,27 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * in between, so that the platform pays now where the application's own keys did, or the other way round, the limit
      * of who pays now is asked before any call, and with it spent the answer fails at once, with no call; the log tells
      * why (point 53-6-1). So each answer is measured against the limit of whoever pays for its calls, once, before the
-     * first: its retries and fallbacks are not asked again, as calls under way finish (M3-6 decision 3). The limit is asked
-     * here as the keys are read, for an answer under way, which goes on trying a busy database (ADR-0003).
+     * first: its retries and fallbacks are not asked again, as calls under way finish (M3-6 decision 3). The keys, that
+     * limit and the choice are read for an answer under way, which goes on trying a busy database (ADR-0003), but together
+     * for no longer than one such read may, {@link DatabasePort#UNDER_WAY}, as {@link #readsLeft} says (point 53-7-2).
      */
     private Result answer(Request request, Output output, Route route, Receipt question) {
-        Paying paying = paying(question.caller);
+        long readsFrom = clock.getAsLong();
+        Paying paying = paying(question.caller, readsFrom);
         if (paying.refused()) {
             LOG.warn("No model answers the task {}, as its application pays for its calls with its own key(s), and"
                     + " their provider refused {}: no model is called, with these keys or the platform's, until the"
                     + " application places a key again", request.task(), paying.refusals());
             return new Failed(0, new Usage(0, 0));
         }
-        if (paying.own() != question.ownKeys && !allowsACall(question.caller, paying.own(), true)) {
+        if (paying.own() != question.ownKeys && !allowsACall(question.caller, paying.own(), readsLeft(readsFrom))) {
             LOG.warn("No model answers the task {}, as its application's own keys changed after its question was checked,"
                     + " so that {} would pay for its calls now, and that limit is spent: no model is called", request.task(),
                     paying.own() ? "the tenant, with the application's own key(s)," : "the platform");
             return new Failed(0, new Usage(0, 0));
         }
-        List<String> candidates = paying.usable(taking(route, request.dataClass()));
+        List<String> candidates = paying.usable(taking(preferred(request.task(), route, question.caller, paying, readsFrom),
+                request.dataClass()));
         if (paying.own()) {
             if (candidates.isEmpty()) {
                 LOG.warn("No model answers the task {}, as its application pays for its calls with its own key(s) {}, and no"
@@ -939,14 +948,14 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     /**
      * Who pays for an answer's calls (point 53-5-3-3): the application's own key for each provider it placed one for among
      * those the gateway reads, read once before the answer: opened, or refused by its provider, which is not opened
-     * (point 53-5-4-3-2). Each read happens in its own transaction; one that fails reaches the caller, and no model is
-     * asked.
+     * (point 53-5-4-3-2). Each read happens in its own transaction, within the time {@link #readsLeft} leaves; one that
+     * fails reaches the caller, and no model is asked.
      */
-    private Paying paying(Caller caller) {
+    private Paying paying(Caller caller, long readsFrom) {
         Map<String, ModelKeys.Opened> opened = new TreeMap<>();
         Map<String, ModelKeys.Refused> refused = new TreeMap<>();
         for (String provider : tenantKeyProviders) {
-            keys.read(caller.tenantId(), caller.applicationId(), provider).ifPresent(key -> {
+            keys.read(caller.tenantId(), caller.applicationId(), provider, readsLeft(readsFrom)).ifPresent(key -> {
                 switch (key) {
                     case ModelKeys.Opened open -> opened.put(provider, open);
                     case ModelKeys.Refused refusal -> refused.put(provider, refusal);
@@ -954,6 +963,18 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
             });
         }
         return new Paying(opened, refused);
+    }
+
+    /**
+     * How long a read before an answer's first call may go on trying a busy database: what is left of {@link
+     * DatabasePort#UNDER_WAY} since the first, by the gateway's clock, so that the reads take no longer together than one
+     * may alone, however many there are (point 53-7-2): a key for each provider, the limit of who pays and the choice. Once
+     * it is used up, a read still tries once, if a connection is free at once, and not again. A try that has begun runs its
+     * course, and the answer reads its history and writes its first audit record with times of their own, so this keeps
+     * the reads from adding up, not the answer within its lease.
+     */
+    private Duration readsLeft(long readsFrom) {
+        return Duration.ofNanos(Math.max(0, DatabasePort.UNDER_WAY.toNanos() - (clock.getAsLong() - readsFrom)));
     }
 
     /**
@@ -1026,12 +1047,35 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     }
 
     /**
-     * The models of the route that take this class, in its order of preference (blueprint 8.2, M3-3-2): the first answers,
-     * and the others are its fallbacks, in that order (M3-12-1). A request's class is never above the task's ceiling, so
-     * there is always one.
+     * The models an answer may go to, first choice first: the route's, or, when the application pays for its own calls,
+     * those it chose for the task (point 53-7-2). A model it chose counts while the route still lets an application choose
+     * it and one of its keys calls it; the log tells when one does not. When the route lets it choose none now, its choice
+     * counts for nothing and is not read: a read would add a transaction and a way to fail to each answer, and a line to
+     * the log on each that the tenant could neither see nor stop, as the task offers nothing to choose then. When none is
+     * left, or it chose none, they are the route's, so that a later region pack without a model does not leave an
+     * application that chose it with no answers.
      */
-    private List<String> taking(Route route, DataClass dataClass) {
-        return route.models().stream().filter(model -> models.get(model).maxDataClass().compareTo(dataClass) >= 0).toList();
+    private List<String> preferred(String task, Route route, Caller caller, Paying paying, long readsFrom) {
+        if (!paying.own() || route.choices().isEmpty()) {
+            return route.models();
+        }
+        List<String> chosen = keys.chosen(caller.tenantId(), caller.applicationId(), task, readsLeft(readsFrom));
+        List<String> left = paying.usable(chosen.stream().filter(route.choices()::contains).toList());
+        if (left.size() < chosen.size()) {
+            LOG.warn("The application {} chose the models {} for the task {}, of which {} may answer: the route no longer lets"
+                    + " an application choose the others, or the application has no key of its own for them{}",
+                    caller.applicationId(), chosen, task, left, left.isEmpty() ? ", so the route's models answer" : "");
+        }
+        return left.isEmpty() ? route.models() : left;
+    }
+
+    /**
+     * Those of the models that take this class, in the same order of preference (blueprint 8.2, M3-3-2): the first answers,
+     * and the others are its fallbacks, in that order (M3-12-1). A request's class is never above the task's ceiling, so
+     * of a route's models there is always one.
+     */
+    private List<String> taking(List<String> preferred, DataClass dataClass) {
+        return preferred.stream().filter(model -> models.get(model).maxDataClass().compareTo(dataClass) >= 0).toList();
     }
 
     /**
@@ -1065,16 +1109,15 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * for the calls with its own keys (point 53-6-1, ADR-0002 decision 7), or else the tenant's budget with the platform.
      * When it may not, the log tells whose limit it is, the month and the sums.
      *
-     * @param underWay whether an answer under way asks, which goes on trying a busy database (ADR-0003), where a question
-     *     that comes is turned away (point 82)
+     * @param underWay for an answer under way, how long it goes on trying a busy database (ADR-0003); or null for a
+     *     question that comes, which a busy database turns away (point 82)
      */
-    private boolean allowsACall(Caller caller, boolean ownKeys, boolean underWay) {
+    private boolean allowsACall(Caller caller, boolean ownKeys, Duration underWay) {
         String tenantId = caller.tenantId();
         String applicationId = caller.applicationId();
         Budgets.Standing standing;
-        if (underWay) {
-            standing = ownKeys ? budgets.ownKeys(tenantId, applicationId, DatabasePort.UNDER_WAY)
-                    : budgets.standing(tenantId, DatabasePort.UNDER_WAY);
+        if (underWay != null) {
+            standing = ownKeys ? budgets.ownKeys(tenantId, applicationId, underWay) : budgets.standing(tenantId, underWay);
         } else {
             standing = ownKeys ? budgets.ownKeys(tenantId, applicationId) : budgets.standing(tenantId);
         }
@@ -1392,7 +1435,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         /** No application has a key of its own: every call goes with the platform's key, so no refusal is noted. */
         Keys NONE = new Keys() {
             @Override
-            public Optional<ModelKeys.InUse> read(String tenantId, String applicationId, String provider) {
+            public Optional<ModelKeys.InUse> read(String tenantId, String applicationId, String provider, Duration trying) {
                 return Optional.empty();
             }
 
@@ -1409,12 +1452,13 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
 
         /**
          * The application's key in use for the provider, with its ID, or empty when it has none: opened, or, once its
-         * provider refused it, only how it was refused, as it is not opened (point 53-5-4-3-2): {@link ModelKeys#read}.
+         * provider refused it, only how it was refused, as it is not opened (point 53-5-4-3-2): {@link
+         * ModelKeys#read(String, String, String, Duration)}, going on trying a busy database for as long as {@code trying}.
          *
          * @throws RuntimeException when it cannot be read, such as a key that the master key does not open; the message
          *     never holds the key
          */
-        Optional<ModelKeys.InUse> read(String tenantId, String applicationId, String provider);
+        Optional<ModelKeys.InUse> read(String tenantId, String applicationId, String provider, Duration trying);
 
         /**
          * The providers that the application has a key in use for, refused ones included, none of them opened (point
@@ -1433,13 +1477,25 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
          */
         boolean markRefused(String tenantId, String applicationId, String modelKeyId, int status);
 
-        /** The tenancy module's keys, as the gateway reads them and notes their refusals. */
-        static Keys of(ModelKeys keys) {
+        /**
+         * The models that the application chose for the task, first choice first, or nothing when it chose none (point
+         * 53-7-2): {@link ModelChoices#chosen(String, String, String, Duration)}, going on trying a busy database for as
+         * long as {@code trying}. It is asked only for an answer that goes with the application's own keys.
+         *
+         * @throws RuntimeException when they cannot be read
+         */
+        default List<String> chosen(String tenantId, String applicationId, String task, Duration trying) {
+            return List.of();
+        }
+
+        /** The tenancy module's keys, as the gateway reads them and notes their refusals, and the applications' choices. */
+        static Keys of(ModelKeys keys, ModelChoices choices) {
             Objects.requireNonNull(keys, "The gateway reads the applications' own keys from the tenancy module's");
+            Objects.requireNonNull(choices, "The gateway reads the applications' choices of models from the tenancy module's");
             return new Keys() {
                 @Override
-                public Optional<ModelKeys.InUse> read(String tenantId, String applicationId, String provider) {
-                    return keys.read(tenantId, applicationId, provider);
+                public Optional<ModelKeys.InUse> read(String tenantId, String applicationId, String provider, Duration trying) {
+                    return keys.read(tenantId, applicationId, provider, trying);
                 }
 
                 @Override
@@ -1450,6 +1506,11 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
                 @Override
                 public boolean markRefused(String tenantId, String applicationId, String modelKeyId, int status) {
                     return keys.markRefused(tenantId, applicationId, modelKeyId, status);
+                }
+
+                @Override
+                public List<String> chosen(String tenantId, String applicationId, String task, Duration trying) {
+                    return choices.chosen(tenantId, applicationId, task, trying);
                 }
             };
         }

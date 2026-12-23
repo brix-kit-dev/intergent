@@ -5,6 +5,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import aie.core.gateway.api.ModelSpec;
 import aie.core.gateway.internal.Prompt;
 import aie.core.gateway.internal.Route;
+import aie.core.tenancy.api.ModelChoices;
 import aie.core.trust.api.CheckMode;
 import aie.core.trust.api.DataClass;
 import java.io.IOException;
@@ -300,11 +301,16 @@ final class RegionPacks {
                 throw new IllegalArgumentException(what + ": silence_seconds must be a whole number of at least " + LEAST_SILENCE
                         + ", as a sound model takes a few seconds, not " + silence);
             }
-            int longest = number / (names.size() - 1 + Route.LAST_ONE_WAITS);
+            // An answer goes along the route's models, or along those that an application chose (point 53-7-2): up to
+            // ModelChoices.MOST, and no more than the route offers. The longer of the two takes the time.
+            int mayChoose = Math.min(choices.size(), ModelChoices.MOST);
+            int chain = Math.max(names.size(), mayChoose);
+            int longest = number / (chain - 1 + Route.LAST_ONE_WAITS);
             if (most > longest) {
                 throw new IllegalArgumentException(what + ": silence_seconds can be " + longest + " at most, as timeout_seconds must"
-                        + " leave each model its turn after the silent ones before it, and the last one three times as long, not "
-                        + most);
+                        + " leave each model its turn after the silent ones before it" + (choices.isEmpty() ? ""
+                        : ", of the route's or of up to " + mayChoose + " that an application chose")
+                        + ", and the last one three times as long, not " + most);
             }
             CheckMode checks = CheckMode.fromWireName(text(route.get("checks"), what + ": checks")).orElseThrow(
                     () -> new IllegalArgumentException(what + ": checks must be sentence, full or input, not " + route.get("checks")));

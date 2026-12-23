@@ -88,6 +88,8 @@ class ModelsTest {
     private static final String GPT = "openai/gpt-6-luna";
     /** jp's first fallback for customer chat, behind Anthropic's API (M3-9-3). */
     private static final String CLAUDE = "anthropic/claude-haiku-5-5";
+    /** Claude's larger model, which only an application with its own key may choose (point 53-7-1). */
+    private static final String SONNET = "anthropic/claude-sonnet-5-5";
     /** jp's second fallback for customer chat (M3-12-1). */
     private static final String GPT_FALLBACK = "openai/gpt-5.6-luna";
     /** The dev pack's fallback for the stand-in (M3-12-1). */
@@ -119,17 +121,19 @@ class ModelsTest {
 
     /**
      * M3-11-2: only a model that a route uses gets an adapter that calls it, so the dev pack, which has jp's OpenAI models
-     * and Claude (M3-9-3) but routes nothing to them, needs none of their keys. Its stand-in and the stand-in's fallback
-     * each get one of their own (M3-12-1). Claude, which a tenant may pay for, gets one that only checks the keys that
-     * applications bring, so dev needs its address, and only that (point 53-4-2-1).
+     * but routes nothing to them, needs none of their keys. Its stand-in and the stand-in's fallback each get one of their
+     * own (M3-12-1). Each Claude, which an application may choose (point 53-7-2), gets one without the platform's key, which
+     * checks the keys that applications bring too, so dev needs its address, and only that (point 53-4-2-1).
      */
     @Test
     void onlyTheModelsThatTheRoutesUseGetAnAdapter() {
         try (Models.Adapters adapters = Models.adapters(DEV, TestApi.DEV_SETTINGS, TestApi.NO_SECRETS)) {
             assertThat(DEV.models()).containsKeys(FakeModel.MODEL, FAKE_BACKUP, GPT, CLAUDE, GPT_FALLBACK);
-            assertThat(adapters.byModel()).containsOnlyKeys(FakeModel.MODEL, FAKE_BACKUP);
-            assertThat(adapters.byModel().values()).hasOnlyElementsOfType(FakeModel.class).doesNotHaveDuplicates();
-            assertThat(adapters.keyCheckers()).containsOnlyKeys("anthropic");
+            assertThat(adapters.byModel()).containsOnlyKeys(FakeModel.MODEL, FAKE_BACKUP, CLAUDE, SONNET);
+            assertThat(adapters.byModel().values()).doesNotHaveDuplicates();
+            assertThat(List.of(adapters.byModel().get(FakeModel.MODEL), adapters.byModel().get(FAKE_BACKUP)))
+                    .hasOnlyElementsOfType(FakeModel.class);
+            assertThat(adapters.keyCheckers()).containsOnly(Map.entry("anthropic", (ModelPort.KeyChecker) adapters.byModel().get(CLAUDE)));
         }
     }
 
@@ -230,7 +234,8 @@ class ModelsTest {
             Result result = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, "Hello")), () -> false,
                     DataClass.PUBLIC, hello(gateway), "msg_1"), pieces::add);
 
-            assertThat(adapters.byModel()).containsOnlyKeys(GPT, CLAUDE, GPT_FALLBACK);
+            // Sonnet too, which an application with its own key may choose (point 53-7-2).
+            assertThat(adapters.byModel()).containsOnlyKeys(GPT, CLAUDE, GPT_FALLBACK, SONNET);
             assertThat(adapters.byModel().get(GPT)).isInstanceOf(OpenAiModel.class);
             assertThat(adapters.byModel().get(CLAUDE)).isInstanceOf(AnthropicModel.class);
             assertThat(adapters.byModel().get(GPT_FALLBACK)).isInstanceOf(OpenAiModel.class);
@@ -392,9 +397,9 @@ class ModelsTest {
                         ? Optional.of(new ModelKeys.Opened("mkey_placed", ModelKey.of(tenantKey))) : Optional.empty(), new ArrayList<>());
         RoutingGateway.Keys keys = new RoutingGateway.Keys() {
             @Override
-            public Optional<ModelKeys.InUse> read(String tenant, String application, String provider) {
+            public Optional<ModelKeys.InUse> read(String tenant, String application, String provider, Duration trying) {
                 read.add(tenant + "/" + application + "/" + provider);
-                return placed.read(tenant, application, provider);
+                return placed.read(tenant, application, provider, trying);
             }
 
             @Override
@@ -652,11 +657,11 @@ class ModelsTest {
     }
 
     /**
-     * Point 53-4-2-1: the dev pack routes nothing to its Claude, which a tenant may pay for, so the adapter that checks a
-     * tenant's key for anthropic is one of its own, made with the deployment's address alone. It checks keys there, as a
-     * routed adapter would, with the key it is given and no other; it calls the model only with a key that the call goes
-     * with, and then with the pack's options (point 53-5-1); and it holds the library's timer until the adapters are
-     * closed, which the test sees while it still holds them.
+     * Point 53-4-2-1: the dev pack routes nothing to its Claude, which an application with its own key may choose (point
+     * 53-7-2), so the adapter that checks a tenant's key for anthropic was made with the deployment's address alone. It
+     * checks keys there, as a routed adapter would, with the key it is given and no other; it calls the model only with a
+     * key that the call goes with, and then with the pack's options (point 53-5-1); and it holds the library's timer until
+     * the adapters are closed, which the test sees while it still holds them.
      */
     @Test
     void aProviderWhoseModelsNoRouteCallsChecksKeysWithAnAdapterOfItsOwn() throws IOException, InterruptedException {
@@ -672,10 +677,10 @@ class ModelsTest {
             made.removeAll(before);
             ModelPort.KeyChecker checker = adapters.keyCheckers().get("anthropic");
 
-            assertThat(adapters.byModel()).containsOnlyKeys(FakeModel.MODEL, FAKE_BACKUP);
+            assertThat(adapters.byModel()).containsOnlyKeys(FakeModel.MODEL, FAKE_BACKUP, CLAUDE, SONNET);
             assertThat(adapters.keyCheckers()).containsOnlyKeys("anthropic");
-            assertThat(checker).isInstanceOf(AnthropicModel.class);
-            assertThat(made).hasSize(1);
+            assertThat(checker).isInstanceOf(AnthropicModel.class).isSameAs(adapters.byModel().get(CLAUDE));
+            assertThat(made).as("one for each Claude").hasSize(2);
             assertThat(checker.checkKey(taken, Duration.ofSeconds(5))).isEqualTo(new ModelPort.KeyTaken());
             assertThat(checker.checkKey(refused, Duration.ofSeconds(5))).isInstanceOf(ModelPort.KeyRefused.class);
             assertThatThrownBy(() -> ((ModelPort) checker).generate(new ModelPort.Request(CLAUDE, "Be brief.",
@@ -883,7 +888,7 @@ class ModelsTest {
         Set<Thread> made = new HashSet<>(TestApi.libraryTimers());
         made.removeAll(before);
 
-        assertThat(made).hasSize(3);
+        assertThat(made).as("one for each model that a route calls or lets choose").hasSize(4);
         adapters.close();
         assertThat(TestApi.allEnd(made)).isTrue();
 
@@ -1132,7 +1137,7 @@ class ModelsTest {
         Map<String, ModelKeys.Refusal> noted = new ConcurrentHashMap<>();
         return new RoutingGateway.Keys() {
             @Override
-            public Optional<ModelKeys.InUse> read(String tenantId, String applicationId, String provider) {
+            public Optional<ModelKeys.InUse> read(String tenantId, String applicationId, String provider, Duration trying) {
                 return placed.key(tenantId, applicationId, provider).map(key -> {
                     ModelKeys.Refusal refusal = noted.get(tenantId + "/" + applicationId + " " + key.modelKeyId());
                     return refusal == null ? key : new ModelKeys.Refused(key.modelKeyId(), refusal);
@@ -1152,6 +1157,67 @@ class ModelsTest {
                         new ModelKeys.Refusal(Instant.now(), status)) == null;
             }
         };
+    }
+
+    /**
+     * Point 53-7-2 with jp's pack: an application that placed its own Anthropic key and chose Sonnet is answered by Sonnet
+     * with that key, as the pack sets it, though no route of the platform's uses it. The adapter for it was made with the
+     * address alone, so that the platform's key cannot reach it.
+     */
+    @Test
+    void anApplicationThatChoseSonnetIsAnsweredByItWithItsOwnKey() throws IOException {
+        RegionPack jp = RegionPacks.read("jp");
+        JsonMapper json = JsonMapper.builder().build();
+        String tenantKey = FakeModelKeys.anthropic(5372);
+        RoutingGateway.Keys placed = keys((tenant, application, provider) -> provider.equals("anthropic")
+                ? Optional.of(new ModelKeys.Opened("mkey_placed", ModelKey.of(tenantKey))) : Optional.empty(), new ArrayList<>());
+        RoutingGateway.Keys chose = new RoutingGateway.Keys() {
+            @Override
+            public Optional<ModelKeys.InUse> read(String tenant, String application, String provider, Duration trying) {
+                return placed.read(tenant, application, provider, trying);
+            }
+
+            @Override
+            public Set<String> providersInUse(String tenant, String application) {
+                return placed.providersInUse(tenant, application);
+            }
+
+            @Override
+            public boolean markRefused(String tenant, String application, String modelKeyId, int status) {
+                return placed.markRefused(tenant, application, modelKeyId, status);
+            }
+
+            @Override
+            public List<String> chosen(String tenant, String application, String task, Duration trying) {
+                return List.of(SONNET);
+            }
+        };
+        List<Metering.Use> metered = new ArrayList<>();
+        try (StandInOpenAi api = new StandInOpenAi();
+                StandInAnthropic claude = new StandInAnthropic();
+                Models.Adapters adapters = adapters(jp, settings(api.baseUrl(), base64(KEY), claude.baseUrl(), base64(CLAUDE_KEY)))) {
+            Gateway gateway = Models.gateway(jp, adapters, chose, (entry, content) -> { }, metered::add, TestApi.WITHIN_BUDGET,
+                    TestApi.TELEMETRY, TestApi.TENANT_CALLS, () -> false);
+
+            Result result = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, "Hello")), () -> false,
+                    DataClass.PUBLIC, hello(gateway), "msg_1"), piece -> { });
+
+            assertThat(result).isEqualTo(new Completed(new Usage(StandInAnthropic.INPUT_TOKENS, StandInAnthropic.OUTPUT_TOKENS)));
+            assertThat(claude.received()).singleElement().satisfies(request -> {
+                assertThat(tenantKey.equals(request.apiKey())).as("Sonnet was called with the application's key").isTrue();
+                assertThat(request.authorization()).isNull();
+                assertThat(json.readTree(request.body()).get("model").asString()).isEqualTo("claude-sonnet-5-5");
+                assertThat(json.readTree(request.body()).get("thinking").get("type").asString()).isEqualTo("between_tools");
+            });
+            assertThat(api.received()).isEmpty();
+            assertThat(metered).extracting(Metering.Use::model, Metering.Use::paidBy, Metering.Use::cost)
+                    .containsExactly(tuple(SONNET, Metering.Payer.TENANT, new BigDecimal("0.000180")));
+
+            assertThatThrownBy(() -> adapters.byModel().get(SONNET).generate(new ModelPort.Request(SONNET, "Be brief.",
+                    List.of(new ModelPort.Turn(ModelPort.Role.USER, "Hi")), Duration.ofSeconds(5), () -> false, null), piece -> { }))
+                    .as("no key of the platform's is there to call it with").isInstanceOf(IllegalStateException.class);
+            assertThat(claude.received()).hasSize(1);
+        }
     }
 
     /** The gateway's receipt for "Hello", as a request for it needs (M3-4-1). */

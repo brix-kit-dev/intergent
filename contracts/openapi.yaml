@@ -34,6 +34,8 @@ tags:
     description: What an application's model calls used and cost.
   - name: model-keys
     description: An application's own API keys at the model providers.
+  - name: model-choices
+    description: Which models answer an application that brings its own keys.
 security:
   - apiKey: []
 
@@ -658,6 +660,114 @@ paths:
         "429":
           $ref: "#/components/responses/RateLimited"
 
+  /v1/model-choices:
+    parameters:
+      - $ref: "#/components/parameters/EngineVersion"
+      - $ref: "#/components/parameters/Traceparent"
+      - $ref: "#/components/parameters/OnBehalfOf"
+    get:
+      operationId: listModelChoices
+      summary: Read, for each task, the models the application may choose and those it chose.
+      description: |
+        One item for each task that the cell's region lets an application choose models for.
+      tags: [model-choices]
+      x-callers: [server]
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page of tasks, in the order of their names.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelChoiceList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /v1/model-choices/{task}:
+    parameters:
+      - $ref: "#/components/parameters/EngineVersion"
+      - $ref: "#/components/parameters/Traceparent"
+      - $ref: "#/components/parameters/OnBehalfOf"
+      - $ref: "#/components/parameters/Task"
+    get:
+      operationId: getModelChoice
+      summary: Read the models the application may choose for a task and those it chose.
+      description: |
+        A task that the cell's region lets no application choose models for is `not_found`.
+      tags: [model-choices]
+      x-callers: [server]
+      responses:
+        "200":
+          description: The models to choose from, and the chosen ones.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelChoice"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    put:
+      operationId: putModelChoice
+      summary: Choose the models that answer the application's task, first choice first.
+      description: |
+        The choice counts for the answers that start after it, while the application has its own key in use for the
+        models' provider. Its answers then go to the chosen models alone, in this order: the later ones answer when one
+        before fails before anything of its answer went out. Each of the models must be one of `available`, and the
+        application must have its own key for the provider of each, placed before (`PUT /v1/model-keys/{provider}`), or
+        the request is `invalid_request`. A new choice replaces the one before.
+
+        An application that removes its keys is answered as one that never chose. Its choice stays, and counts again
+        once it places a key.
+      tags: [model-choices]
+      x-callers: [server]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutModelChoiceRequest"
+      responses:
+        "200":
+          description: The models to choose from, and the chosen ones.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelChoice"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
 # Every SSE event by name. The SSE `event` field holds the name and `data` holds the JSON payload.
 # Each event has an increasing SSE `id`, and every message ends with exactly one ending event.
 x-stream-events:
@@ -810,6 +920,12 @@ components:
       required: true
       schema:
         $ref: "#/components/schemas/Provider"
+    Task:
+      name: task
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/Task"
 
   headers:
     RequestId:
@@ -953,6 +1069,12 @@ components:
       pattern: "^[a-z][a-z0-9-]{0,31}$"
       maxLength: 32
       example: anthropic
+    Task:
+      type: string
+      description: A task of the engine, such as `customer_chat`, which answers a message.
+      pattern: "^[a-z][a-z0-9_]{0,63}$"
+      maxLength: 64
+      example: customer_chat
     EndUserId:
       type: string
       pattern: "^eu_[0-9A-Za-z]+$"
@@ -1474,6 +1596,66 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ModelKey"
+        next_cursor:
+          type: [string, "null"]
+          description: Pass it as `cursor` for the next page. `null` on the last page.
+
+    PutModelChoiceRequest:
+      type: object
+      required: [models]
+      properties:
+        models:
+          type: array
+          description: |
+            The chosen models by their IDs, 1 to 3 of `available`, each once. The first answers, and the others take
+            over in their order when one before fails.
+          minItems: 1
+          maxItems: 3
+          items:
+            type: string
+          example: [anthropic/claude-sonnet-5-5, anthropic/claude-haiku-5-5]
+
+    ModelChoice:
+      type: object
+      description: The models that may answer a task for an application with its own keys, and those it chose.
+      required: [task, available, chosen]
+      properties:
+        task:
+          $ref: "#/components/schemas/Task"
+        available:
+          type: array
+          description: The models the application may choose from, by the cell's region.
+          items:
+            $ref: "#/components/schemas/AvailableModel"
+        chosen:
+          type: array
+          description: |
+            The models the application chose, first choice first; empty until it chooses. One that it chose before and
+            that is no longer `available` answers nothing; with none left, the application is answered as one that never
+            chose.
+          items:
+            type: string
+          example: [anthropic/claude-sonnet-5-5]
+
+    AvailableModel:
+      type: object
+      required: [model, provider]
+      properties:
+        model:
+          type: string
+          description: The model's ID, as `GET /v1/usage` names it too.
+          example: anthropic/claude-sonnet-5-5
+        provider:
+          $ref: "#/components/schemas/Provider"
+
+    ModelChoiceList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelChoice"
         next_cursor:
           type: [string, "null"]
           description: Pass it as `cursor` for the next page. `null` on the last page.

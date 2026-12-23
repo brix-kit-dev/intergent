@@ -1,6 +1,7 @@
 package aie.core.tenancy.api;
 
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -28,7 +29,11 @@ public interface ModelKeys {
      */
     PlacedKey place(Owner caller, String provider, ModelKey key, String attestedVersion);
 
-    /** Removes the caller's key for a provider and wipes it. Returns false when the application has none in use. */
+    /**
+     * Removes the caller's key for a provider and wipes it. Returns false when the application has none in use. With no
+     * key left in use, the models it chose count no more (point 53-7-2), and the log tells so when it chose any, as a read
+     * after the removal is kept finds: the removal stands whether that read works or not.
+     */
     boolean remove(Owner caller, String provider);
 
     /** The caller's keys in use, by provider, without the keys themselves, each with its refusal when it has one. */
@@ -44,6 +49,15 @@ public interface ModelKeys {
      * @throws IllegalStateException for a key that does not open with the master key; the message never holds the key
      */
     Optional<InUse> read(String tenantId, String applicationId, String provider);
+
+    /**
+     * As {@link #read(String, String, String)}, going on trying a busy database for as long as {@code trying}; with nothing
+     * left, it tries once, if a connection is free at once. The gateway's reads before an answer's first call share one such
+     * time (point 53-7-2). A store that does not wait reads as the other does.
+     */
+    default Optional<InUse> read(String tenantId, String applicationId, String provider, Duration trying) {
+        return read(tenantId, applicationId, provider);
+    }
 
     /**
      * The providers that the application has a key in use for, refused ones included, without opening any: whether its calls

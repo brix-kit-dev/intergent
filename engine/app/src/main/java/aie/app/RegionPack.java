@@ -2,6 +2,7 @@ package aie.app;
 
 import aie.core.gateway.api.ModelSpec;
 import aie.core.gateway.internal.Route;
+import aie.core.tenancy.api.ModelOffers;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -58,6 +59,21 @@ record RegionPack(String region, Map<String, ModelSpec> models, Map<String, Map<
                 .forEach(model -> byProvider.computeIfAbsent(model.adapter(), provider -> new ArrayList<>()).add(model.id()));
         byProvider.replaceAll((provider, ids) -> List.copyOf(ids));
         return byProvider;
+    }
+
+    /**
+     * The models that an application with its own key may choose for each task, by the choices of its route, each with the
+     * provider whose key calls it (ADR-0002 decision 1, point 53-7-2), by the tasks in the order of their names. A task with
+     * none to choose is not there.
+     */
+    Map<String, List<ModelOffers.Offer>> offers() {
+        Map<String, List<ModelOffers.Offer>> offers = new TreeMap<>();
+        routes.forEach((task, route) -> {
+            if (!route.choices().isEmpty()) {
+                offers.put(task, route.choices().stream().map(model -> new ModelOffers.Offer(model, models.get(model).adapter())).toList());
+            }
+        });
+        return offers;
     }
 
     /** A model's deployment: its ID up to the first /, or the whole ID when it has none, as the stand-in's fake does. */

@@ -17,8 +17,10 @@ import aie.core.tenancy.api.Applications;
 import aie.core.tenancy.api.EndUsers;
 import aie.core.tenancy.api.IdempotencyKeys;
 import aie.core.tenancy.api.LowerTenants;
+import aie.core.tenancy.api.ModelChoices;
 import aie.core.tenancy.api.ModelKeyProviders;
 import aie.core.tenancy.api.ModelKeys;
+import aie.core.tenancy.api.ModelOffers;
 import aie.core.tenancy.api.SessionTokens;
 import aie.core.tenancy.api.SiteKeyLookup;
 import aie.core.tenancy.internal.DatabaseApiKeyLookup;
@@ -27,6 +29,7 @@ import aie.core.tenancy.internal.DatabaseApplications;
 import aie.core.tenancy.internal.DatabaseEndUsers;
 import aie.core.tenancy.internal.DatabaseIdempotencyKeys;
 import aie.core.tenancy.internal.DatabaseLowerTenants;
+import aie.core.tenancy.internal.DatabaseModelChoices;
 import aie.core.tenancy.internal.DatabaseModelKeys;
 import aie.core.tenancy.internal.DatabaseSiteKeyLookup;
 import aie.core.trust.api.TaskGate;
@@ -146,7 +149,8 @@ class ApiRole {
             // The keys that applications place are those the gateway reads before their answers (point 53-5-3-3), and
             // whose refusals it notes (point 53-5-4-3).
             ModelKeys modelKeys = new DatabaseModelKeys(database, modelKeysMasterKey, previousModelKeysMasterKey);
-            RoutingGateway gateway = Models.gateway(pack, adapters, RoutingGateway.Keys.of(modelKeys),
+            ModelChoices modelChoices = new DatabaseModelChoices(database);
+            RoutingGateway gateway = Models.gateway(pack, adapters, RoutingGateway.Keys.of(modelKeys, modelChoices),
                     new DatabaseAudit(database, auditMasterKey), new DatabaseMetering(database),
                     new DatabaseBudgets(database, pack.policy().timeZone(), defaultBudget, Clock.systemUTC()),
                     telemetry, tenantCalls, database::insideTx);
@@ -159,6 +163,8 @@ class ApiRole {
                 context.registerBean(ApiKeyManagement.class, () -> new DatabaseApiKeyManagement(database));
                 context.registerBean(ModelKeys.class, () -> modelKeys);
                 context.registerBean(ModelKeyProviders.class, () -> pack.tenantKeyProviders()::contains);
+                context.registerBean(ModelChoices.class, () -> modelChoices);
+                context.registerBean(ModelOffers.class, () -> pack::offers);
                 context.registerBean(IdempotencyKeys.class, () -> new DatabaseIdempotencyKeys(database));
                 context.registerBean(LowerTenants.class, () -> new DatabaseLowerTenants(database));
                 context.registerBean(EndUsers.class, () -> new DatabaseEndUsers(database));

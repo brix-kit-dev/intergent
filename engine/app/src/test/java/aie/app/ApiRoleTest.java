@@ -628,6 +628,44 @@ class ApiRoleTest {
     }
 
     /**
+     * Point 53-7-2 on the real database and the role's own gateway, with the tests' pack, which routes customer chat to the
+     * stand-ins alone and lets an application choose Claude: once an application has placed its own key and chosen Sonnet,
+     * Sonnet answers it with that key, on the tenant's account. Before it placed a key it could choose nothing, and with
+     * the key removed the platform answers again, though the choice stays.
+     */
+    @Test
+    void anApplicationIsAnsweredByTheModelItChose() throws Exception {
+        Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
+        String tenant = provisioning.createTenant("jp1", null);
+        String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "public")).key();
+        String modelKey = FakeModelKeys.anthropic(5372);
+        String sonnet = "{\"models\":[\"anthropic/claude-sonnet-5-5\"]}";
+        String id = JSON.readValue(startConversation(key, "chosen-1", "{\"external_user_id\":\"host-user-1\"}").body(),
+                Conversation.class).getId();
+        int before = claude.received().size();
+
+        assertThat(modelKeys("PUT", "/v1/model-choices/customer_chat", key, sonnet).statusCode()).isEqualTo(400);
+        assertThat(modelKeys("PUT", "/v1/model-keys/anthropic", key, placing(modelKey)).statusCode()).isEqualTo(200);
+        HttpResponse<String> chosen = modelKeys("PUT", "/v1/model-choices/customer_chat", key, sonnet);
+        Message answered = JSON.readValue(sendMessage(key, "chosen-2", id, "{\"text\":\"Hello\"}").body(), Message.class);
+        assertThat(modelKeys("DELETE", "/v1/model-keys/anthropic", key, null).statusCode()).isEqualTo(204);
+        Message platforms = JSON.readValue(sendMessage(key, "chosen-3", id, "{\"text\":\"[fake pieces=1 delay=1ms] Hello\"}").body(), Message.class);
+
+        assertThat(chosen.statusCode()).as(chosen.body()).isEqualTo(200);
+        assertThat(answered.getStatus()).as(String.valueOf(answered.getCode())).isEqualTo("completed");
+        assertThat(answered.getText()).isEqualTo(String.join("", StandInAnthropic.PIECES));
+        assertThat(claude.received().subList(before, claude.received().size())).filteredOn(request -> request.path().equals("/v1/messages"))
+                .singleElement().satisfies(request -> {
+                    assertThat(modelKey.equals(request.apiKey())).as("called with the application's key").isTrue();
+                    assertThat(request.body()).contains("\"claude-sonnet-5-5\"");
+                });
+        assertThat(platforms.getStatus()).isEqualTo("completed");
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT concat_ws(' ', model, paid_by) FROM engine.metering_usage WHERE tenant_id = '"
+                + tenant + "' ORDER BY created_at")).containsExactly("anthropic/claude-sonnet-5-5 tenant", "fake platform");
+        assertThat(modelKeys("GET", "/v1/model-choices/customer_chat", key, null).body()).contains("\"chosen\":[\"anthropic/claude-sonnet-5-5\"]");
+    }
+
+    /**
      * Point 53-6-1 on the real database and the role's own gateway: an application that placed its own key is held to its own
      * monthly limit and not to its tenant's budget with the platform, and an application without one the other way round.
      * Either limit reached is 402 budget_exceeded, and nothing is stored. The tests' pack has no model that a tenant's key
@@ -2724,8 +2762,9 @@ class ApiRoleTest {
 
     /**
      * M3-11-2: an api of the jp pack makes the adapters of OpenAI's models, its route's first and its second fallback
-     * (M3-12-1), and of Claude, its first fallback (M3-9-3), and closes them as it closes, after its answers have ended,
-     * so the thread that each adapter holds ends with the api.
+     * (M3-12-1), of Claude, its first fallback (M3-9-3), and of Sonnet, which only an application with its own key may
+     * choose (point 53-7-2), and closes them as it closes, after its answers have ended, so the thread that each adapter
+     * holds ends with the api.
      */
     @Test
     void theApiClosesItsModelAdaptersAsItCloses() throws InterruptedException {
@@ -2740,14 +2779,16 @@ class ApiRoleTest {
             made.removeAll(before);
 
             Map<String, ModelPort> adapters = jp.getBean(Models.Adapters.class).byModel();
-            assertThat(adapters).containsOnlyKeys("openai/gpt-6-luna", "anthropic/claude-haiku-5-5", "openai/gpt-5.6-luna");
+            assertThat(adapters).containsOnlyKeys("openai/gpt-6-luna", "anthropic/claude-haiku-5-5", "openai/gpt-5.6-luna",
+                    "anthropic/claude-sonnet-5-5");
             assertThat(adapters.get("openai/gpt-6-luna")).isInstanceOf(OpenAiModel.class);
             assertThat(adapters.get("anthropic/claude-haiku-5-5")).isInstanceOf(AnthropicModel.class);
             assertThat(adapters.get("openai/gpt-5.6-luna")).isInstanceOf(OpenAiModel.class);
+            assertThat(adapters.get("anthropic/claude-sonnet-5-5")).isInstanceOf(AnthropicModel.class);
             // Point 53-4-2-1: the routed Claude checks the keys that applications bring for it, so no adapter is added.
             assertThat(jp.getBean(Models.Adapters.class).keyCheckers()).containsOnlyKeys("anthropic")
                     .containsEntry("anthropic", (ModelPort.KeyChecker) adapters.get("anthropic/claude-haiku-5-5"));
-            assertThat(made).hasSize(3);
+            assertThat(made).hasSize(4);
         } finally {
             jp.close();
         }
@@ -2756,13 +2797,14 @@ class ApiRoleTest {
     }
 
     /**
-     * Point 53-4-2-1: an api of the dev pack, which routes nothing to Claude though a tenant may pay for it, makes the
-     * adapter that checks the keys applications bring for it from its deployment's address alone, with no key of the
-     * platform's, and closes it as it closes, so the thread that the adapter holds ends with the api, though the test
-     * still holds the adapter.
+     * Points 53-4-2-1 and 53-7-2: an api of the dev pack, which routes none of the platform's calls to Claude though a
+     * tenant may pay for it, makes the adapters of the Claude models that an application with its own key may choose from
+     * its deployment's address alone, with no key of the platform's, the first of which checks the keys applications
+     * bring for them, and closes them as it closes, so the thread that each adapter holds ends with the api, though the
+     * test still holds the adapters.
      */
     @Test
-    void theApiClosesTheAdapterThatOnlyChecksKeysAsItCloses() throws InterruptedException {
+    void theApiClosesTheAdaptersMadeWithTheAddressAloneAsItCloses() throws InterruptedException {
         awaitOnlyTheClassPool();
         Set<Thread> before = TestApi.libraryTimers();
         ConfigurableApplicationContext dev = ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD),
@@ -2775,10 +2817,12 @@ class ApiRoleTest {
             made.removeAll(before);
 
             adapters = dev.getBean(Models.Adapters.class);
-            assertThat(adapters.byModel()).containsOnlyKeys("fake", "fake/backup");
+            assertThat(adapters.byModel()).containsOnlyKeys("fake", "fake/backup", "anthropic/claude-haiku-5-5",
+                    "anthropic/claude-sonnet-5-5");
+            assertThat(adapters.byModel().get("anthropic/claude-sonnet-5-5")).isInstanceOf(AnthropicModel.class);
             assertThat(adapters.keyCheckers()).containsOnlyKeys("anthropic");
-            assertThat(adapters.keyCheckers().get("anthropic")).isInstanceOf(AnthropicModel.class);
-            assertThat(made).hasSize(1);
+            assertThat(adapters.keyCheckers().get("anthropic")).isSameAs(adapters.byModel().get("anthropic/claude-haiku-5-5"));
+            assertThat(made).hasSize(2);
         } finally {
             dev.close();
         }
