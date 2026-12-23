@@ -286,6 +286,9 @@ paths:
         Input checks, budget and model eligibility fail before the first event, as plain HTTP
         errors. A failure after the first event is an `error` event. A lost connection does not
         stop the answer. While no event is due, the stream sends SSE comments to stay open.
+
+        The end user of a session token may have only a few streams open at once. With that many
+        open, one more fails with `rate_limited` and `Retry-After`, and nothing is asked.
       tags: [conversations]
       x-callers: [server, browser]
       security:
@@ -408,7 +411,12 @@ paths:
     get:
       operationId: streamMessageEvents
       summary: Resume a stream after a lost connection.
-      description: Sends every event after `Last-Event-ID`, with none repeated or missed.
+      description: |
+        Sends every event after `Last-Event-ID`, with none repeated or missed.
+
+        With too many streams open, for the end user of a session token, the tenant or the
+        instance, it fails with `rate_limited` and `Retry-After`. The answer goes on all the
+        same, and can be read as a message meanwhile.
       tags: [streams]
       x-callers: [server, browser]
       security:

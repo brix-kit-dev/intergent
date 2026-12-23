@@ -63,6 +63,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -786,65 +787,104 @@ class ApiRoleTest {
         return event.isEmpty() ? null : event.toString();
     }
 
+    /** The events of an answer from its first, asked for with this key or token on the api at this port. */
+    private static HttpRequest followOn(int apiPort, String credential, String conversationId, String answerId) {
+        return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + apiPort + "/v1/conversations/" + conversationId + "/messages/"
+                        + answerId + "/events"))
+                .header("Authorization", "Bearer " + credential).timeout(Duration.ofSeconds(30)).GET().build();
+    }
+
     /**
-     * Point 40 on the real api: an api set to keep one stream open answers 429 with Retry-After to a second streamed
-     * message, and stores nothing for it; once the first stream ends, the next one opens.
+     * Points 40 and 86 on the real api, set to the fewest slots, four, so that a tenant's visitors have one between them
+     * and its servers one. A visitor with 5 streams open asks no more: 429 with Retry-After, and nothing is stored. The
+     * servers follow one answer at once, and still stream a new question while they do. Once the streams end, both go on.
      */
     @Test
-    void anApiWithEveryStreamSlotTakenStartsNoMoreStreamsAndStoresNothing() throws Exception {
+    void anApiOpensNoMoreStreamsThanItsCallersMayHave() throws Exception {
         Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
         String tenant = provisioning.createTenant("jp1", null);
         String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "internal")).key();
-        String holding = JSON.readValue(startConversation(key, "slots-1", "{\"external_user_id\":\"host-user-1\"}").body(),
-                Conversation.class).getId();
-        String waiting = JSON.readValue(startConversation(key, "slots-2", "{\"external_user_id\":\"host-user-1\"}").body(),
-                Conversation.class).getId();
-        ConfigurableApplicationContext oneStream = ApiRole.start("--server.port=0", address(),
-                password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.ANTHROPIC_ADDRESS_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING, "--engine.streams.max=1");
+        String visitor = sessionToken(key, "{\"external_user_id\":\"host-user-1\"}");
+        List<String> conversations = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            conversations.add(JSON.readValue(startConversation(key, "slots-" + i, "{\"external_user_id\":\"host-user-1\"}").body(),
+                    Conversation.class).getId());
+        }
+        String refused = conversations.get(4);
+        ConfigurableApplicationContext fourSlots = ApiRole.start("--server.port=0", address(),
+                password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.ANTHROPIC_ADDRESS_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING, "--engine.streams.max=4");
+        List<BufferedReader> open = new ArrayList<>();
+        Map<String, String> answers = new LinkedHashMap<>();
         try {
-            int onePort = ((ServletWebServerApplicationContext) oneStream).getWebServer().getPort();
+            int fourPort = ((ServletWebServerApplicationContext) fourSlots).getWebServer().getPort();
             HttpClient client = HttpClient.newHttpClient();
-            HttpResponse<InputStream> held = client.send(askOn(onePort, key, holding, "[fake hang-after=1 delay=1ms] Hold",
-                    "text/event-stream"), HttpResponse.BodyHandlers.ofInputStream());
-            try (BufferedReader stream = new BufferedReader(new InputStreamReader(held.body(), StandardCharsets.UTF_8))) {
-                String started = nextEvent(stream);
-                String answer = JSON.readValue(started.lines().filter(line -> line.startsWith("data: ")).findFirst()
-                        .orElseThrow().substring("data: ".length()), MessageStartedEvent.class).getMessageId();
+            for (String conversation : conversations.subList(0, 4)) {
+                HttpResponse<InputStream> held = client.send(askOn(fourPort, visitor, conversation, "[fake hang-after=1 delay=1ms] Hold",
+                        "text/event-stream"), HttpResponse.BodyHandlers.ofInputStream());
+                assertThat(held.statusCode()).isEqualTo(200);
+                BufferedReader stream = new BufferedReader(new InputStreamReader(held.body(), StandardCharsets.UTF_8));
+                open.add(stream);
+                answers.put(conversation, JSON.readValue(nextEvent(stream).lines().filter(line -> line.startsWith("data: ")).findFirst()
+                        .orElseThrow().substring("data: ".length()), MessageStartedEvent.class).getMessageId());
+            }
+            String followed = conversations.getFirst();
+            for (String credential : List.of(visitor, key)) {
+                HttpResponse<InputStream> follows = client.send(followOn(fourPort, credential, followed, answers.get(followed)),
+                        HttpResponse.BodyHandlers.ofInputStream());
+                assertThat(follows.statusCode()).isEqualTo(200);
+                open.add(new BufferedReader(new InputStreamReader(follows.body(), StandardCharsets.UTF_8)));
+            }
 
-                HttpResponse<String> refused = client.send(askOn(onePort, key, waiting, "[fake pieces=1 delay=1ms] Hi",
-                        "text/event-stream"), HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> sixth = client.send(askOn(fourPort, visitor, refused, "[fake pieces=1 delay=1ms] Hi", "text/event-stream"),
+                    HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> second = client.send(followOn(fourPort, key, followed, answers.get(followed)),
+                    HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> question = client.send(askOn(fourPort, key, conversations.get(5), "[fake pieces=1 delay=1ms] Hi",
+                    "text/event-stream"), HttpResponse.BodyHandlers.ofString());
 
-                assertThat(refused.statusCode()).isEqualTo(429);
-                assertThat(refused.headers().firstValue("Retry-After")).contains("5");
-                assertThat(JSON.readValue(refused.body(), Problem.class).getCode()).isEqualTo("rate_limited");
-                assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.conversation_messages"
-                        + " WHERE conversation_id = '" + waiting + "'")).as("nothing is stored").containsExactly("0");
+            for (HttpResponse<String> full : List.of(sixth, second)) {
+                assertThat(full.statusCode()).isEqualTo(429);
+                assertThat(full.headers().firstValue("Retry-After")).contains("5");
+                assertThat(JSON.readValue(full.body(), Problem.class).getCode()).isEqualTo("rate_limited");
+            }
+            assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.conversation_messages"
+                    + " WHERE conversation_id = '" + refused + "'")).as("nothing is stored").containsExactly("0");
+            assertThat(question.statusCode()).isEqualTo(200);
+            assertThat(eventsOf(question.body())).last().asString().contains("event: message.completed");
 
-                assertThat(cancel(onePort, key, holding, answer, null).statusCode()).isEqualTo(200);
+            for (Map.Entry<String, String> answer : answers.entrySet()) {
+                assertThat(cancel(fourPort, key, answer.getKey(), answer.getValue(), null).statusCode()).isEqualTo(200);
+            }
+            for (BufferedReader stream : open) {
                 while (nextEvent(stream) != null) {
-                    // The held stream sends its ending and ends, which frees its slot.
+                    // Each stream sends its answer's ending and ends, which gives back what it took.
                 }
             }
-            HttpResponse<String> opened = client.send(askOn(onePort, key, waiting, "[fake pieces=1 delay=1ms] Hi",
-                    "text/event-stream"), HttpResponse.BodyHandlers.ofString());
-            assertThat(opened.statusCode()).isEqualTo(200);
-            assertThat(eventsOf(opened.body())).last().asString().contains("event: message.completed");
+            HttpResponse<String> asked = client.send(askOn(fourPort, visitor, refused, "[fake pieces=1 delay=1ms] Hi", "text/event-stream"),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(asked.statusCode()).isEqualTo(200);
+            assertThat(eventsOf(asked.body())).last().asString().contains("event: message.completed");
+            assertThat(client.send(followOn(fourPort, key, followed, answers.get(followed)), HttpResponse.BodyHandlers.ofString())
+                    .statusCode()).isEqualTo(200);
         } finally {
-            oneStream.close();
+            for (BufferedReader stream : open) {
+                stream.close();
+            }
+            fourSlots.close();
         }
     }
 
-    /** A stream limit that is no whole number from 1 to 10 000 refuses startup, before the pool opens, by its variable. */
+    /** A stream limit that is no whole number from 4 to 10 000 refuses startup, before the pool opens, by its variable. */
     @Test
     void aStreamLimitThatIsNoWholeNumberRefusesStartupBeforeTheDatabase(CapturedOutput output) {
-        for (String limit : List.of("0", "-1", "10001", "many", "2.5")) {
+        for (String limit : List.of("3", "-4", "10001", "many", "4.5")) {
             assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.ANTHROPIC_ADDRESS_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING,
                     "--engine.streams.max=" + limit)).isEqualTo(EngineApplication.EXIT_FAILED);
         }
 
         assertThat(output.getErr().lines().filter(line -> line.startsWith("Startup refused: ")))
                 .hasSize(5).allSatisfy(line -> assertThat(line)
-                        .isEqualTo("Startup refused: ENGINE_STREAMS_MAX must be a whole number from 1 to 10000"));
+                        .isEqualTo("Startup refused: ENGINE_STREAMS_MAX must be a whole number from 4 to 10000"));
     }
 
     /** GET /v1/usage with this query and this server key. */

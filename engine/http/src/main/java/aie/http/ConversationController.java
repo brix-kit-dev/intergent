@@ -98,7 +98,7 @@ class ConversationController implements ConversationsApi, StreamsApi {
 
     /**
      * The wait is the contract's 120 seconds unless a test registers a shorter one. The stream wakes on the signals the
-     * role's messages ring. The streams open at once are as many as the role's limit, or 256 when none is registered.
+     * role's messages ring. The slots for streams are as many as the role's limit, or 256 when none is registered.
      */
     ConversationController(EndUsers endUsers, Applications applications, Conversations conversations, Answers answers,
             Messages messages, EventSignals signals, ObjectProvider<AnswerWait> wait, ObjectProvider<StreamLimit> streamLimit,
@@ -163,17 +163,18 @@ class ConversationController implements ConversationsApi, StreamsApi {
      *
      * <p>Everything about the request is checked before anything is stored, and a refusal is a plain problem, before any
      * stream starts. A full instance answers 429 and stores nothing, so the same Idempotency-Key may come back after
-     * Retry-After; so does a tenant with as many answers under way on this instance as it may have (M3-6-3). A streamed answer is kept with its Idempotency-Key as its message, and a retry with the key gets the
-     * same answer's events again, from the first, without asking anything (M2-10-2). A stream takes one of the instance's
-     * stream slots before anything is asked or sent again, and gives it back when it ends; with none free it is 429, and
-     * nothing is stored (point 40). A browser speaks only in its own end user's conversations, so another end user's is
-     * missing, before anything is asked or sent again (M2-12-3). The locale is checked but not used yet. The call's data
-     * class starts at the application's default, and data_class can only raise it (blueprint 7.3, M3-3-1); the answer
-     * raises it further to the conversation's watermark, and both messages keep the result. A call that no model of its
-     * task takes is 422 no_eligible_model before any stream starts, and nothing is stored (M3-3-2). So is a text that the
-     * input check blocks, as 422 input_blocked (M3-4-1). The gate stands after identity and before the data class (blueprint
-     * 9.1): where this deployment does not offer the task, the request is 403 forbidden, asks nothing and sends nothing
-     * again, not even an earlier answer under its Idempotency-Key (M3-4-4).
+     * Retry-After; so does a tenant with as many answers under way on this instance as it may have (M3-6-3). A streamed
+     * answer is kept with its Idempotency-Key as its message, and a retry with the key gets the same answer's events again,
+     * from the first, without asking anything (M2-10-2). A visitor with as many streams open as it may have gets 429
+     * before anything is asked or sent again, and so does a retry with no stream slot free for it; a new question's own
+     * stream takes no slot ({@link StreamSlots}, points 40 and 86). A browser speaks only in its own end user's
+     * conversations, so another end user's is missing, before anything is asked or sent again (M2-12-3). The locale is
+     * checked but not used yet. The call's data class starts at the application's default, and data_class can only raise it
+     * (blueprint 7.3, M3-3-1); the answer raises it further to the conversation's watermark, and both messages keep the
+     * result. A call that no model of its task takes is 422 no_eligible_model before any stream starts, and nothing is
+     * stored (M3-3-2). So is a text that the input check blocks, as 422 input_blocked (M3-4-1). The gate stands after
+     * identity and before the data class (blueprint 9.1): where this deployment does not offer the task, the request is 403
+     * forbidden, asks nothing and sends nothing again, not even an earlier answer under its Idempotency-Key (M3-4-4).
      */
     @Override
     public ResponseEntity<Message> createMessage(String conversationId, CreateMessageRequest body,
@@ -193,14 +194,14 @@ class ConversationController implements ConversationsApi, StreamsApi {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "This deployment does not offer the task " + Answers.TASK);
         }
         if (request.getAttribute(IdempotencyFilter.RESEND) instanceof String answer) {
-            return streams.stream(() -> {
+            return streams.follow(opener(), () -> {
                 send(caller, conversation, answer, 0, eventStream(currentResponse()));
                 return null;
             });
         }
         DataClass floor = floor(caller, body.getDataClass());
         if (streamed) {
-            return streams.stream(() -> switch (answers.ask(caller, conversation, text, floor)) {
+            return streams.ask(opener(), () -> switch (answers.ask(caller, conversation, text, floor)) {
                 case Answers.Start.Started started -> streamed(caller, conversation, started);
                 case Answers.Start.Busy busy -> throw full();
                 case Answers.Start.NotFound missing -> throw new ResponseStatusException(HttpStatus.NOT_FOUND);
@@ -371,7 +372,8 @@ class ConversationController implements ConversationsApi, StreamsApi {
      * must be an id the stream sent (M2-8 decision 1), and an empty one is none, as the SSE standard's last event ID is
      * empty until the first event came. A caller that already has the ending gets the headers and nothing else (M2-8
      * decision 2), and so does HEAD, which has no body to wait for. Only a stream that reads the log takes one of the
-     * instance's stream slots, before its first read; with none free it is 429 (point 40).
+     * instance's stream slots, before its first read; with none free for the caller it is 429 ({@link StreamSlots}, points
+     * 40 and 86).
      */
     @Override
     public @Nullable ResponseEntity<String> streamMessageEvents(String conversationId, String messageId,
@@ -390,7 +392,7 @@ class ConversationController implements ConversationsApi, StreamsApi {
             eventStream(currentResponse());
             return null;
         }
-        return streams.stream(() -> {
+        return streams.follow(opener(), () -> {
             send(caller, conversation, answer, after, eventStream(currentResponse()));
             return null;
         });
@@ -733,6 +735,14 @@ class ConversationController implements ConversationsApi, StreamsApi {
     /** The session of a request made with a browser's token, or null for one made with a server key. */
     private SessionTokens.@Nullable Session browser() {
         return request.getAttribute(ApiKeyFilter.BROWSER) instanceof SessionTokens.Session session ? session : null;
+    }
+
+    /** Who opens this request's stream: a browser's end user, or the tenant whose server key it is (point 86). */
+    private StreamSlots.Opener opener() {
+        SessionTokens.Session browser = browser();
+        return browser != null ? new StreamSlots.Opener.Visitor(browser.tenantId(), browser.endUserId())
+                : new StreamSlots.Opener.Servers(Objects.requireNonNull(
+                        (String) request.getAttribute(ApiKeyFilter.SERVER_TENANT), "No server key's tenant on a server's request"));
     }
 
     /**

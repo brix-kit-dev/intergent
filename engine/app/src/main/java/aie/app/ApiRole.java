@@ -59,7 +59,7 @@ class ApiRole {
 
     /** Requests run on virtual threads, so the pool, not the thread count, caps the database connections. */
     static final int POOL_SIZE = 10;
-    /** The most event streams an instance may be set to keep open, so that a slip of the keyboard does not lift the cap. */
+    /** The most stream slots an instance may be set to have, so that a slip of the keyboard does not lift the cap. */
     static final int MAX_STREAMS = 10_000;
     /** How many model calls one tenant may have under way on an instance at once, without a setting (M3-6 decision 5). */
     static final int DEFAULT_TENANT_CALLS = 8;
@@ -202,21 +202,22 @@ class ApiRole {
     }
 
     /**
-     * How many event streams the instance keeps open at once (point 40): engine.streams.max, a whole number from 1 to
-     * {@link #MAX_STREAMS}, or 256 without one. Anything else refuses startup, by the variable an operator sets.
+     * How many slots the instance has for streams that follow an answer again (points 40 and 86): engine.streams.max, a
+     * whole number from {@link StreamLimit#LEAST} to {@link #MAX_STREAMS}, or 256 without one. Anything else refuses
+     * startup, by the variable an operator sets.
      */
     static StreamLimit streamLimit(RoleSettings settings) {
         return settings.optional(RoleSettings.STREAMS_MAX).map(value -> {
             try {
                 int max = Integer.parseInt(value.strip());
-                if (max >= 1 && max <= MAX_STREAMS) {
+                if (max >= StreamLimit.LEAST && max <= MAX_STREAMS) {
                     return new StreamLimit(max);
                 }
             } catch (NumberFormatException notAWholeNumber) {
                 // Refused below, with the rule.
             }
             throw new IllegalArgumentException(RoleSettings.variable(RoleSettings.STREAMS_MAX)
-                    + " must be a whole number from 1 to " + MAX_STREAMS);
+                    + " must be a whole number from " + StreamLimit.LEAST + " to " + MAX_STREAMS);
         }).orElse(StreamLimit.DEFAULT);
     }
 
