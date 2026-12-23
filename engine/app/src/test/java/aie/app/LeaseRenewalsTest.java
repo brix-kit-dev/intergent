@@ -33,11 +33,14 @@ import aie.modules.conversation.api.Messages.Written;
 import aie.modules.conversation.internal.DatabaseConversations;
 import aie.modules.conversation.internal.DatabaseMessages;
 import aie.modules.conversation.internal.GeneratingAnswers;
+import aie.ports.DatabaseException;
 import aie.ports.ModelPort;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -217,6 +220,142 @@ class LeaseRenewalsTest {
             assertThat(answer.code()).isEqualTo(ErrorCode.STREAM_INTERRUPTED);
             assertThat(messages.eventsAfter(caller, conversation, idOf(started), 0, 100)).extracting(Event::seq).containsExactly(1L, 2L, 3L);
             assertThat(writer.ask(caller, conversation, "Next?", DataClass.PUBLIC)).isInstanceOf(Started.class);
+        }
+    }
+
+    /**
+     * Holds what a write or a renewal of the answer waits for, as a transaction does that is stuck while it writes one of
+     * the answer's events: the row of its message. It lets go when it is closed.
+     */
+    private static Connection holding(String answer) throws SQLException {
+        Connection stuck = TestDatabase.admin(DATABASE);
+        stuck.setAutoCommit(false);
+        try (Statement lock = stuck.createStatement()) {
+            assertThat(lock.executeQuery("SELECT 1 FROM engine.conversation_messages WHERE message_id = '" + answer + "' FOR UPDATE")
+                    .next()).isTrue();
+        }
+        return stuck;
+    }
+
+    /**
+     * Point 83: while one answer is locked, so that its renewal waits, the leases of the others are renewed as ever,
+     * another tenant's among them. Once the lock is gone, so is the locked one's. Renewals come every second here, so that
+     * those of the locked answer, which wait for two, do not hold every connection of the test's pool.
+     */
+    @Test
+    void aLockedAnswerHoldsUpNoOthersRenewal() throws Exception {
+        CountDownLatch writing = new CountDownLatch(3);
+        String other = provisioning.createTenant("jp1", null);
+        Owner otherCaller = new Owner("key_unused", other, provisioning.createApplication(other, "test", "internal"));
+        String otherConversation = conversations.start(otherCaller, endUsers.resolve(otherCaller, "user-1"), null).conversationId();
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, stub(silent(writing)), 4,
+                Duration.ofSeconds(5), Duration.ofSeconds(1))) {
+            String locked = idOf(started(answers.ask(caller, conversation, "Locked?", DataClass.PUBLIC)));
+            String same = idOf(started(answers.ask(caller, conversations.start(caller, endUsers.resolve(caller, "user-2"), null)
+                    .conversationId(), "Free?", DataClass.PUBLIC)));
+            String another = idOf(started(answers.ask(otherCaller, otherConversation, "Free too?", DataClass.PUBLIC)));
+            assertThat(writing.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
+
+            long lockedAt;
+            try (Connection stuck = holding(locked)) {
+                Thread.sleep(1500);
+                lockedAt = leaseEnd(locked);
+                long sameAt = leaseEnd(same);
+                long anotherAt = leaseEnd(another);
+
+                Thread.sleep(2500);
+
+                assertThat(leaseEnd(same)).as("the lease of the same tenant's other answer").isGreaterThan(sameAt + 1000);
+                assertThat(leaseEnd(another)).as("the lease of another tenant's answer").isGreaterThan(anotherAt + 1000);
+                assertThat(leaseEnd(locked)).as("the locked answer's lease").isEqualTo(lockedAt);
+                stuck.rollback();
+            }
+            Thread.sleep(2500);
+
+            assertThat(leaseEnd(locked)).as("the lease once the lock is gone").isGreaterThan(lockedAt + 1000);
+        }
+    }
+
+    /** Point 83: a renewal waits 2 seconds for its answer at most, then fails, and gives its connection back. */
+    @Test
+    void aRenewalWaitsForItsAnswerTwoSecondsAtMost() throws Exception {
+        CountDownLatch writing = new CountDownLatch(1);
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, stub(silent(writing)), 1,
+                Duration.ofSeconds(5), Duration.ofSeconds(15))) {
+            String locked = idOf(started(answers.ask(caller, conversation, "Locked?", DataClass.PUBLIC)));
+            assertThat(writing.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
+            try (Connection stuck = holding(locked)) {
+                long asked = System.nanoTime();
+                assertThatThrownBy(() -> messages.renew(caller, conversation, locked)).isInstanceOf(DatabaseException.class);
+                Duration took = Duration.ofNanos(System.nanoTime() - asked);
+
+                assertThat(took).isBetween(Duration.ofMillis(1900), Duration.ofSeconds(4));
+                stuck.rollback();
+            }
+            assertThat(messages.renew(caller, conversation, locked)).isEqualTo(new Messages.Renewal.Renewed(false));
+        }
+    }
+
+    /** Messages one of whose calls throws an error of the runtime's own the first times, such as a class it cannot load. */
+    private static Messages failingWithAnError(String call, int failing, AtomicInteger calls) {
+        return (Messages) Proxy.newProxyInstance(Messages.class.getClassLoader(), new Class<?>[] {Messages.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals(call) && calls.incrementAndGet() <= failing) {
+                        throw new NoClassDefFoundError("made up by the test");
+                    }
+                    try {
+                        return method.invoke(messages, arguments);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+    }
+
+    /** Point 83: an error in a renewal costs only that one, as a failure does: the next ones go on, and the lease moves. */
+    @Test
+    void anErrorInARenewalStopsNoneOfTheNext() throws Exception {
+        CountDownLatch writing = new CountDownLatch(1);
+        AtomicInteger renewals = new AtomicInteger();
+        try (GeneratingAnswers answers = renewingOften(failingWithAnError("renew", 2, renewals), silent(writing))) {
+            Started started = started(answers.ask(caller, conversation, "Broken?", DataClass.PUBLIC));
+            assertThat(writing.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
+            long first = leaseEnd(idOf(started));
+
+            Thread.sleep(1500);
+
+            assertThat(renewals.get()).isGreaterThan(4);
+            assertThat(leaseEnd(idOf(started))).isGreaterThan(first + 500);
+        }
+    }
+
+    /** Point 83: an error while a question is stored gives the instance's place back, as a failure does. */
+    @Test
+    void anErrorWhileAskingGivesTheInstancesPlaceBack() {
+        AtomicInteger asks = new AtomicInteger();
+        CountDownLatch writing = new CountDownLatch(1);
+        try (GeneratingAnswers answers = new GeneratingAnswers(failingWithAnError("ask", 1, asks), conversations,
+                stub(silent(writing)), 1, Duration.ZERO, RENEWAL)) {
+            assertThatThrownBy(() -> answers.ask(caller, conversation, "Broken?", DataClass.PUBLIC))
+                    .isInstanceOf(NoClassDefFoundError.class);
+
+            assertThat(answers.ask(caller, conversation, "Again?", DataClass.PUBLIC)).isInstanceOf(Started.class);
+        }
+    }
+
+    /** Point 83: an error while an answer is written ends it as interrupted at once, as a failure does. */
+    @Test
+    void anErrorWhileAnAnswerIsWrittenEndsItAsInterrupted() throws Exception {
+        ModelPort broken = (request, output) -> {
+            output.text("half ");
+            throw new NoClassDefFoundError("made up by the test");
+        };
+        try (GeneratingAnswers answers = renewingOften(messages, broken)) {
+            Started started = started(answers.ask(caller, conversation, "Broken?", DataClass.PUBLIC));
+            started.ended().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+
+            Message answer = answerOf(started);
+            assertThat(answer.status()).isEqualTo(Status.FAILED);
+            assertThat(answer.code()).isEqualTo(ErrorCode.STREAM_INTERRUPTED);
         }
     }
 

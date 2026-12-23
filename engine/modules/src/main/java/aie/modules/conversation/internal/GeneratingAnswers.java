@@ -38,9 +38,9 @@ import org.slf4j.MDC;
  * anything, so a full instance stores nothing. The answer's thread reads its history, asks the gateway outside any
  * transaction (A-14), and writes each piece as a delta, then the ending, each write a short transaction of its own.
  * While it writes, the instance renews the answer's lease every 5 seconds, so that a reader ends the answer only once its
- * writer has gone (blueprint 6.4). The answer's thread logs with the request ID and trace ID of the request that asked,
- * and with the call's class; the renewals and the stopping look after every answer at once, so their lines name the
- * answer instead.
+ * writer has gone (blueprint 6.4). Each renewal has a thread of its own too, so one that waits holds up no other (point
+ * 83). The answer's thread logs with the request ID and trace ID of the request that asked, and with the call's class;
+ * the renewals and the stopping do without, so their lines name the answer instead.
  *
  * <p>How an answer ends:
  * <ul>
@@ -83,8 +83,10 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
     /** The answers under way, by their message ID. */
     private final Map<String, Answer> running = new ConcurrentHashMap<>();
     private final ExecutorService threads = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("answer-", 0).factory());
-    private final ScheduledExecutorService renewals =
-            Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().name("lease-", 0).factory());
+    private final ExecutorService renewals = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("lease-", 0).factory());
+    /** Starts the renewals, round after round, and waits for none of them. */
+    private final ScheduledExecutorService rounds =
+            Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().name("leases").factory());
     private final AtomicBoolean closing = new AtomicBoolean();
 
     /**
@@ -119,21 +121,22 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
         this.maxRunning = maxRunning;
         this.drain = drain;
         this.slots = new Semaphore(maxRunning);
-        renewals.scheduleWithFixedDelay(this::renewAll, renewal.toNanos(), renewal.toNanos(), TimeUnit.NANOSECONDS);
+        rounds.scheduleWithFixedDelay(this::renewAll, renewal.toNanos(), renewal.toNanos(), TimeUnit.NANOSECONDS);
     }
 
     /**
      * The slot comes first and goes back when nothing was stored. Once the answer is stored, its thread gives the slot
-     * back when the answer ends. Starting the thread fails only after {@link #close} has given up waiting; then the
-     * answer stays in progress until a reader ends it. The conversation is looked up next, so that the gateway knows the
-     * end user it checks for and its audit can name them (M3-5-1); a conversation out of reach is NotFound, and its text
-     * is not checked. The gateway checks the tenant's monthly budget and what the end user said before anything is
-     * stored, outside any transaction, so a tenant that has spent its budget stores nothing (M3-6-2), and its receipt
-     * goes with the answer, so the text is checked once (M3-4-1). The receipt holds one of the tenant's places among the
-     * calls under way on this instance, so a tenant without a free place stores nothing either, and one whose question is
-     * not stored after all gives the receipt back (M3-6-3). The class the check found raises the floor,
-     * such as personal for a telephone number (M3-4-2). The storage measures the call's class against the gateway's
-     * ceiling for the task while it holds the conversation's turn, so a call no model takes stores nothing.
+     * back when the answer ends. Should the thread not start, as after {@link #close} has given up waiting, the slot goes
+     * back at once, and the answer stays in progress until a reader ends it. An error gives the slot back as a failure
+     * does (point 83). The conversation is looked up next, so that the gateway knows the end user it checks for and its
+     * audit can name them (M3-5-1); a conversation out of reach is NotFound, and its text is not checked. The gateway
+     * checks the tenant's monthly budget and what the end user said before anything is stored, outside any transaction,
+     * so a tenant that has spent its budget stores nothing (M3-6-2), and its receipt goes with the answer, so the text is
+     * checked once (M3-4-1). The receipt holds one of the tenant's places among the calls under way on this instance, so a
+     * tenant without a free place stores nothing either, and one whose question is not stored after all gives the receipt
+     * back (M3-6-3). The class the check found raises the floor, such as personal for a telephone number (M3-4-2). The
+     * storage measures the call's class against the gateway's ceiling for the task while it holds the conversation's turn,
+     * so a call no model takes stores nothing.
      *
      * <p>The asking thread's log context holds the class as far as it is known (M3-7-2-1): the floor at once, the class
      * the check found once checked, and the call's class once the storage has measured it, so a line of the request
@@ -145,7 +148,6 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
         if (closing.get() || !slots.tryAcquire()) {
             return new Start.Busy();
         }
-        Asked asked;
         Gateway.Checked question = null;
         try {
             Optional<Conversation> conversation = conversations.find(caller, conversationId);
@@ -173,6 +175,7 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
             DataClass ceiling = gateway.ceiling(TASK);
             DataClass least = question.dataClass().compareTo(floor) > 0 ? question.dataClass() : floor;
             MDC.put(LogContext.DATA_CLASS, least.wireName());
+            Asked asked;
             switch (messages.ask(caller, conversationId, text, least, ceiling)) {
                 case Asked stored -> asked = stored;
                 case Ask.NotFound missing -> {
@@ -188,18 +191,25 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
                 }
             }
             MDC.put(LogContext.DATA_CLASS, asked.dataClass().wireName());
-        } catch (RuntimeException e) {
+            Answer answer = new Answer(caller, conversationId, asked, question);
+            Start started = new Start.Started(asked, answer.ended.minimalCompletionStage());
+            Map<String, String> logContext = MDC.getCopyOfContextMap();
+            running.put(answer.id(), answer);
+            try {
+                // The last step: from here on the slot and the receipt are the answer's thread's to give back.
+                threads.execute(() -> generateWith(logContext, answer));
+            } catch (RuntimeException | Error e) {
+                running.remove(answer.id());
+                throw e;
+            }
+            return started;
+        } catch (RuntimeException | Error e) {
             if (question != null) {
                 question.release();
             }
             slots.release();
             throw e;
         }
-        Answer answer = new Answer(caller, conversationId, asked, question);
-        running.put(answer.id(), answer);
-        Map<String, String> logContext = MDC.getCopyOfContextMap();
-        threads.execute(() -> generateWith(logContext, answer));
-        return new Start.Started(asked, answer.ended.minimalCompletionStage());
     }
 
     /**
@@ -230,7 +240,7 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
             if (!answer.endedElsewhere) {
                 answer.end(result);
             }
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | Error e) {
             LOG.error("Answer {} went wrong before its end, so it ends as interrupted", answer.id(), e);
             answer.interrupt();
         } finally {
@@ -258,24 +268,41 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
     }
 
     /**
-     * Renews the lease of every answer under way, one after the other. A renewal that learns of a request to cancel stops
-     * the model, so that one which writes nothing for a while still stops within a renewal; one that finds the answer
-     * ended, as a reader ends it once a lease ran out, stops the model and writes nothing more. A failure costs only this
-     * round for this answer, since the lease is far longer: the next round tries again.
+     * Starts to renew the lease of every answer under way, each on a thread of its own, and waits for none: a renewal that
+     * waits, for its answer's lock or for the database, holds up neither the other answers' nor its own next one (point
+     * 83). Nothing thrown leaves this round, since the scheduler would start no other after it.
      */
     private void renewAll() {
         for (Answer answer : running.values()) {
             try {
-                switch (messages.renew(answer.caller, answer.conversationId, answer.id())) {
-                    case Renewal.Renewed renewed when renewed.cancelRequested() -> answer.cancel();
-                    case Renewal.Renewed renewed -> {
-                    }
-                    default -> answer.learnEndedElsewhere();
-                }
-            } catch (RuntimeException e) {
-                LOG.warn("The lease of answer {} could not be renewed this time, so the next renewal tries again", answer.id(), e);
+                renewals.execute(() -> renew(answer));
+            } catch (RuntimeException | Error e) {
+                notRenewed(answer, e);
             }
         }
+    }
+
+    /**
+     * Renews the lease of an answer. A renewal that learns of a request to cancel stops the model, so that one which
+     * writes nothing for a while still stops within a renewal; one that finds the answer ended, as a reader ends it once a
+     * lease ran out, stops the model and writes nothing more. A failure or an error costs only this round for this answer,
+     * since the lease is far longer: the next round tries again.
+     */
+    private void renew(Answer answer) {
+        try {
+            switch (messages.renew(answer.caller, answer.conversationId, answer.id())) {
+                case Renewal.Renewed renewed when renewed.cancelRequested() -> answer.cancel();
+                case Renewal.Renewed renewed -> {
+                }
+                default -> answer.learnEndedElsewhere();
+            }
+        } catch (RuntimeException | Error e) {
+            notRenewed(answer, e);
+        }
+    }
+
+    private static void notRenewed(Answer answer, Throwable why) {
+        LOG.warn("The lease of answer {} could not be renewed this time, so the next renewal tries again", answer.id(), why);
     }
 
     /** What the model is shown: the history before the answer, which ends with its question. */
@@ -308,6 +335,7 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
             Thread.currentThread().interrupt();
         } finally {
             threads.shutdown();
+            rounds.shutdownNow();
             renewals.shutdownNow();
         }
     }
@@ -401,7 +429,7 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
                     LOG.error("Answer {} was to be cancelled, but its writer went wrong and lost the model's usage, so it stays"
                             + " in progress until a reader ends it", id());
                 }
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | Error e) {
                 LOG.error("Answer {} could not be ended either, so it stays in progress until a reader ends it", id(), e);
             }
         }

@@ -68,6 +68,11 @@ public final class DatabaseMessages implements Messages {
             INSERT INTO conversation_answer_leases (tenant_id, message_id, expires_at) VALUES (?, ?, now() + ?::interval)
             """;
     /**
+     * For the rest of a renewal's transaction: a renewal waits this long for its answer's locks, and then fails. The next
+     * one comes soon and may find them free, and meanwhile this one's connection is there for others (point 83).
+     */
+    private static final String WAIT_TWO_SECONDS = "SET LOCAL lock_timeout = '2s'";
+    /**
      * An answer that has ended is left out here; the database would refuse the renewal anyway. A request to cancel comes
      * back with the renewal, as the statement saw it.
      */
@@ -409,8 +414,11 @@ public final class DatabaseMessages implements Messages {
     public Renewal renew(Owner caller, String conversationId, String messageId) {
         List<Boolean> renewed;
         try {
-            renewed = database.inTenantTx(caller.tenantId(), tx -> tx.query(RENEW, row -> row.flag("cancel_requested"),
-                    LEASE_INTERVAL, caller.applicationId(), conversationId, messageId));
+            renewed = database.inTenantTx(caller.tenantId(), tx -> {
+                tx.update(WAIT_TWO_SECONDS);
+                return tx.query(RENEW, row -> row.flag("cancel_requested"),
+                        LEASE_INTERVAL, caller.applicationId(), conversationId, messageId);
+            });
         } catch (DatabaseException refused) {
             Optional<AnswerState> state = stateOf(caller, conversationId, messageId);
             if (state.isPresent() && state.get().status() != Status.IN_PROGRESS) {

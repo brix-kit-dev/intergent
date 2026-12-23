@@ -1927,7 +1927,8 @@ class ApiRoleTest {
     /**
      * Cancelling on another instance (M2-9-3): an answer streams here, and a second api on the same database cancels it.
      * The writer here stops at its next piece and ends the answer as cancelled; the cancel waits for that and returns
-     * the answer, with its text so far and the usage of every piece the model made, the refused one too. The stream here
+     * the answer, with its text so far and the usage of every piece the model made, the refused one too. Now and then a
+     * renewal of the lease comes before that piece and tells the writer first: then no piece is refused. The stream here
      * ends with message.cancelled. A cancel here afterwards finds the answer ended and returns it the same.
      */
     @Test
@@ -1960,8 +1961,8 @@ class ApiRoleTest {
             int pieces = body.getText().split("Piece ", -1).length - 1;
             assertThat(pieces).isPositive();
             assertThat(body.getText()).startsWith("Piece 1 of 50. ").endsWith("Piece " + pieces + " of 50. ");
-            assertThat(body.getUsage().getOutputTokens())
-                    .isEqualTo(body.getText().length() + ("Piece " + (pieces + 1) + " of 50. ").length());
+            long written = body.getText().length();
+            assertThat(body.getUsage().getOutputTokens()).isIn(written, written + ("Piece " + (pieces + 1) + " of 50. ").length());
             HttpResponse<String> stream = streaming.get(20, TimeUnit.SECONDS);
             assertThat(lines(eventsOf(stream.body()), "event: ").getLast()).isEqualTo("event: message.cancelled");
             assertThat(stream.body()).contains("\"text\":\"" + body.getText() + "\"");
