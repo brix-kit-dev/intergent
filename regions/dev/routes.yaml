@@ -5,6 +5,7 @@ routes:
   customer_chat:
     models: [fake, fake/backup]
     timeout_seconds: 120
+    silence_seconds: 10
     checks: sentence
     prompts:
       fake: { version: customer_chat/fake/v1 }

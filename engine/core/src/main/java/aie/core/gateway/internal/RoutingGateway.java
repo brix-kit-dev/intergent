@@ -63,11 +63,12 @@ import org.slf4j.MDC;
  * leaves the answer to the next model of the route that takes the class, within the time the route gives one answer
  * (blueprint 8.6, M3-12-1); each such call is a call of its own, with its own entries, metering, span and metrics. A
  * model error leaves it to the same model again first, at most twice, after a random wait of up to 0.5 s before the
- * first retry and 1 s before the second, which a stop cuts short (M3-12-2). Each model has a breaker on this instance
- * for the calls with the platform's key (M3-12-3): once more than half of at least 10 calls of it in the last 60 s
- * failed as model errors or ran out of time, answers skip it for 30 s and go on to the next model of the route; then
- * one trial call tells whether it is called again. The breakers keep one apart for each key an application placed and
- * each model too (point 53-5-3-2).
+ * first retry and 1 s before the second, which a stop cuts short (M3-12-2). A model that sends nothing for longer than
+ * its route allows is stopped, and the answer left to the next model at once (point 84). Each model has a breaker on this
+ * instance for the calls with the platform's key (M3-12-3): once more than half of at least 10 calls of it in the last
+ * 60 s failed as model errors, ran out of time or fell silent, answers skip it for 30 s and go on to the next model of
+ * the route; then one trial call tells whether it is called again. The breakers keep one apart for each key an
+ * application placed and each model too (point 53-5-3-2).
  *
  * <p>Who pays for a call (point 53-5-3-3, ADR-0002): before an answer, the gateway reads the application's own key for
  * each provider whose models the region pack lets a tenant pay for, the providers it checks keys for. An application
@@ -106,13 +107,14 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     /** No piece has come yet: any time since the call started is 0 or more. */
     private static final long NO_PIECE = -1;
     /**
-     * The failures after which the next model of the route answers instead (M3-12 decision 1): a model error, a request
-     * the model would not take, which another model may well take, or a key its service would not take (point 53-5-1),
-     * as the next model goes with another key. Only the platform's key goes on so: the application's own key refused
-     * ends the answer (point 53-5-4-3).
+     * The failures after which the next model of the route answers instead (M3-12 decision 1): a model error, a silence
+     * longer than the route allows (point 84), a request the model would not take, which another model may well take, or a
+     * key its service would not take (point 53-5-1), as the next model goes with another key. Only the platform's key goes
+     * on so: the application's own key refused ends the answer (point 53-5-4-3).
      */
     private static final Set<ModelPort.Failed.Kind> FALLING_BACK =
-            EnumSet.of(ModelPort.Failed.Kind.MODEL_ERROR, ModelPort.Failed.Kind.REJECTED, ModelPort.Failed.Kind.KEY_REFUSED);
+            EnumSet.of(ModelPort.Failed.Kind.MODEL_ERROR, ModelPort.Failed.Kind.SILENT, ModelPort.Failed.Kind.REJECTED,
+                    ModelPort.Failed.Kind.KEY_REFUSED);
     /**
      * How many times one answer tries a model again after a model error (M3-12 decision 2), so 3 calls of it at most. A
      * request the model would not take is not tried again, nor a key its service would not take: it goes to the next model
@@ -424,7 +426,10 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
             ModelKeys.Opened key = paying.keyOf(model);
             Call call = null;
             try {
-                call = call(request, output, route, question, model, shown, deadline, key);
+                List<String> others = candidates.subList(at + 1, candidates.size());
+                Breakers.Permit entered = permit;
+                call = call(request, output, route, question, model, shown, deadline, key, new Silence(route.silence(),
+                        () -> others.stream().anyMatch(other -> paying.takesAll(breakers, other)), entered::openedSince));
             } finally {
                 permit.end(call == null ? Breakers.Outcome.NEITHER : health(call));
             }
@@ -453,8 +458,9 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
 
     /**
      * How a call went for its model's breaker (M3-12 decision 5): the model answered when it completed, or when the output
-     * check stopped what it wrote, however the model then ended; it failed as a model error or once its time ran out; a
-     * request it would not take, a key it would not take, a refusal, an interrupt or a cancel tells nothing of its service.
+     * check stopped what it wrote, however the model then ended; it failed as a model error, once its time ran out or once
+     * it was silent for too long; a request it would not take, a key it would not take, a refusal, an interrupt or a
+     * cancel tells nothing of its service.
      */
     private static Breakers.Outcome health(Call call) {
         if (call.result() instanceof OutputBlocked) {
@@ -463,7 +469,8 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         return switch (call.outcome()) {
             case ModelPort.Completed done -> Breakers.Outcome.ANSWERED;
             case ModelPort.Failed failed when failed.kind() == ModelPort.Failed.Kind.MODEL_ERROR
-                    || failed.kind() == ModelPort.Failed.Kind.TIMED_OUT -> Breakers.Outcome.FAILED;
+                    || failed.kind() == ModelPort.Failed.Kind.TIMED_OUT
+                    || failed.kind() == ModelPort.Failed.Kind.SILENT -> Breakers.Outcome.FAILED;
             case ModelPort.Failed failed -> Breakers.Outcome.NEITHER;
             case ModelPort.Cancelled cancelled -> Breakers.Outcome.NEITHER;
         };
@@ -518,8 +525,9 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * caller never gets two answers, leaves the answer to another call: a refusal is an answer of its
      * own, the time is up after a time-out, and an interrupt is this side's. A model error goes to the same model again
      * while it has retries left (M3-12-2), after the backoff's wait, unless the model's breaker is open by now (M3-12-3); a
-     * request or a key the model would not take, and a model error once the retries are spent or the breaker open, go to the
-     * next model (M3-12-1), when there is one, which the log tells once a breaker lets it through. Neither while the caller
+     * silence that was too long (point 84), a request or a key the model would not take, and a model error once the
+     * retries are spent or the breaker open, go to the next model (M3-12-1), when there is one, which the log tells once a
+     * breaker lets it through. Neither while the caller
      * asks the answer to stop, as the instance does too when it stops, or the thread is interrupted; nor once the answer's
      * time is up, or would be before the wait ends; a stop during the wait ends the answer too. Each of these is logged by
      * the task and the models, never a text.
@@ -614,12 +622,14 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * (M3-7-3-3). The call counts in the metrics as it ends, by its tenant, task, model and who pays for it (M3-7-4-1,
      * point 53-5-3-1); one that throws counts as failed, by the class of what it threw, with no use, as metering records
      * none for it. A call with the application's own key sends it in place of the adapter's (point 53-5-3-3): the tenant
-     * pays for it, and its entries name the key by its ID.
+     * pays for it, and its entries name the key by its ID. A model that is silent for too long is stopped as a cancel
+     * stops it, and the call ends as failed for its silence (point 84); its input counts, as the model read it.
      *
      * @param key the application's own key the call goes with, or null for the adapter's own, the platform's
+     * @param silence how long the model may send nothing
      */
     private Call call(Request request, Output output, Route route, Receipt question, String model, List<ModelPort.Turn> shown,
-            Deadline deadline, ModelKeys.Opened key) {
+            Deadline deadline, ModelKeys.Opened key, Silence silence) {
         Caller caller = question.caller;
         Metering.Payer paidBy = key == null ? Metering.Payer.PLATFORM : Metering.Payer.TENANT;
         String modelKeyId = key == null ? null : key.modelKeyId();
@@ -634,7 +644,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         BigDecimal cost;
         try (TelemetryPort.Span span = telemetry.modelCall(model, question.parent)) {
             ModelPort.Request call = new ModelPort.Request(model, prompt.text(), shown, deadline.nextCall(),
-                    () -> stopped.get() != null || request.cancellation().requested(), span.traceparent(),
+                    () -> stopped.get() != null || request.cancellation().requested() || silence.isTooLong(), span.traceparent(),
                     key == null ? null : ModelPort.ApiKey.of(key.key().reveal()));
             span.set(TASK, request.task());
             span.set(PROMPT, prompt.id());
@@ -642,13 +652,16 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
             span.set(PAID_BY, paidBy.wireName());
             long started = System.nanoTime();
             AtomicLong firstPiece = new AtomicLong(NO_PIECE);
+            silence.begins();
             try {
-                outcome = models.get(model).port().generate(call, piece -> {
+                outcome = silence.of(request, models.get(model).port().generate(call, piece -> {
+                    silence.breaks();
                     firstPiece.compareAndSet(NO_PIECE, System.nanoTime() - started);
                     if (stopped.get() == null) {
                         release(check.piece(piece), output, stopped, released);
                     }
-                });
+                    silence.begins(released.length() > 0);
+                }));
                 if (stopped.get() == null && outcome instanceof ModelPort.Completed) {
                     release(check.end(), output, stopped, released);
                 }
@@ -982,6 +995,12 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
             ModelKeys.Opened key = keyOf(model);
             return key == null ? breakers.skips(model) : breakers.skips(model, key.modelKeyId());
         }
+
+        /** Whether that breaker is closed, so that it takes every call now (point 84). */
+        boolean takesAll(Breakers breakers, String model) {
+            ModelKeys.Opened key = keyOf(model);
+            return key == null ? breakers.takesAll(model) : breakers.takesAll(model, key.modelKeyId());
+        }
     }
 
     /**
@@ -1160,6 +1179,84 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         /** What is left of the time, asked once a call has started: none or less once it is up. */
         Duration left() {
             return Duration.ofNanos(end - System.nanoTime());
+        }
+    }
+
+    /**
+     * How long the model of a call sends nothing, and whether that is too long (point 84). It is asked by whoever looks
+     * whether the call is to stop, on another thread than the pieces come on. While a piece is checked and handed on, the
+     * model is not waited for, so what this side takes for it, such as a slow database, is no silence of the model.
+     */
+    private static final class Silence {
+
+        /** No silence: a piece is being handed on. */
+        private static final long NONE = Long.MIN_VALUE;
+
+        private final Duration most;
+        private final BooleanSupplier another;
+        private final BooleanSupplier failing;
+        private volatile boolean letOut;
+        private volatile long since = NONE;
+        private volatile Duration tooLong;
+        private int pieces;
+
+        /**
+         * @param most the longest silence while waiting on brings nothing
+         * @param another tells whether another model of the route takes every call now, its breaker closed. One whose breaker
+         *     lets a trial in takes one of the answers that wait, and the others would find no model left.
+         * @param failing tells whether the model's breaker is open now, which it opened after the call began, as its other
+         *     calls fail; not once it closed again, as the model answered its trial. Never for a trial, which is to show
+         *     whether the model answers again.
+         */
+        Silence(Duration most, BooleanSupplier another, BooleanSupplier failing) {
+            this.most = most;
+            this.another = another;
+            this.failing = failing;
+        }
+
+        void begins() {
+            long now = System.nanoTime();
+            since = now == NONE ? now + 1 : now;
+        }
+
+        /** @param letOut whether a part of the answer has gone out, so that no other model can answer instead */
+        void begins(boolean letOut) {
+            this.letOut = letOut;
+            begins();
+        }
+
+        void breaks() {
+            since = NONE;
+            pieces++;
+        }
+
+        boolean isTooLong() {
+            long began = since;
+            if (tooLong == null && began != NONE && System.nanoTime() - began >= most.toNanos()) {
+                Duration longest = most.multipliedBy(Route.LAST_ONE_WAITS);
+                if (System.nanoTime() - began >= longest.toNanos()) {
+                    tooLong = longest;
+                } else if (!worthWaiting()) {
+                    tooLong = most;
+                }
+            }
+            return tooLong != null;
+        }
+
+        /**
+         * Whether to wait on, which is asked again and again once the silence has lasted, as either may change by then: for an
+         * answer that no other model can give now, or for the rest of one that is out in part, unless the model's calls fail
+         * by now. An answer that waits holds a place of its instance.
+         */
+        private boolean worthWaiting() {
+            return letOut ? !failing.getAsBoolean() : !another.getAsBoolean();
+        }
+
+        /** How the call ended: as the model says, unless it was stopped for its silence and for nothing else. */
+        ModelPort.Result of(Request request, ModelPort.Result outcome) {
+            return outcome instanceof ModelPort.Cancelled cancelled && tooLong != null && !request.cancellation().requested()
+                    ? new ModelPort.Failed(ModelPort.Failed.Kind.SILENT, "It sent nothing for " + tooLong, pieces, cancelled.usage())
+                    : outcome;
         }
     }
 

@@ -459,6 +459,23 @@ class AnthropicModelTest {
         assertThat(seen.sent()).isZero();
     }
 
+    /** Point 84: nor can a service that sent the status of an error, and then nothing of its body, hold a call. */
+    @Test
+    void aCancelWhileAnErrorsBodyStallsClosesTheConnectionAtOnce() throws Exception {
+        api.then(Script.json(503, "{}").delay(LONG));
+        AtomicBoolean cancel = new AtomicBoolean();
+        AtomicLong cancelledAt = new AtomicLong();
+        cancelLater(() -> api.exchange(0, WAIT) != null, Duration.ofMillis(200), cancel, cancelledAt);
+
+        Result result = model.generate(ask("Hi", WAIT, cancel::get), piece -> { });
+
+        assertThat(since(cancelledAt.get())).isLessThan(SOON);
+        assertThat(result).isInstanceOf(Cancelled.class);
+        Exchange seen = api.exchange(0, WAIT);
+        assertThat(seen.awaitGone(SOON)).as("the connection closed").isTrue();
+        assertThat(Duration.ofNanos(seen.goneAt() - cancelledAt.get())).isLessThan(SOON);
+    }
+
     @Test
     void aCancelAskedBeforeTheCallStopsItAtOnce() {
         api.always(Script.stream("1").think(LONG));

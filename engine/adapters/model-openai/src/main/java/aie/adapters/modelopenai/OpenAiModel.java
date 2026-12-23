@@ -11,6 +11,7 @@ import com.openai.core.LogLevel;
 import com.openai.core.ObjectMappers;
 import com.openai.core.RequestOptions;
 import com.openai.core.http.HttpClient;
+import com.openai.core.http.HttpResponse;
 import com.openai.core.http.StreamResponse;
 import com.openai.errors.OpenAIException;
 import com.openai.errors.OpenAIInvalidDataException;
@@ -472,7 +473,8 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
     private static final class Stop implements StoppableHttpClient.Tracker {
 
         private CompletableFuture<?> request;
-        private StreamResponse<?> answer;
+        /** What closes the answer once there is one: first the response as it came, then the stream the library made of it. */
+        private Runnable closing;
         private Reason reason;
 
         @Override
@@ -487,25 +489,36 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
             }
         }
 
-        /** The answer has begun. False when the call was stopped already, so that nobody reads it. */
-        synchronized boolean began(StreamResponse<?> begun) {
-            answer = begun;
+        @Override
+        public void answered(HttpResponse response) {
+            if (!closesWith(response::close)) {
+                response.close();
+            }
+        }
+
+        /** The answer's stream has begun. False when the call was stopped already, so that nobody reads it. */
+        boolean began(StreamResponse<?> begun) {
+            return closesWith(begun::close);
+        }
+
+        private synchronized boolean closesWith(Runnable close) {
+            closing = close;
             return reason == null;
         }
 
         void stop(Reason why) {
             CompletableFuture<?> sent;
-            StreamResponse<?> begun;
+            Runnable close;
             synchronized (this) {
                 if (reason != null) {
                     return;
                 }
                 reason = why;
                 sent = request;
-                begun = answer;
+                close = closing;
             }
-            if (begun != null) {
-                begun.close();
+            if (close != null) {
+                close.run();
             } else if (sent != null) {
                 sent.cancel(true);
             }

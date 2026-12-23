@@ -5,6 +5,12 @@
 #                  fails before anything of its answer went out, as a model error or a request the model would not
 #                  take, the next that takes the call's data class answers instead (M3-12-1)
 # timeout_seconds  the longest one answer may take, all its calls together: a fallback gets what is left (A-9, M3-12-1)
+# silence_seconds  the longest a model may send nothing, before its first piece or between two, before the next model
+#                  answers instead (point 84). When nothing can answer instead, as the model is the last one there is or
+#                  the caller has a part of its answer already, the engine waits three times as long. A model's thoughts
+#                  are silence too, so a model that thinks first needs more than the 10 seconds of these, whose
+#                  whole answers took 6.1 at most in some 5,000 samples of the evals. At least 5, and so short that the
+#                  time of the answer leaves each model its turn
 # checks           how the answer is checked while it streams (blueprint 9.2, A-15): sentence, full or input
 # prompts          for each family of the models, the prompt version it gets: task/family/vN in the repository's
 #                  prompts/ (blueprint 8.7). A canary will go next to the version when canaries come.
@@ -12,6 +18,7 @@ routes:
   customer_chat:
     models: [openai/gpt-6-luna, anthropic/claude-haiku-5-5, openai/gpt-5.6-luna]
     timeout_seconds: 120
+    silence_seconds: 10
     checks: sentence
     prompts:
       gpt: { version: customer_chat/gpt/v1 }

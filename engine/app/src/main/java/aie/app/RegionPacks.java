@@ -77,7 +77,10 @@ final class RegionPacks {
     private static final String PAID_BY = "paid_by";
     private static final List<String> ALL_MODEL_FIELDS = Stream.concat(MODEL_FIELDS.stream(), Stream.of(OPTIONS, PAID_BY)).toList();
     private static final List<String> PRICE_FIELDS = List.of("input", "output");
-    private static final List<String> ROUTE_FIELDS = List.of("models", "timeout_seconds", "checks", "prompts");
+    /** The shortest silence a route may allow, in seconds: V-4's models took up to 1.7 to their first piece (point 84). */
+    private static final int LEAST_SILENCE = 5;
+    private static final List<String> ROUTE_FIELDS = List.of("models", "timeout_seconds", "silence_seconds", "checks",
+            "prompts");
     /** A prompt's fields. Only the version so far; a canary goes next to it when one comes (blueprint 8.7). */
     private static final List<String> PROMPT_FIELDS = List.of("version");
     private static final List<String> POLICY_FIELDS = List.of("tasks", "ai_disclosure", "time_zone");
@@ -287,9 +290,21 @@ final class RegionPacks {
             if (!(seconds instanceof Integer number) || number <= 0) {
                 throw new IllegalArgumentException(what + ": timeout_seconds must be a whole number above zero, not " + seconds);
             }
+            Object silence = route.get("silence_seconds");
+            if (!(silence instanceof Integer most) || most < LEAST_SILENCE) {
+                throw new IllegalArgumentException(what + ": silence_seconds must be a whole number of at least " + LEAST_SILENCE
+                        + ", as a sound model takes a few seconds, not " + silence);
+            }
+            int longest = number / (names.size() - 1 + Route.LAST_ONE_WAITS);
+            if (most > longest) {
+                throw new IllegalArgumentException(what + ": silence_seconds can be " + longest + " at most, as timeout_seconds must"
+                        + " leave each model its turn after the silent ones before it, and the last one three times as long, not "
+                        + most);
+            }
             CheckMode checks = CheckMode.fromWireName(text(route.get("checks"), what + ": checks")).orElseThrow(
                     () -> new IllegalArgumentException(what + ": checks must be sentence, full or input, not " + route.get("checks")));
-            routes.put(task, new Route(names, Duration.ofSeconds(number), checks, prompts(task, what, route.get("prompts"), names, models)));
+            routes.put(task, new Route(names, Duration.ofSeconds(number), Duration.ofSeconds(most), checks,
+                    prompts(task, what, route.get("prompts"), names, models)));
         });
         return routes;
     }

@@ -24,8 +24,8 @@ import org.slf4j.LoggerFactory;
  * breakers of the keys in use alone; a call after that starts one afresh. The instance looks for breakers to drop at a
  * call, at most once a second.
  *
- * <p>A breaker counts its calls of the last 60 s, by the second, and among them those that failed as a model error or ran
- * out of time. A request or a key the model would not take, a refusal, an interrupt, a cancel or a call that threw tells
+ * <p>A breaker counts its calls of the last 60 s, by the second, and among them those that failed as a model error, ran
+ * out of time or fell silent for longer than the route allows (point 84). A request or a key the model would not take, a refusal, an interrupt, a cancel or a call that threw tells
  * nothing of the model's service, so it does not count at all. Once at least 10 calls in the window have more than half
  * of them failed, the breaker opens: for 30 s the gateway skips the model for the calls the breaker is for, and goes on to
  * the next model of the route. Then it lets one trial call through, while the other answers still skip the model. A trial
@@ -58,7 +58,7 @@ final class Breakers {
     enum Outcome {
         /** The model answered: it completed, or the output check stopped what it wrote. */
         ANSWERED,
-        /** The model failed as a model error, or ran out of time. */
+        /** The model failed as a model error, ran out of time, or sent nothing for too long. */
         FAILED,
         /**
          * Neither: the model would not take the request or its key, or refused it, or the call was cancelled, interrupted
@@ -111,6 +111,16 @@ final class Breakers {
     }
 
     /**
+     * Whether the model's breaker of the calls with the platform's key is closed, so that it takes every call now. One that
+     * is open takes none, or one trial once its 30 s are over (point 84).
+     *
+     * @throws IllegalArgumentException for a model these breakers were not given
+     */
+    boolean takesAll(String model) {
+        return !breaker(model).isOpen();
+    }
+
+    /**
      * A permit for a call of this model with the key an application placed, found by the key's ID, from the key's own
      * breaker of the model, which ends as {@link #enter(String)}'s does; or null while that breaker skips the model (point
      * 53-5-3-2). The first call of the model with the key makes the breaker; one that has had no call for 90 s and has none
@@ -138,6 +148,15 @@ final class Breakers {
     boolean skips(String model, String modelKeyId) {
         Breaker breaker = keys.get(key(model, modelKeyId));
         return breaker != null && breaker.skips();
+    }
+
+    /**
+     * Whether the key's breaker of the model is closed, as {@link #takesAll(String)} says of the platform's. A key with no
+     * breaker of the model takes all, and this makes none.
+     */
+    boolean takesAll(String model, String modelKeyId) {
+        Breaker breaker = keys.get(key(model, modelKeyId));
+        return breaker == null || !breaker.isOpen();
     }
 
     /** How many breakers of keys the instance keeps now. */
@@ -190,6 +209,16 @@ final class Breakers {
             this.breaker = breaker;
             this.epoch = epoch;
             this.trial = trial;
+        }
+
+        /**
+         * Whether its breaker is open now. A call that is not a trial is let in only while the breaker is closed, so then it
+         * opened since, as other calls of its model failed meanwhile (point 84). One that opened and closed again since
+         * reads closed, as the model has answered its trial. Never for a trial, whose own end decides whether the breaker
+         * closes.
+         */
+        boolean openedSince() {
+            return !trial && breaker.isOpen();
         }
 
         /** Counts the call, as it went, in its model's breaker, which may open or close by it. */
@@ -259,6 +288,10 @@ final class Breakers {
             return open && (trialUnderWay || clock.getAsLong() - openedAt < OPEN_FOR.toNanos());
         }
 
+        synchronized boolean isOpen() {
+            return open;
+        }
+
         /** Whether it has had no call for 90 s by now, and has none under way. */
         synchronized boolean idle(long now) {
             return underWay == 0 && now - used >= KEPT_IDLE.toNanos();
@@ -278,11 +311,11 @@ final class Breakers {
                 change = permit.trial ? afterTrial(outcome, now) : count(permit, outcome, counted, now);
             }
             switch (change) {
-                case OPENED -> LOG.warn("The breaker of {} opens, as {} of its {} calls in the last {} s failed as a model error or"
-                        + " ran out of time: the gateway skips {} for {} s", name(), counted[1], counted[0], WINDOW.toSeconds(),
-                        skipped(), OPEN_FOR.toSeconds());
-                case OPENED_AGAIN -> LOG.warn("The breaker of {} opens again, as its trial call failed as a model error or ran out of"
-                        + " time: the gateway skips {} for {} s more", name(), skipped(), OPEN_FOR.toSeconds());
+                case OPENED -> LOG.warn("The breaker of {} opens, as {} of its {} calls in the last {} s failed as a model error, ran"
+                        + " out of time or fell silent: the gateway skips {} for {} s", name(), counted[1], counted[0],
+                        WINDOW.toSeconds(), skipped(), OPEN_FOR.toSeconds());
+                case OPENED_AGAIN -> LOG.warn("The breaker of {} opens again, as its trial call failed as a model error, ran out of"
+                        + " time or fell silent: the gateway skips {} for {} s more", name(), skipped(), OPEN_FOR.toSeconds());
                 case CLOSED -> LOG.info("The breaker of {} closes, as its trial call answered: the gateway calls {} again", name(),
                         skipped());
                 case NONE -> {

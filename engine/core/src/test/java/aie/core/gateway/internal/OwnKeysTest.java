@@ -701,7 +701,7 @@ class OwnKeysTest {
         }
         assertThat(calls).filteredOn(call -> call.startsWith(CLAUDE + " ")).hasSize(10);
         assertThat(output).contains("The breaker of the model anthropic/claude with the key " + KEY_ID + " opens, as 10 of its"
-                + " 10 calls in the last 60 s failed as a model error or ran out of time: the gateway skips the model with this"
+                + " 10 calls in the last 60 s failed as a model error, ran out of time or fell silent: the gateway skips the model with this"
                 + " key for 30 s").contains("The task chat does not try the model anthropic/claude again, as its breaker is open");
         calls.clear();
 

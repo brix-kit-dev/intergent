@@ -52,6 +52,7 @@ class RegionPacksTest {
               customer_chat:
                 models: [fake]
                 timeout_seconds: 120
+                silence_seconds: 10
                 checks: sentence
                 prompts:
                   fake: { version: customer_chat/fake/v1 }
@@ -131,7 +132,8 @@ class RegionPacksTest {
         assertThat(jp.options()).isEqualTo(Map.of(GPT, options, CLAUDE, Map.of("max_tokens", 1024, "thinking", "disabled"),
                 GPT_FALLBACK, options));
         assertThat(jp.routes()).isEqualTo(Map.of("customer_chat", new Route(List.of(GPT, CLAUDE, GPT_FALLBACK),
-                Duration.ofSeconds(120), CheckMode.SENTENCE, Map.of(GPT, gpt, CLAUDE, claude, GPT_FALLBACK, gpt))));
+                Duration.ofSeconds(120), Duration.ofSeconds(10), CheckMode.SENTENCE,
+                Map.of(GPT, gpt, CLAUDE, claude, GPT_FALLBACK, gpt))));
         assertThat(jp.policy()).isEqualTo(new RegionPack.Policy(Set.of("customer_chat"), RegionPack.AiDisclosure.REQUIRED,
                 ZoneId.of("Asia/Tokyo")));
     }
@@ -157,7 +159,7 @@ class RegionPacksTest {
             String task = route.getKey();
             Prompt fake = new Prompt(task + "/fake/v1", Files.readString(PROMPTS.resolve(task + "/fake/v1.txt")));
             assertThat(dev.routes().get(task)).isEqualTo(new Route(List.of("fake", "fake/backup"), route.getValue().timeout(),
-                    route.getValue().checks(), Map.of("fake", fake, "fake/backup", fake)));
+                    route.getValue().silence(), route.getValue().checks(), Map.of("fake", fake, "fake/backup", fake)));
         }
     }
 
@@ -206,8 +208,8 @@ class RegionPacksTest {
 
     /**
      * M3-9-5: jp cut down to one model, as the eval run asks each model of customer chat's route: the route goes to that
-     * model alone, with its own prompt and the route's time limit and checks; the registry, the options and the policy are
-     * jp's, and jp itself stays as it was.
+     * model alone, with its own prompt, the route's time limit and checks, and as long a silence as the model may have in the
+     * whole route (point 84); the registry, the options and the policy are jp's, and jp itself stays as it was.
      */
     @Test
     void aPackCutDownToOneModelRoutesToItAloneWithItsOwnPrompt() throws IOException {
@@ -216,9 +218,11 @@ class RegionPacksTest {
         Prompt claude = new Prompt("customer_chat/claude/v1", Files.readString(PROMPTS.resolve("customer_chat/claude/v1.txt")));
 
         assertThat(jp.withOnly(CLAUDE)).isEqualTo(new RegionPack("jp", jp.models(), jp.options(), Map.of("customer_chat",
-                new Route(List.of(CLAUDE), Duration.ofSeconds(120), CheckMode.SENTENCE, Map.of(CLAUDE, claude))), jp.policy()));
+                new Route(List.of(CLAUDE), Duration.ofSeconds(120), Duration.ofSeconds(10).dividedBy(3), CheckMode.SENTENCE,
+                        Map.of(CLAUDE, claude))), jp.policy()));
         assertThat(jp.withOnly(GPT_FALLBACK).routes()).isEqualTo(Map.of("customer_chat",
-                new Route(List.of(GPT_FALLBACK), Duration.ofSeconds(120), CheckMode.SENTENCE, Map.of(GPT_FALLBACK, gpt))));
+                new Route(List.of(GPT_FALLBACK), Duration.ofSeconds(120), Duration.ofSeconds(10), CheckMode.SENTENCE,
+                        Map.of(GPT_FALLBACK, gpt))));
         assertThat(jp.withOnly(GPT).routes().get("customer_chat").models()).containsExactly(GPT);
         assertThat(jp).isEqualTo(RegionPacks.read("jp"));
     }
@@ -237,10 +241,10 @@ class RegionPacksTest {
                 new RegionPack.Policy(Set.of("customer_chat", "summary"), dev.policy().aiDisclosure(), dev.policy().timeZone()));
 
         assertThat(two.withOnly("fake").routes()).isEqualTo(Map.of(
-                "customer_chat", new Route(List.of("fake"), chat.timeout(), chat.checks(), Map.of("fake", fake)),
+                "customer_chat", chat.withOnly("fake"),
                 "summary", summary));
         assertThat(two.withOnly("fake/backup").routes()).isEqualTo(Map.of(
-                "customer_chat", new Route(List.of("fake/backup"), chat.timeout(), chat.checks(), Map.of("fake/backup", fake)),
+                "customer_chat", chat.withOnly("fake/backup"),
                 "summary", summary));
         assertThat(dev.models()).containsKey(GPT);
         assertThatThrownBy(() -> dev.withOnly(GPT)).isInstanceOf(IllegalArgumentException.class)
@@ -385,6 +389,15 @@ class RegionPacksTest {
                         routes + ": the route of customer_chat: timeout_seconds must be a whole number above zero, not 0"),
                 arguments(MODELS, ROUTES.replace("timeout_seconds: 120", "timeout_seconds: 1.5"), POLICY,
                         routes + ": the route of customer_chat: timeout_seconds must be a whole number above zero, not 1.5"),
+                arguments(MODELS, ROUTES.replace("silence_seconds: 10", "silence_seconds: 4"), POLICY, routes
+                        + ": the route of customer_chat: silence_seconds must be a whole number of at least 5, as a sound model takes"
+                        + " a few seconds, not 4"),
+                arguments(MODELS, ROUTES.replace("silence_seconds: 10", "silence_seconds: 7.5"), POLICY, routes
+                        + ": the route of customer_chat: silence_seconds must be a whole number of at least 5, as a sound model takes"
+                        + " a few seconds, not 7.5"),
+                arguments(MODELS, ROUTES.replace("silence_seconds: 10", "silence_seconds: 41"), POLICY, routes
+                        + ": the route of customer_chat: silence_seconds can be 40 at most, as timeout_seconds must leave each model its"
+                        + " turn after the silent ones before it, and the last one three times as long, not 41"),
                 arguments(MODELS, ROUTES.replace("customer_chat:", "Customer-Chat:"), POLICY,
                         routes + ": a task is lower-case letters, digits and _, not Customer-Chat"),
                 arguments(MODELS, ROUTES + "extra: 1\n", POLICY, routes + " has the unknown field extra"),

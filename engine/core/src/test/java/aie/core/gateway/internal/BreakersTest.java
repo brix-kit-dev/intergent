@@ -120,7 +120,7 @@ class BreakersTest {
         assertThat(breakers.enter("m")).isNull();
         assertThat(output.getOut().lines().filter(line -> line.contains("The breaker"))).singleElement().asString()
                 .contains(" WARN ").endsWith("The breaker of the model m opens, as 10 of its 10 calls in the last 60 s failed as a"
-                        + " model error or ran out of time: the gateway skips the model for 30 s");
+                        + " model error, ran out of time or fell silent: the gateway skips the model for 30 s");
     }
 
     @Test
@@ -208,6 +208,33 @@ class BreakersTest {
         assertThat(breakers.enter("m")).as("the trial is still out").isNull();
     }
 
+    /**
+     * Point 84: a breaker takes every call only while it is closed; one that lets a trial in takes one, and is not skipped
+     * all the same. Of the calls let in, those that came before it opened see it opened since; the trial never does, for
+     * its own end decides.
+     */
+    @Test
+    void anOpenBreakerTakesOneCallAtMostAndOnlyEarlierCallsSeeItOpenedSince() {
+        Permit before = breakers.enter("m");
+        assertThat(breakers.takesAll("m")).isTrue();
+        assertThat(before.openedSince()).isFalse();
+        open("m");
+
+        assertThat(breakers.takesAll("m")).isFalse();
+        assertThat(before.openedSince()).isTrue();
+        later(Breakers.OPEN_FOR);
+        assertThat(breakers.skips("m")).as("a trial may go").isFalse();
+        assertThat(breakers.takesAll("m")).as("but it is one call").isFalse();
+        Permit trial = breakers.enter("m");
+        assertThat(trial.openedSince()).isFalse();
+        trial.end(Outcome.ANSWERED);
+        assertThat(breakers.takesAll("m")).isTrue();
+        assertThat(breakers.takesAll("m", KEY)).as("a key with no breaker of the model").isTrue();
+        calls("m", KEY, Outcome.FAILED, 10);
+        assertThat(breakers.takesAll("m", KEY)).isFalse();
+        assertThat(breakers.takesAll("m")).as("the platform's").isTrue();
+    }
+
     @Test
     void onlyOneOfManyCallsAtOnceIsTheTrial() throws Exception {
         open("m");
@@ -260,8 +287,8 @@ class BreakersTest {
         trial.end(Outcome.FAILED);
 
         assertThat(output.getOut().lines().filter(line -> line.contains("opens again"))).singleElement().asString()
-                .contains(" WARN ").endsWith("The breaker of the model m opens again, as its trial call failed as a model error or"
-                        + " ran out of time: the gateway skips the model for 30 s more");
+                .contains(" WARN ").endsWith("The breaker of the model m opens again, as its trial call failed as a model error,"
+                        + " ran out of time or fell silent: the gateway skips the model for 30 s more");
         later(Duration.ofSeconds(30).minusNanos(1));
         assertThat(breakers.enter("m")).isNull();
         later(Duration.ofNanos(1));
@@ -417,9 +444,9 @@ class BreakersTest {
         assertThat(breakers.skips("m", KEY)).isFalse();
         assertThat(breakerLines(output)).containsExactly(
                 "WARN The breaker of the model m with the key " + KEY + " opens, as 6 of its 11 calls in the last 60 s failed"
-                        + " as a model error or ran out of time: the gateway skips the model with this key for 30 s",
-                "WARN The breaker of the model m with the key " + KEY + " opens again, as its trial call failed as a model error"
-                        + " or ran out of time: the gateway skips the model with this key for 30 s more",
+                        + " as a model error, ran out of time or fell silent: the gateway skips the model with this key for 30 s",
+                "WARN The breaker of the model m with the key " + KEY + " opens again, as its trial call failed as a model error,"
+                        + " ran out of time or fell silent: the gateway skips the model with this key for 30 s more",
                 "INFO The breaker of the model m with the key " + KEY + " closes, as its trial call answered: the gateway calls"
                         + " the model with this key again");
         calls("m", KEY, Outcome.FAILED, 9);

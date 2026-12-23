@@ -159,6 +159,11 @@ public interface ModelPort {
         public enum Kind {
             /** No answer, or no end of it, within the call's time. */
             TIMED_OUT,
+            /**
+             * The model sent nothing for longer than its route allows, before its first piece or between two, so the
+             * gateway stopped the call (point 84). An adapter never says so: to it, the caller cancelled.
+             */
+            SILENT,
             /** The model or its service would not take the request as it was, such as an answer of 400. */
             REJECTED,
             /**

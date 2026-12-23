@@ -21,11 +21,16 @@ import java.util.function.Supplier;
  */
 final class StoppableHttpClient implements HttpClient {
 
-    /** Gets the request's future as soon as the request is under way, so that it can cancel it from another thread. */
-    @FunctionalInterface
+    /** Gets what there is to stop from another thread: the request as soon as it is under way, then its answer. */
     interface Tracker {
 
         void track(CompletableFuture<?> request);
+
+        /**
+         * The service has answered, and its request's future is done. The library reads the rest on the calling thread: of
+         * an error that is all of its body, before the library says anything (point 84).
+         */
+        void answered(HttpResponse response);
     }
 
     /** The tracker of the call on this thread. The library calls this client on the calling thread for a synchronous call. */
@@ -56,7 +61,9 @@ final class StoppableHttpClient implements HttpClient {
         CompletableFuture<HttpResponse> sent = delegate.executeAsync(request, options);
         tracker.track(sent);
         try {
-            return sent.get();
+            HttpResponse response = sent.get();
+            tracker.answered(response);
+            return response;
         } catch (CancellationException stopped) {
             throw new OpenAIIoException("The request was stopped before its answer began", stopped);
         } catch (ExecutionException failed) {

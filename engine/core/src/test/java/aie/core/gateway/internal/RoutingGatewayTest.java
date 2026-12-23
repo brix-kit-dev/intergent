@@ -1952,13 +1952,14 @@ class RoutingGatewayTest {
     /**
      * M3-12 decision 1: only a model error and a request the model would not take, such as one for a model its service no
      * longer has, go to the next model, which may well take it; and a key the model's service would not take (point
-     * 53-5-1), as the next model goes with a key of its own. A model error goes to the same model twice more first
+     * 53-5-1), as the next model goes with a key of its own; and a silence longer than the route allows (point 84). A
+     * model error goes to the same model twice more first
      * (M3-12-2), as a service that broke may well answer the next time; a request or a key the model would not take, it
      * would not take the next time either. A refusal is an answer of its own (blueprint 8.6); the time running out is the
      * whole answer's; an interrupt is this side's. The answer then fails as its model did.
      */
     @Test
-    void onlyAModelErrorOrARequestOrAKeyTheModelWouldNotTakeGoesToTheNextModel() {
+    void onlyAModelErrorOrASilenceOrARequestOrAKeyTheModelWouldNotTakeGoesToTheNextModel() {
         for (ModelPort.Failed.Kind kind : ModelPort.Failed.Kind.values()) {
             calls.clear();
             Gateway gateway = new RoutingGateway(NO_WAIT, Map.of(
@@ -1974,7 +1975,7 @@ class RoutingGatewayTest {
                     assertThat(calls).as(kind.name()).extracting(ModelPort.Request::model)
                             .containsExactly("first", "first", "first", "second");
                 }
-                case REJECTED, KEY_REFUSED -> {
+                case SILENT, REJECTED, KEY_REFUSED -> {
                     assertThat(result).as(kind.name()).isEqualTo(new Completed(new Usage(8, 2)));
                     assertThat(calls).as(kind.name()).extracting(ModelPort.Request::model).containsExactly("first", "second");
                 }
@@ -2577,7 +2578,7 @@ class RoutingGatewayTest {
         assertThat(calls).extracting(ModelPort.Request::model).containsExactly("first", "second");
         assertThat(asked).isEmpty();
         assertThat(output).contains("The breaker of the model first opens, as 10 of its 10 calls in the last 60 s failed as a"
-                        + " model error or ran out of time: the gateway skips the model for 30 s",
+                        + " model error, ran out of time or fell silent: the gateway skips the model for 30 s",
                 "The task chat does not try the model first again, as its breaker is open",
                 "The task chat goes on to the model second with the prompt chat/test/v1, as the model first failed before anything"
                         + " of its answer went out");
@@ -2639,8 +2640,8 @@ class RoutingGatewayTest {
         assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Completed(new Usage(6, 2)));
 
         assertThat(calls).extracting(ModelPort.Request::model).containsExactly("first", "second");
-        assertThat(output).contains("The breaker of the model first opens again, as its trial call failed as a model error or ran"
-                + " out of time: the gateway skips the model for 30 s more");
+        assertThat(output).contains("The breaker of the model first opens again, as its trial call failed as a model error, ran"
+                + " out of time or fell silent: the gateway skips the model for 30 s more");
         calls.clear();
         clock.addAndGet(Breakers.OPEN_FOR.minusNanos(1).toNanos());
         assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Completed(new Usage(5, 2)));
@@ -2723,11 +2724,12 @@ class RoutingGatewayTest {
     }
 
     /**
-     * M3-12 decision 5: only a model error or a call that ran out of time counts against a model. A request or a key it
+     * M3-12 decision 5: only a model error, a call that ran out of time or a silence longer than the route allows (point
+     * 84) counts against a model. A request or a key it
      * would not take, a refusal, an interrupt or a cancel counts not at all, so 12 of them leave its breaker closed.
      */
     @Test
-    void onlyAModelErrorOrATimeOutCountsAgainstAModel() {
+    void onlyAModelErrorOrATimeOutOrASilenceCountsAgainstAModel() {
         List<ModelPort.Result> endings = new ArrayList<>();
         for (ModelPort.Failed.Kind kind : ModelPort.Failed.Kind.values()) {
             endings.add(endedAs(kind, new ModelPort.Usage(1, 0)));
@@ -2743,7 +2745,8 @@ class RoutingGatewayTest {
                 // Three calls an answer, the 10th of which opens the breaker, with no retry after it; then none.
                 case ModelPort.Failed failed when failed.kind() == ModelPort.Failed.Kind.MODEL_ERROR -> 10;
                 // A call an answer, the 10th of which opens the breaker; then none.
-                case ModelPort.Failed failed when failed.kind() == ModelPort.Failed.Kind.TIMED_OUT -> 10;
+                case ModelPort.Failed failed when failed.kind() == ModelPort.Failed.Kind.TIMED_OUT
+                        || failed.kind() == ModelPort.Failed.Kind.SILENT -> 10;
                 default -> 12;
             };
             assertThat(calls).as(ending.toString()).hasSize(made);
@@ -2827,6 +2830,345 @@ class RoutingGatewayTest {
 
         assertThat(calls).extracting(ModelPort.Request::model).containsExactly("first", "first", "first", "first", "first",
                 "first", "first", "first", "first", "first", "second", "second", "second");
+    }
+
+    /**
+     * A model that takes these steps in turn, each a piece it sends or some milliseconds in which it sends nothing and looks,
+     * as the adapters do, whether the call is to stop; then it completes.
+     */
+    private RoutingGateway.Model pausing(String name, Object... steps) {
+        return new RoutingGateway.Model((request, output) -> {
+            events.add("model " + name);
+            calls.add(request);
+            for (Object step : steps) {
+                if (step instanceof Integer millis) {
+                    for (long until = System.nanoTime() + millis * 1_000_000L; System.nanoTime() - until < 0; pause(Duration.ofMillis(1))) {
+                        if (request.cancellation().requested()) {
+                            return new ModelPort.Cancelled(new ModelPort.Usage(3, 1));
+                        }
+                    }
+                } else {
+                    output.text((String) step);
+                }
+            }
+            return DONE;
+        }, DataClass.SENSITIVE, PRICE);
+    }
+
+    /** A route to these models, which may be silent for so long while another of them can answer instead (point 84). */
+    private static Route silentFor(int millis, String... models) {
+        return new Route(List.of(models), MINUTE, Duration.ofMillis(millis), CheckMode.SENTENCE, prompts(List.of(models)));
+    }
+
+    private RoutingGateway routed(Route route, Checks checks, Map<String, RoutingGateway.Model> models) {
+        return new RoutingGateway(NO_WAIT, () -> 0L, models, Map.of("chat", route), checks, audit, metering, budgets, telemetry,
+                TENANT_CALLS, OUTSIDE);
+    }
+
+    /**
+     * Point 84: a model that sends nothing for longer than its route allows is stopped, and the next model answers, not the
+     * same one again. The call counts as failed for its silence, with what it used; the log says so.
+     */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void aModelThatSendsNothingLeavesTheAnswerToTheNext(CapturedOutput output) {
+        Gateway gateway = routed(silentFor(200, "mute", "next"), PASSING,
+                Map.of("mute", pausing("mute", 30_000), "next", model("next", DONE, "b")));
+        long asked = System.nanoTime();
+
+        Result result = answer(gateway, ask(gateway, "chat", "Hello"));
+
+        assertThat(Duration.ofNanos(System.nanoTime() - asked)).isBetween(Duration.ofMillis(200), Duration.ofSeconds(10));
+        assertThat(events).containsExactly("model mute", "model next", "caller b");
+        assertThat(result).isEqualTo(new Completed(new Usage(3 + 5, 1 + 2)));
+        assertThat(audited).extracting(Audit.Entry::model, Audit.Entry::event).containsExactly(tuple("mute", Audit.Event.MODEL_CALLED),
+                tuple("mute", Audit.Event.FAILED), tuple("next", Audit.Event.MODEL_CALLED), tuple("next", Audit.Event.COMPLETED));
+        assertThat(metered).extracting(Metering.Use::model, Metering.Use::inputTokens).containsExactly(tuple("mute", 3L), tuple("next", 5L));
+        assertThat(telemetry.counted).extracting(TelemetryPort.ModelCall::errorType).containsExactly("silent", null);
+        assertThat(output).contains("The model mute failed the task chat with the prompt chat/test/v1 after 0 piece(s): SILENT"
+                + " (It sent nothing for PT0.2S)");
+    }
+
+    /** Point 84: so does a model that stalls while the check still holds all it sent, so that nothing of it goes out. */
+    @Test
+    void aModelThatStallsBeforeAnythingWentOutLeavesTheAnswerToTheNext() {
+        Gateway gateway = routed(silentFor(2_000, "stalls", "next"), outputs((task, mode, instructions) -> holding(new StringBuilder())),
+                Map.of("stalls", pausing("stalls", "half", 100, " a word", 30_000), "next", model("next", DONE, "whole")));
+        long asked = System.nanoTime();
+
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isInstanceOf(Completed.class);
+
+        assertThat(Duration.ofNanos(System.nanoTime() - asked)).as("no longer than while another can answer")
+                .isBetween(Duration.ofMillis(2_000), Duration.ofMillis(5_900));
+        assertThat(events).containsExactly("model stalls", "model next", "caller whole");
+    }
+
+    /**
+     * Point 84: once a part of the answer went out, no other model can answer instead, so a pause may be three times as long.
+     * One longer than that ends the answer as failed, and no other model is asked.
+     */
+    @Test
+    void aModelThatStallsAfterAPartWentOutGetsThreeTimesAsLong() {
+        Gateway gateway = routed(silentFor(500, "stalls", "next"), PASSING,
+                Map.of("stalls", pausing("stalls", "a", 700, "b", 30_000), "next", model("next", DONE, "x")));
+        long asked = System.nanoTime();
+
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Failed(2, new Usage(3, 1)));
+
+        assertThat(Duration.ofNanos(System.nanoTime() - asked)).isBetween(Duration.ofMillis(2_200), Duration.ofSeconds(15));
+        assertThat(events).containsExactly("model stalls", "caller a", "caller b");
+    }
+
+    /** Point 84: the last model there is gets three times as long, as a slow answer is better than none; then it fails too. */
+    @Test
+    void theLastModelGetsThreeTimesAsLong() {
+        Gateway slow = routed(silentFor(500, "slow"), PASSING, Map.of("slow", pausing("slow", 700, "late")));
+        Gateway mute = routed(silentFor(100, "first", "last"), PASSING,
+                Map.of("first", pausing("first", 30_000), "last", pausing("last", 30_000)));
+
+        assertThat(answer(slow, ask(slow, "chat", "Hello"))).isInstanceOf(Completed.class);
+        assertThat(answer(mute, ask(mute, "chat", "Hello"))).isEqualTo(new Failed(0, new Usage(6, 2)));
+
+        assertThat(events).containsExactly("model slow", "caller late", "model first", "model last");
+    }
+
+    /**
+     * Point 84: silences count for a model's breaker as failures do, so after ten of them answers skip the model. And a
+     * model whose only fallback is skipped so is the last there is.
+     */
+    @Test
+    void aSilentModelIsSkippedAndOneBeforeASkippedModelIsTheLast() {
+        ModelPort slow = pausing("slow", 1_200, "late").port();
+        Gateway gateway = new RoutingGateway(NO_WAIT, () -> 0L, Map.of("mute", pausing("mute", 30_000),
+                        "slow", new RoutingGateway.Model(slow, DataClass.SENSITIVE, PRICE)),
+                Map.of("opening", silentFor(10, "mute"), "chat", silentFor(600, "slow", "mute")), PASSING, audit, metering, budgets,
+                telemetry, TENANT_CALLS, OUTSIDE);
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).as("mute can still answer instead of slow").isInstanceOf(Failed.class);
+        for (int answer = 0; answer < 9; answer++) {
+            assertThat(answer(gateway, ask(gateway, "opening", "Hello"))).isInstanceOf(Failed.class);
+        }
+        events.clear();
+
+        assertThat(answer(gateway, ask(gateway, "opening", "Hello"))).isEqualTo(new Failed(0, new Usage(0, 0)));
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isInstanceOf(Completed.class);
+
+        assertThat(events).containsExactly("model slow", "caller late");
+    }
+
+    /**
+     * Point 84: once a part of the answer went out, waiting longer is for the rest of it, which a model whose breaker has
+     * opened by then does not send any more. So its answers wait no longer than its route's silence: were they to wait three
+     * times as long, they would hold the instance's places while new questions are turned away.
+     */
+    @Test
+    void anAnswerThatStallsWaitsNoLongerOnceItsModelsBreakerIsOpen() {
+        AtomicReference<Gateway> gateway = new AtomicReference<>();
+        ModelPort stalling = pausing("stalls", "a", 30_000).port();
+        RoutingGateway.Model breaking = new RoutingGateway.Model((request, output) -> {
+            if (request.turns().getLast().text().equals("fail")) {
+                return new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "it broke", 0, new ModelPort.Usage(0, 0));
+            }
+            for (int failing = 0; failing < 4; failing++) {
+                assertThat(answer(gateway.get(), ask(gateway.get(), "opening", "fail"))).isInstanceOf(Failed.class);
+            }
+            return stalling.generate(request, output);
+        }, DataClass.SENSITIVE, PRICE);
+        gateway.set(new RoutingGateway(NO_WAIT, () -> 0L, Map.of("stalls", breaking, "next", model("next", DONE, "x")),
+                Map.of("opening", silentFor(2_000, "stalls"), "chat", silentFor(2_000, "stalls", "next")), PASSING, audit, metering, budgets,
+                telemetry, TENANT_CALLS, OUTSIDE));
+        long asked = System.nanoTime();
+
+        assertThat(answer(gateway.get(), ask(gateway.get(), "chat", "Hello"))).isInstanceOf(Failed.class);
+
+        assertThat(Duration.ofNanos(System.nanoTime() - asked)).isBetween(Duration.ofMillis(2_000), Duration.ofMillis(5_900));
+        assertThat(events).containsExactly("model stalls", "caller a");
+    }
+
+    /** Point 84: whether another model can answer instead is asked when the silence has lasted, not when the call starts. */
+    @Test
+    void aModelWhoseLastFallbackIsSkippedByThenIsTheLast() {
+        AtomicReference<Gateway> gateway = new AtomicReference<>();
+        ModelPort slow = pausing("slow", 1_200, "late").port();
+        RoutingGateway.Model outlasting = new RoutingGateway.Model((request, output) -> {
+            for (int failing = 0; failing < 4; failing++) {
+                assertThat(answer(gateway.get(), ask(gateway.get(), "opening", "Hello"))).isInstanceOf(Failed.class);
+            }
+            return slow.generate(request, output);
+        }, DataClass.SENSITIVE, PRICE);
+        gateway.set(new RoutingGateway(NO_WAIT, () -> 0L, Map.of("slow", outlasting, "broken", model("broken",
+                        new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "it broke", 0, new ModelPort.Usage(0, 0)))),
+                Map.of("opening", silentFor(600, "broken"), "chat", silentFor(600, "slow", "broken")), PASSING, audit, metering, budgets,
+                telemetry, TENANT_CALLS, OUTSIDE));
+
+        assertThat(answer(gateway.get(), ask(gateway.get(), "chat", "Hello"))).isInstanceOf(Completed.class);
+
+        assertThat(events).endsWith("model slow", "caller late");
+    }
+
+    /**
+     * Point 84: a fallback whose breaker lets its trial in takes one answer, not all that wait. So an answer waits on for
+     * its slow model then: were all that wait to leave it at that moment, one would get the trial, and the others would find
+     * no model left and fail, though their model was about to answer.
+     */
+    @Test
+    void anAnswerWaitsOnWhileItsFallbackOnlyLetsATrialIn() {
+        AtomicLong clock = new AtomicLong();
+        AtomicReference<Gateway> gateway = new AtomicReference<>();
+        ModelPort slow = pausing("slow", 1_200, "late").port();
+        RoutingGateway.Model outlasting = new RoutingGateway.Model((request, output) -> {
+            for (int failing = 0; failing < 4; failing++) {
+                assertThat(answer(gateway.get(), ask(gateway.get(), "opening", "Hello"))).isInstanceOf(Failed.class);
+            }
+            Thread.startVirtualThread(() -> {
+                pause(Duration.ofMillis(800));
+                clock.addAndGet(Breakers.OPEN_FOR.toNanos());
+            });
+            return slow.generate(request, output);
+        }, DataClass.SENSITIVE, PRICE);
+        gateway.set(breaking(clock, Map.of("slow", outlasting, "broken", model("broken",
+                        new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "it broke", 0, new ModelPort.Usage(0, 0)))),
+                Map.of("opening", silentFor(600, "broken"), "chat", silentFor(600, "slow", "broken"))));
+
+        assertThat(answer(gateway.get(), ask(gateway.get(), "chat", "Hello"))).isInstanceOf(Completed.class);
+
+        assertThat(events).endsWith("model slow", "caller late");
+    }
+
+    /**
+     * Point 84: a trial is to show whether its model answers again, so the breaker that it holds open is no reason to wait
+     * less for it. One that pauses after a part went out gets three times the silence, as a call does whose model's breaker
+     * has not opened since it began. Cut off, it would hold the breaker open for 30 s more.
+     */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void aTrialThatPausesAfterAPartWentOutIsWaitedFor(CapturedOutput output) {
+        AtomicLong clock = new AtomicLong();
+        AtomicBoolean down = new AtomicBoolean(true);
+        ModelPort back = pausing("back", "a", 900, "b").port();
+        RoutingGateway.Model flaky = new RoutingGateway.Model((request, out) -> {
+            if (down.get()) {
+                return new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "it broke", 0, new ModelPort.Usage(0, 0));
+            }
+            return back.generate(request, out);
+        }, DataClass.SENSITIVE, PRICE);
+        Gateway gateway = breaking(clock, Map.of("flaky", flaky), Map.of("chat", silentFor(600, "flaky")));
+        for (int failing = 0; failing < 4; failing++) {
+            assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isInstanceOf(Failed.class);
+        }
+        down.set(false);
+        clock.addAndGet(Breakers.OPEN_FOR.toNanos());
+
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isInstanceOf(Completed.class);
+
+        assertThat(events).endsWith("model back", "caller a", "caller b");
+        assertThat(output.getOut()).doesNotContain("opens again").contains("closes, as its trial call answered");
+    }
+
+    /**
+     * Point 84: a route cut down to one of its models, as the evals ask each alone, waits for it just as long as the whole
+     * route does. Else a model that production drops would pass them.
+     */
+    @Test
+    void aRouteCutToOneModelWaitsForItAsLongAsTheWholeRoute() {
+        Route route = silentFor(500, "first", "last");
+
+        assertThat(route.withOnly("first")).isEqualTo(new Route(List.of("first"), MINUTE, Duration.ofMillis(500).dividedBy(3),
+                CheckMode.SENTENCE, prompts(List.of("first"))));
+        assertThat(route.withOnly("last")).isEqualTo(silentFor(500, "last"));
+        Gateway alone = routed(route.withOnly("first"), PASSING, Map.of("first", pausing("first", 700, "late")));
+        assertThat(answer(alone, ask(alone, "chat", "Hello"))).isInstanceOf(Failed.class);
+        assertThatThrownBy(() -> route.withOnly("other")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /** Point 84: while the caller takes a piece, however long it needs for it, the model is not waited for. */
+    @Test
+    void theTimeTheCallerTakesForAPieceIsNoSilence() throws Exception {
+        assertThatNoSilenceIsSeen(PASSING, piece -> pause(Duration.ofMillis(1_000)));
+    }
+
+    /** Point 84: nor while a piece is checked. */
+    @Test
+    void theTimeTheCheckTakesForAPieceIsNoSilence() throws Exception {
+        assertThatNoSilenceIsSeen(outputs((task, mode, instructions) -> new Checks.Output() {
+            @Override
+            public Checks.Verdict piece(String piece) {
+                pause(Duration.ofMillis(1_000));
+                return new Checks.Release(piece);
+            }
+
+            @Override
+            public Checks.Verdict end() {
+                return new Checks.Release("");
+            }
+        }), piece -> { });
+    }
+
+    /** An answer of two pieces, each of which this side needs longer for than the model may be silent. */
+    private void assertThatNoSilenceIsSeen(Checks checks, Gateway.Output caller) {
+        AtomicBoolean stopped = new AtomicBoolean();
+        RoutingGateway.Model watched = new RoutingGateway.Model((request, output) -> {
+            Thread watcher = Thread.ofVirtual().start(() -> {
+                while (!Thread.currentThread().isInterrupted()) {
+                    stopped.compareAndSet(false, request.cancellation().requested());
+                    pause(Duration.ofMillis(1));
+                }
+            });
+            output.text("a");
+            output.text("b");
+            watcher.interrupt();
+            return DONE;
+        }, DataClass.SENSITIVE, PRICE);
+        Gateway gateway = routed(silentFor(700, "watched", "next"), checks, Map.of("watched", watched, "next", model("next", DONE)));
+
+        assertThat(gateway.answer(ask(gateway, "chat", "Hello"), caller)).isInstanceOf(Completed.class);
+
+        assertThat(stopped).as("the call was to stop").isFalse();
+    }
+
+    /** Point 84: an answer that its caller stops while the model is silent is cancelled, not failed, and no other model is asked. */
+    @Test
+    void aCancelDuringASilenceIsACancel() {
+        Gateway gateway = routed(silentFor(20_000, "mute", "next"), PASSING,
+                Map.of("mute", pausing("mute", 30_000), "next", model("next", DONE, "x")));
+        long until = System.nanoTime() + Duration.ofMillis(100).toNanos();
+
+        Result result = answer(gateway, new Request("chat", List.of(new Turn(Role.USER, "Hello")), () -> System.nanoTime() - until >= 0,
+                DataClass.PUBLIC, checked(gateway, "chat", "Hello"), MESSAGE));
+
+        assertThat(result).isEqualTo(new Cancelled(new Usage(3, 1)));
+        assertThat(events).containsExactly("model mute");
+    }
+
+    /** Point 84: and so is one that its caller stops just as the silence has lasted too long, which its model's breaker does not count. */
+    @Test
+    void aCancelThatComesWithATooLongSilenceIsACancel() {
+        AtomicBoolean cancelled = new AtomicBoolean();
+        RoutingGateway.Model mute = new RoutingGateway.Model((request, output) -> {
+            while (!request.cancellation().requested()) {
+                pause(Duration.ofMillis(1));
+            }
+            cancelled.set(true);
+            return new ModelPort.Cancelled(new ModelPort.Usage(3, 0));
+        }, DataClass.SENSITIVE, PRICE);
+        Gateway gateway = routed(silentFor(50, "mute", "next"), PASSING, Map.of("mute", mute, "next", model("next", DONE, "x")));
+
+        Result result = answer(gateway, new Request("chat", List.of(new Turn(Role.USER, "Hello")), cancelled::get, DataClass.PUBLIC,
+                checked(gateway, "chat", "Hello"), MESSAGE));
+
+        assertThat(result).isEqualTo(new Cancelled(new Usage(3, 0)));
+        assertThat(events).as("no other model was asked").isEmpty();
+    }
+
+    /** Point 84: a route allows a silence above zero and no longer than the time it gives an answer; one that names none, all of it. */
+    @Test
+    void aRoutesSilenceIsAboveZeroAndWithinItsTime() {
+        assertThat(route("m").silence()).isEqualTo(MINUTE);
+        assertThat(new Route(List.of("m"), Duration.ofSeconds(3), CheckMode.FULL, prompts(List.of("m"))).silence())
+                .isEqualTo(Duration.ofSeconds(3));
+        for (Duration silence : new Duration[] {null, Duration.ZERO, Duration.ofSeconds(-1), MINUTE.plusNanos(1)}) {
+            assertThatThrownBy(() -> new Route(List.of("m"), MINUTE, silence, CheckMode.FULL, prompts(List.of("m"))))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageStartingWith("A route allows a silence above zero");
+        }
     }
 
     /** Sleeps on a model's thread, as a slow model takes its time. */
