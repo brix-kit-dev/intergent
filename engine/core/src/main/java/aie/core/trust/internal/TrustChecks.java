@@ -9,6 +9,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
+import java.util.function.Supplier;
 
 /**
  * {@link Checks} through {@link ModerationPort} and {@link RedactionPort} (blueprint 9.1). The input check is the
@@ -16,6 +18,11 @@ import java.util.concurrent.ConcurrentHashMap;
  * passes and holds personal data calls for the personal class at least (M3-4-2). What a model is shown is masked by the
  * redaction. An answer is held by its route's check mode, checked unit by unit and let out masked (M3-4-3), see
  * {@link HeldOutput}.
+ *
+ * <p>What end users say is checked and masked by half of the processors at most, one text at a time each (point 100). It
+ * may be 32,000 characters long, and a history has 50 of them; to read one computes for some milliseconds, and a virtual
+ * thread that computes keeps its processor until it is done. So however much there is to read, the other half of the
+ * processors goes on with everything else.
  */
 public final class TrustChecks implements Checks {
 
@@ -23,6 +30,8 @@ public final class TrustChecks implements Checks {
     private final RedactionPort redaction;
     /** The stretches of each prompt an answer may not repeat, worked out once, since a region pack has a few prompts. */
     private final Map<String, Set<String>> stretches = new ConcurrentHashMap<>();
+    /** Fair, so that a text waits its turn, however many others keep coming. */
+    private final Semaphore processors = new Semaphore(Math.max(1, Runtime.getRuntime().availableProcessors() / 2), true);
 
     public TrustChecks(ModerationPort moderation, RedactionPort redaction) {
         this.moderation = Objects.requireNonNull(moderation, "The trust layer checks through a moderation port");
@@ -38,11 +47,11 @@ public final class TrustChecks implements Checks {
         if (task == null || text == null) {
             throw new IllegalArgumentException("The input check needs the task and the text");
         }
-        return switch (moderation.moderate(new ModerationPort.Content(ModerationPort.Direction.INPUT, text))) {
+        return read(() -> switch (moderation.moderate(new ModerationPort.Content(ModerationPort.Direction.INPUT, text))) {
             case ModerationPort.Allowed allowed ->
                     new Passed(redaction.redact(text).found().isEmpty() ? DataClass.PUBLIC : DataClass.PERSONAL);
             case ModerationPort.Blocked blocked -> new Blocked(blocked.rule());
-        };
+        });
     }
 
     @Override
@@ -50,7 +59,17 @@ public final class TrustChecks implements Checks {
         if (text == null) {
             throw new IllegalArgumentException("Only a text can be masked");
         }
-        return Objects.requireNonNull(redaction.redact(text).text(), "The redaction gave no text");
+        return Objects.requireNonNull(read(() -> redaction.redact(text)).text(), "The redaction gave no text");
+    }
+
+    /** Reads one text once a processor is free for it. An adapter that calls a service instead would need none. */
+    private <T> T read(Supplier<T> reading) {
+        processors.acquireUninterruptibly();
+        try {
+            return reading.get();
+        } finally {
+            processors.release();
+        }
     }
 
     /** With the input check alone, every piece goes out as it came, unchecked and unmasked (blueprint 9.2). */

@@ -8,9 +8,15 @@ import aie.core.trust.api.Checks;
 import aie.core.trust.api.DataClass;
 import aie.ports.ModerationPort;
 import aie.ports.RedactionPort;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 class TrustChecksTest {
@@ -36,6 +42,47 @@ class TrustChecksTest {
             return new RedactionPort.Redacted(result,
                     result.equals(text) ? Set.of() : Set.of(RedactionPort.Kind.PHONE));
         };
+    }
+
+    /**
+     * Point 100: half of the processors read texts at most, whether to check or to mask them, however many come at once.
+     * All of them are read in the end.
+     */
+    @Test
+    void halfOfTheProcessorsReadTextsAtMost() throws Exception {
+        AtomicInteger reading = new AtomicInteger();
+        AtomicInteger most = new AtomicInteger();
+        Runnable read = () -> {
+            most.accumulateAndGet(reading.incrementAndGet(), Math::max);
+            try {
+                Thread.sleep(5);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            } finally {
+                reading.decrementAndGet();
+            }
+        };
+        Checks checks = new TrustChecks(content -> {
+            read.run();
+            return new ModerationPort.Allowed();
+        }, text -> {
+            read.run();
+            return new RedactionPort.Redacted(text, Set.of());
+        });
+
+        try (ExecutorService texts = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<?>> all = new ArrayList<>();
+            for (int i = 0; i < 100; i++) {
+                all.add(texts.submit(() -> checks.input("customer_chat", "Hello")));
+                all.add(texts.submit(() -> checks.masked("Hello")));
+            }
+            for (Future<?> text : all) {
+                text.get(30, TimeUnit.SECONDS);
+            }
+        }
+
+        assertThat(most.get()).isBetween(1, Math.max(1, Runtime.getRuntime().availableProcessors() / 2));
+        assertThat(reading).hasValue(0);
     }
 
     /** M3-4-1: the input check is the moderation's verdict on the text, as it is, on its way in. */

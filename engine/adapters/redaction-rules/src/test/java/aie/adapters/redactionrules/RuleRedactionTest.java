@@ -117,6 +117,47 @@ class RuleRedactionTest {
         assertThat(RuleRedaction.placeholder(Kind.CARD)).isEqualTo("[card]");
     }
 
+    /**
+     * Where an address ends: after its last label of two letters or more, whatever labels come before it. What touches it
+     * after that is the rest of its domain, and no address of its own.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "a@b.co.jp|[email]",
+        "a@b.com.1|[email].1",
+        "a@b.1.com|[email]",
+        "a@b.com.|[email].",
+        "a@b.com..x|[email]..x",
+        "a@b.com.1@c.org|[email].1@c.org",
+        "a@b.1.c@d.com|a@[email]",
+        "a@@b.com|a@@b.com",
+        "@b.com and x@.com|@b.com and x@.com",
+        "a@b.com@c.org|[email]@c.org",
+        "a@b.c|a@b.c",
+        "a@b.com-x|a@b.com-x",
+        "a@b.c1.x2|a@b.c1.x2",
+        "日本a@b.com日本|日本[email]日本",
+        "a@b.com,c@d.org;e＠f.net|[email],[email];[email]",
+    })
+    void anAddressEndsWithItsLastLabelOfLetters(String text, String masked) {
+        assertThat(redaction.redact(text).text()).isEqualTo(masked);
+    }
+
+    /**
+     * Point 100: a text of the longest length costs about as much as any other, whatever it is made of, and overflows no
+     * stack, as an address with thousands of labels did before.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"a.", "a@", "a.a@", "1.a@b.", "+123456789012345678901234", "+1(1)1(1)1", "0 ", "1 1-", "01-1", "13", "((0", "＋９０"})
+    void aTextMadeToBeSlowIsMaskedInTime(String unit) {
+        long started = System.nanoTime();
+
+        redaction.redact("a@" + unit.repeat(31_998 / unit.length()));
+        redaction.redact(unit.repeat(32_000 / unit.length()));
+        assertThat(redaction.redact(unit.repeat(31_900 / unit.length()) + " or mail me at taro@example.com").found()).contains(Kind.EMAIL);
+        assertThat(System.nanoTime() - started).isLessThan(3_000_000_000L);
+    }
+
     /** A long text costs no more than a pass over it, even one long run of digits or one of digits and spaces. */
     @Test
     void aLongTextIsMaskedInTime() {

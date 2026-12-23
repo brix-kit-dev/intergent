@@ -28,6 +28,10 @@ import java.util.regex.Pattern;
  * A number inside a longer run of digits is not taken for one of these. Emails go first, then cards, then phones, so the
  * digits of an address or a card are not read as a phone. Rules always miss some personal data, so masking never lowers
  * a data class (blueprint 7.3).
+ *
+ * <p>Whatever anyone says is masked in a time that grows no faster than its length, and with a stack that does not grow
+ * with it (point 100): the patterns of the numbers repeat a bounded number of times, and an address, which may be of any
+ * length, is read by hand.
  */
 public final class RuleRedaction implements RedactionPort {
 
@@ -35,8 +39,6 @@ public final class RuleRedaction implements RedactionPort {
     /** Between two groups of a number: a space, a hyphen of any width, or the long vowel mark typed for one. */
     private static final String SEPARATOR = "[\\x20\\u3000\\-‐－ー]";
 
-    private static final Pattern EMAIL = Pattern.compile(
-            "(?<![A-Za-z0-9._%+\\-])[A-Za-z0-9._%+\\-]+[@＠][A-Za-z0-9\\-]+(?:\\.[A-Za-z0-9\\-]+)*\\.[A-Za-z]{2,}(?![A-Za-z0-9\\-])");
     private static final Pattern CARD = Pattern.compile(
             "(?<![0-9０-９+＋])" + DIGIT + "(?:" + SEPARATOR + "?" + DIGIT + "){12,18}(?![0-9０-９])");
     private static final Pattern INTERNATIONAL = Pattern.compile("(?<![0-9０-９A-Za-z])[+＋]" + DIGIT + "{1,3}(?:" + SEPARATOR
@@ -46,9 +48,8 @@ public final class RuleRedaction implements RedactionPort {
     private static final Pattern CHINESE_MOBILE = Pattern.compile("(?<![0-9０-９+＋])[1１][3-9３-９]" + DIGIT + SEPARATOR + "?"
             + DIGIT + "{4}" + SEPARATOR + "?" + DIGIT + "{4}(?![0-9０-９])");
 
-    /** The rules in the order they apply, each with the test a match must also pass. */
+    /** The rules of the numbers in the order they apply, each with the test a match must also pass. */
     private static final List<Rule> RULES = List.of(
-            new Rule(Kind.EMAIL, EMAIL, match -> true),
             new Rule(Kind.CARD, CARD, RuleRedaction::passesLuhn),
             new Rule(Kind.PHONE, INTERNATIONAL, match -> between(digits(match).length(), 8, 15)),
             new Rule(Kind.PHONE, CHINESE_MOBILE, match -> true),
@@ -60,11 +61,84 @@ public final class RuleRedaction implements RedactionPort {
             throw new IllegalArgumentException("Masking needs a text");
         }
         Set<Kind> found = EnumSet.noneOf(Kind.class);
-        String masked = text;
+        String masked = withoutAddresses(text, found);
         for (Rule rule : RULES) {
             masked = rule.apply(masked, found);
         }
         return new Redacted(masked, Set.copyOf(found));
+    }
+
+    /**
+     * The text with each email address masked: a local part, {@code @} or {@code ＠}, and a domain of labels with dots
+     * between them, up to its last label made of two letters or more. Each at sign is looked at once, with what stands
+     * before it and after it up to the next one, so every character is read twice at most.
+     */
+    private static String withoutAddresses(String text, Set<Kind> found) {
+        StringBuilder masked = new StringBuilder(text.length());
+        int copied = 0;
+        for (int at = nextAt(text, 0); at >= 0; at = nextAt(text, at + 1)) {
+            int start = at;
+            while (start > copied && isLocal(text.charAt(start - 1))) {
+                start--;
+            }
+            int end = domainEnd(text, at + 1);
+            // What touches the address before it is the rest of that one's domain, and no address of its own.
+            boolean apart = start == 0 || !isLocal(text.charAt(start - 1));
+            if (start < at && end > 0 && apart) {
+                found.add(Kind.EMAIL);
+                masked.append(text, copied, start).append(placeholder(Kind.EMAIL));
+                copied = end;
+            }
+        }
+        return copied == 0 ? text : masked.append(text, copied, text.length()).toString();
+    }
+
+    private static int nextAt(String text, int from) {
+        for (int i = from; i < text.length(); i++) {
+            if (text.charAt(i) == '@' || text.charAt(i) == '＠') {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** Where the domain that starts here ends: after its last label of two letters or more, its first label aside, or -1. */
+    private static int domainEnd(String text, int start) {
+        int end = -1;
+        int label = start;
+        boolean letters = true;
+        for (int i = start; ; i++) {
+            char next = i < text.length() ? text.charAt(i) : ' ';
+            if (isLabel(next)) {
+                letters &= isLetter(next);
+                continue;
+            }
+            if (i == label) {
+                return end;
+            }
+            if (label > start && letters && i - label >= 2) {
+                end = i;
+            }
+            if (next != '.') {
+                return end;
+            }
+            label = i + 1;
+            letters = true;
+        }
+    }
+
+    private static boolean isLetter(char c) {
+        return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z';
+    }
+
+    /** A character of a domain's label. */
+    private static boolean isLabel(char c) {
+        return isLetter(c) || c >= '0' && c <= '9' || c == '-';
+    }
+
+    /** A character of an address's local part. */
+    private static boolean isLocal(char c) {
+        return isLabel(c) || c == '.' || c == '_' || c == '%' || c == '+';
     }
 
     /** The placeholder of a kind, such as [phone]. */
@@ -101,7 +175,7 @@ public final class RuleRedaction implements RedactionPort {
     }
 
     /**
-     * One rule: what it finds, and what a match must also be.
+     * One rule of a number: what it finds, and what a match must also be.
      *
      * @param kind the kind of personal data it masks
      * @param pattern what looks like it

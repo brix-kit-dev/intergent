@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import aie.adapters.modelfake.FakeModel;
+import aie.adapters.redactionrules.RuleRedaction;
 import aie.adapters.telemetryotel.OtelTelemetry;
 import aie.adapters.moderationrules.RuleModeration;
 import aie.adapters.storepg.PgPool;
@@ -23,6 +24,7 @@ import aie.core.tenancy.internal.DatabaseProvisioning;
 import aie.core.trust.api.CheckMode;
 import aie.core.trust.api.DataClass;
 import aie.core.trust.internal.DatabaseAudit;
+import aie.core.trust.internal.TrustChecks;
 import aie.modules.conversation.api.Answers;
 import aie.modules.conversation.api.Answers.Start;
 import aie.modules.conversation.api.Answers.Start.Started;
@@ -38,6 +40,7 @@ import aie.modules.conversation.internal.DatabaseConversations;
 import aie.modules.conversation.internal.DatabaseMessages;
 import aie.modules.conversation.internal.GeneratingAnswers;
 import aie.ports.ModelPort;
+import aie.ports.ModerationPort;
 import aie.ports.TelemetryPort;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.AppenderBase;
@@ -54,6 +57,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -784,12 +788,54 @@ class AnswersTest {
                 running.add(started(answers.ask(caller, conversation, "Ask " + i, DataClass.PUBLIC)));
             }
 
-            assertThat(answers.ask(caller, conversation, "One too many", DataClass.PUBLIC)).isEqualTo(new Start.Busy());
+            // Another tenant, since this one has as many answers under way as the tests let a tenant have.
+            String tenant = provisioning.createTenant("jp1", null);
+            Owner other = new Owner("key_unused", tenant, provisioning.createApplication(tenant, "test", "internal"));
+            String otherConversation = conversations.start(other, endUsers.resolve(other, "user-1"), null).conversationId();
+            assertThat(answers.ask(other, otherConversation, "One too many", DataClass.PUBLIC)).isEqualTo(new Start.Busy());
 
             release.countDown();
             for (Started started : running) {
                 awaitEnd(started);
             }
+        }
+    }
+
+    /**
+     * Point 100: a text that is being checked takes one of its tenant's places and none of the instance's slots, so while
+     * one tenant's text is checked, the instance's only slot answers another tenant.
+     */
+    @Test
+    void aTextBeingCheckedTakesNoSlotFromTheOthers() throws Exception {
+        CountDownLatch checking = new CountDownLatch(1);
+        CountDownLatch checked = new CountDownLatch(1);
+        ModerationPort slow = content -> {
+            if (content.text().equals("Slow")) {
+                checking.countDown();
+                try {
+                    checked.await(WAIT_SECONDS, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+            return new ModerationPort.Allowed();
+        };
+        Gateway gateway = new RoutingGateway(Map.of("stub", new RoutingGateway.Model(writing("Hi"), DataClass.SENSITIVE, ModelSpec.Price.FREE)),
+                Map.of(Answers.TASK, new Route(List.of("stub"), Duration.ofSeconds(30), CheckMode.INPUT, TestApi.prompts(List.of("stub")))),
+                new TrustChecks(slow, new RuleRedaction()), new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool),
+                TestApi.budgets(pool), TestApi.TELEMETRY, TestApi.TENANT_CALLS, pool::insideTx);
+        String tenant = provisioning.createTenant("jp1", null);
+        Owner other = new Owner("key_unused", tenant, provisioning.createApplication(tenant, "test", "internal"));
+        String otherConversation = conversations.start(other, endUsers.resolve(other, "user-1"), null).conversationId();
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, gateway, 1, Duration.ofSeconds(5))) {
+            CompletableFuture<Start> first = CompletableFuture.supplyAsync(
+                    () -> answers.ask(caller, conversation, "Slow", DataClass.PUBLIC));
+            assertThat(checking.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
+
+            awaitEnd(started(answers.ask(other, otherConversation, "Quick", DataClass.PUBLIC)));
+
+            checked.countDown();
+            awaitEnd(started(first.get(WAIT_SECONDS, TimeUnit.SECONDS)));
         }
     }
 

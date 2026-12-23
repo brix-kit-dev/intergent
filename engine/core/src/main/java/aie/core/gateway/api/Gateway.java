@@ -28,10 +28,11 @@ public interface Gateway {
      * answer is {@link OverBudget}. Every model call needs a receipt from here, so none goes around the budget (T-4).
      *
      * <p>Every model call holds one of the tenant's places among the calls under way on this instance while it is under
-     * way (M3-6-3). A receipt keeps the place of its first call from here on, so a tenant that holds all of its places
-     * gets {@link TooManyCalls} for a text that passed, and no receipt, before anything is stored. A caller that asks no
-     * model with a receipt after all gives it back ({@link Checked#release}). So no model call goes around the limit
-     * either (T-4).
+     * way (M3-6-3). The check takes the place of the first call, and the receipt keeps it, so a tenant that holds all of
+     * its places gets {@link TooManyCalls}, and no receipt, before its text is checked or anything is stored: it has no
+     * more texts checked at once than it may have calls (point 100). A text that is blocked gives the place back. A caller
+     * that asks no model with a receipt after all gives it back ({@link Checked#release}). So no model call goes around
+     * the limit either (T-4).
      *
      * @param caller who the text is checked for, as the audit names them
      * @throws IllegalArgumentException for a caller who is missing or not complete, a task that no route answers, or a
@@ -138,8 +139,8 @@ public interface Gateway {
     }
 
     /**
-     * The tenant has as many model calls under way on this instance as it may have at once (M3-6-3), so the text, which
-     * passed its check, gets no receipt: nothing of it may be stored or sent now. A place comes free as soon as one of the
+     * The tenant has as many model calls under way on this instance as it may have at once (M3-6-3), so the text is not
+     * checked now and gets no receipt: nothing of it may be stored or sent. A place comes free as soon as one of the
      * tenant's answers ends. A key that an application of the tenant brings is not checked then either (point 53-4-2-1).
      */
     record TooManyCalls() implements InputCheck, ModelKeyChecks.KeyCheck {

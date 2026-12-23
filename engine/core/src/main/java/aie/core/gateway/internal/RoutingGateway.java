@@ -262,10 +262,11 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * Refuses a call from inside a transaction first, because a check may come to call a service. The tenant's budget
      * comes before the text, so a tenant that has spent it gets no check of its text either; that is noted in the log, by
      * the tenant, the month and the sums. A blocked text is noted in the log by its rule and task, never by its words, and
-     * so is it in the audit. A text that passes takes one of the tenant's places among the calls under way here, which its
-     * receipt holds (M3-6-3); without a free place it gets none, and the log notes the tenant and its limit. A blocked text
-     * takes no place. The receipt keeps the span current here, the request's, so that the call's span is its child wherever
-     * the call runs (M3-7-3-2).
+     * so is it in the audit. Before its text is checked, the call takes one of the tenant's places among the calls under way
+     * here, which its receipt holds (M3-6-3); without a free place it gets none, and the log notes the tenant and its limit.
+     * So one tenant has no more texts checked at once than it may have calls, however many it sends (point 100). A blocked
+     * text gives the place back at once, and so does a check that fails. The receipt keeps the span current here, the
+     * request's, so that the call's span is its child wherever the call runs (M3-7-3-2).
      */
     @Override
     public InputCheck checkInput(Caller caller, String task, String text) {
@@ -287,23 +288,29 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
                     caller.tenantId(), standing.spent().toPlainString(), standing.limit().toPlainString(), standing.month());
             return new OverBudget();
         }
-        return switch (checks.input(task, text)) {
-            case Checks.Passed passed -> {
-                if (!hold(caller.tenantId())) {
-                    LOG.info("The tenant {} has {} model call(s) under way here, as many as it may have at once, so its text gets"
-                            + " no receipt now", caller.tenantId(), tenantCalls);
-                    yield new TooManyCalls();
+        if (!hold(caller.tenantId())) {
+            LOG.info("The tenant {} has {} model call(s) under way here, as many as it may have at once, so its text gets"
+                    + " no receipt now", caller.tenantId(), tenantCalls);
+            return new TooManyCalls();
+        }
+        Receipt receipt = null;
+        try {
+            return switch (checks.input(task, text)) {
+                case Checks.Passed passed ->
+                        receipt = new Receipt(this, caller, task, text, passed.dataClass(), telemetry.traceparent());
+                case Checks.Blocked blocked -> {
+                    LOG.info("The input check blocked a text for the task {} by the rule {}", task, blocked.rule());
+                    tell(new Audit.Entry(requestId(), caller.tenantId(), caller.applicationId(), caller.endUserId(),
+                            caller.conversationId(), null, task, Audit.Event.INPUT_BLOCKED, null, null, null, blocked.rule(), null),
+                            Audit.Content.NONE);
+                    yield new Blocked(blocked.rule());
                 }
-                yield new Receipt(this, caller, task, text, passed.dataClass(), telemetry.traceparent());
+            };
+        } finally {
+            if (receipt == null) {
+                giveBack(caller.tenantId());
             }
-            case Checks.Blocked blocked -> {
-                LOG.info("The input check blocked a text for the task {} by the rule {}", task, blocked.rule());
-                tell(new Audit.Entry(requestId(), caller.tenantId(), caller.applicationId(), caller.endUserId(),
-                        caller.conversationId(), null, task, Audit.Event.INPUT_BLOCKED, null, null, null, blocked.rule(), null),
-                        Audit.Content.NONE);
-                yield new Blocked(blocked.rule());
-            }
-        };
+        }
     }
 
     /**

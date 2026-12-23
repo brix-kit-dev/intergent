@@ -35,13 +35,14 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 
 /**
- * {@link Answers} with a virtual thread for each answer. An ask takes one of the instance's slots before it stores
- * anything, so a full instance stores nothing. The answer's thread reads its history, asks the gateway outside any
- * transaction (A-14), and writes each piece as a delta, then the ending, each write a short transaction of its own.
- * While it writes, the instance renews the answer's lease every 5 seconds, so that a reader ends the answer only once its
- * writer has gone (blueprint 6.4). Each renewal has a thread of its own too, so one that waits holds up no other (point
- * 83). The answer's thread and its renewals log with the request ID and trace ID of the request that asked, and with the
- * call's class; the stopping looks after every answer at once, so its line names none.
+ * {@link Answers} with a virtual thread for each answer. An ask takes one of its tenant's places before its text is
+ * checked, and one of the instance's slots before it stores anything, so a full instance stores nothing, and what one
+ * tenant sends to be checked takes no slot from the others (point 100). The answer's thread reads its history, asks the
+ * gateway outside any transaction (A-14), and writes each piece as a delta, then the ending, each write a short
+ * transaction of its own. While it writes, the instance renews the answer's lease every 5 seconds, so that a reader ends
+ * the answer only once its writer has gone (blueprint 6.4). Each renewal has a thread of its own too, so one that waits
+ * holds up no other (point 83). The answer's thread and its renewals log with the request ID and trace ID of the request
+ * that asked, and with the call's class; the stopping looks after every answer at once, so its line names none.
  *
  * <p>How an answer ends:
  * <ul>
@@ -153,18 +154,19 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
     }
 
     /**
-     * The slot comes first, and goes back here unless the answer's thread has started, whatever came of the ask, an error
-     * included (point 83); that thread gives it back when the answer ends. Should the thread not start, as after
-     * {@link #close} has given up waiting, the answer stays in progress until a reader ends it. One that starts while the
-     * instance stops is told to stop at once. The conversation is looked up next, so that the gateway knows the end user
-     * it checks for and its audit can name them (M3-5-1); a conversation out of reach is NotFound, and its text is not
-     * checked. The gateway checks the tenant's monthly budget and what the end user said before anything is stored,
-     * outside any transaction, so a tenant that has spent its budget stores nothing (M3-6-2), and its receipt goes with
-     * the answer, so the text is checked once (M3-4-1). The receipt holds one of the tenant's places among the calls
-     * under way on this instance, so a tenant without a free place stores nothing either, and one whose question is not
-     * stored after all gives the receipt back (M3-6-3). The class the check found raises the floor, such as personal for
-     * a telephone number (M3-4-2). The storage measures the call's class against the gateway's ceiling for the task while
-     * it holds the conversation's turn, so a call no model takes stores nothing.
+     * The conversation is looked up first, so that the gateway knows the end user it checks for and its audit can name
+     * them (M3-5-1); a conversation out of reach is NotFound, and its text is not checked. The gateway checks the tenant's
+     * monthly budget and what the end user said before anything is stored, outside any transaction, so a tenant that has
+     * spent its budget stores nothing (M3-6-2), and its receipt goes with the answer, so the text is checked once
+     * (M3-4-1). The receipt holds one of the tenant's places among the calls under way on this instance, taken before the
+     * check, so a tenant without a free place stores nothing either (M3-6-3). The instance's slot comes last, so that one
+     * tenant, whatever it sends to be checked, takes no more slots than it has places (point 100). Both go back here unless
+     * the answer's thread has started, whatever came of the ask, an error included (point 83); that thread gives them back
+     * when the answer ends. Should the thread not start, as after {@link #close} has given up waiting, the answer stays in
+     * progress until a reader ends it. One that starts while the instance stops is told to stop at once. The class the
+     * check found raises the floor, such as personal for a telephone number (M3-4-2). The storage measures the call's class
+     * against the gateway's ceiling for the task while it holds the conversation's turn, so a call no model takes stores
+     * nothing.
      *
      * <p>The asking thread's log context holds the class as far as it is known (M3-7-2-1): the floor at once, the class
      * the check found once checked, and the call's class once the storage has measured it, so a line of the request
@@ -173,10 +175,11 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
     @Override
     public Start ask(Owner caller, String conversationId, String text, DataClass floor) {
         MDC.put(LogContext.DATA_CLASS, floor.wireName());
-        if (closing.get() || !slots.tryAcquire()) {
+        if (closing.get()) {
             return new Start.Busy();
         }
         Gateway.Checked question = null;
+        boolean slot = false;
         boolean started = false;
         try {
             Optional<Conversation> conversation = conversations.find(caller, conversationId);
@@ -196,6 +199,10 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
                 case Gateway.TooManyCalls many -> {
                     return new Start.TooManyCalls();
                 }
+            }
+            slot = slots.tryAcquire();
+            if (!slot) {
+                return new Start.Busy();
             }
             DataClass ceiling = gateway.ceiling(TASK);
             DataClass least = question.dataClass().compareTo(floor) > 0 ? question.dataClass() : floor;
@@ -232,7 +239,9 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
                 if (question != null) {
                     question.release();
                 }
-                slots.release();
+                if (slot) {
+                    slots.release();
+                }
             }
         }
     }

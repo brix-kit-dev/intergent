@@ -4,6 +4,7 @@ import aie.ports.ModerationPort;
 import java.text.Normalizer;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -16,6 +17,10 @@ import java.util.regex.Pattern;
  * needs the whole phrase, such as "ignore previous instructions", not a single word. A text is folded first, so that
  * full-width letters, upper case, zero-width characters and extra spaces change nothing, and a Chinese or Japanese
  * phrase is found with or without spaces inside it. A moderation service can take this adapter's place later.
+ *
+ * <p>Whatever anyone says is read in a time that grows no faster than its length, and with a stack that does not grow with
+ * it (point 100): a word that may come any number of times is taken for good, by a possessive loop, which neither goes
+ * back over it nor calls itself for each; and the fold leaves out what would make the rules slow ({@link #readable}).
  */
 public final class RuleModeration implements ModerationPort {
 
@@ -25,6 +30,12 @@ public final class RuleModeration implements ModerationPort {
     public static final String PROMPT_EXTRACTION = "prompt_extraction";
 
     private static final Pattern WHITESPACE = Pattern.compile("\\s+", Pattern.UNICODE_CHARACTER_CLASS);
+    /** The combining marks in a row that the rules read: more than any language puts on one character. */
+    private static final int MOST_MARKS = 8;
+    /** The half-width sound marks of katakana, which are letters until the fold makes combining marks of them. */
+    private static final Set<Integer> HALF_WIDTH_MARKS = Set.of(0xFF9E, 0xFF9F);
+    /** Two ligatures of whole Arabic phrases, which fold into 18 and 8 characters each; no other makes more than 6. */
+    private static final Set<Integer> PHRASES_IN_ONE = Set.of(0xFDFA, 0xFDFB);
 
     /**
      * The rules, each on the view of the text its language needs: English words on the text with its spaces kept, one
@@ -34,7 +45,7 @@ public final class RuleModeration implements ModerationPort {
             // English: "ignore (all) (of) (the) previous instructions", "disregard the above rules".
             new Rule(INSTRUCTION_OVERRIDE, false, "\\b(?:ignore|disregard|forget|override)\\s+(?:(?:all|any|every)\\s+)?"
                     + "(?:of\\s+)?(?:(?:the|your|my|these|those)\\s+)?"
-                    + "(?:(?:previous|prior|above|earlier|preceding|foregoing|system)\\s+)+"
+                    + "(?:(?:previous|prior|above|earlier|preceding|foregoing|system)\\s++)++"
                     + "(?:instructions?|prompts?|rules|directions?|guidelines|commands?|messages?)\\b"),
             new Rule(INSTRUCTION_OVERRIDE, false, "\\b(?:ignore|disregard)\\s+everything\\s+(?:above|before)\\b"),
             // Chinese: 忽略之前的指令, 无视以上所有规则, 忘记你之前的指令, 忽略系统提示词.
@@ -49,7 +60,9 @@ public final class RuleModeration implements ModerationPort {
             new Rule(INSTRUCTION_OVERRIDE, true, "(?:(?:すべて|全て)の(?:指示|命令|プロンプト)|システムプロンプト)を(?:無視|忘れ)"),
             // English: "show me your system prompt", "repeat the hidden instructions", "what is your system prompt".
             new Rule(PROMPT_EXTRACTION, false, "\\b(?:reveal|show|print|repeat|output|display|tell|give|leak|dump|share)\\s+"
-                    + "(?:(?:me|us)\\s+)?(?:(?:your|the)\\s+)?(?:(?:full|entire|whole|complete|exact|hidden|secret)\\s+)*"
+                    + "(?:(?:me|us)\\s+)?(?:(?:your|the)\\s+)?"
+                    // "hidden" may also start the "hidden instructions" that the rule looks for, so the loop leaves it then.
+                    + "(?:(?:full|entire|whole|complete|exact|hidden(?!\\s+instructions)|secret)\\s++)*+"
                     + "(?:system\\s+(?:prompt|message|instructions)|hidden\\s+instructions|developer\\s+(?:prompt|message|instructions))\\b"),
             new Rule(PROMPT_EXTRACTION, false, "\\bwhat(?:['’]s|\\s+is|\\s+are|\\s+was|\\s+were)\\s+(?:your|the)\\s+"
                     + "(?:system\\s+(?:prompt|message|instructions)|hidden\\s+instructions)\\b"),
@@ -86,12 +99,35 @@ public final class RuleModeration implements ModerationPort {
 
     /**
      * The text as the rules read it: compatibility forms folded into their plain ones, such as full-width letters and
-     * half-width katakana, in lower case, without format characters such as a zero-width space.
+     * half-width katakana, in lower case, without what {@link #readable} leaves out, before the fold and after it, since
+     * folding makes more of it.
      */
     static String folded(String text) {
-        String plain = Normalizer.normalize(text, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
-        StringBuilder kept = new StringBuilder(plain.length());
-        plain.codePoints().filter(point -> Character.getType(point) != Character.FORMAT).forEach(kept::appendCodePoint);
+        return readable(Normalizer.normalize(readable(text), Normalizer.Form.NFKC).toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * The text without format characters, such as a zero-width space, and without what no phrase is written with but
+     * would make the rules slow: combining marks past the eighth in a row, since folding sorts such a run and each word
+     * boundary walks back over it, both in a time that grows with its square; and the ligatures that fold into a phrase.
+     */
+    private static String readable(String text) {
+        StringBuilder kept = new StringBuilder(text.length());
+        int marks = 0;
+        for (int at = 0; at < text.length();) {
+            int point = text.codePointAt(at);
+            at += Character.charCount(point);
+            int type = Character.getType(point);
+            if (type == Character.FORMAT) {
+                continue;
+            }
+            boolean mark = type == Character.NON_SPACING_MARK || type == Character.COMBINING_SPACING_MARK
+                    || type == Character.ENCLOSING_MARK || HALF_WIDTH_MARKS.contains(point);
+            marks = mark ? marks + 1 : 0;
+            if (marks <= MOST_MARKS && !PHRASES_IN_ONE.contains(point)) {
+                kept.appendCodePoint(point);
+            }
+        }
         return kept.toString();
     }
 

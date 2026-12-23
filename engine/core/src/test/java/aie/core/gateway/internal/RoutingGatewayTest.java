@@ -25,6 +25,7 @@ import aie.core.trust.api.Checks;
 import aie.core.trust.api.DataClass;
 import aie.ports.ModelPort;
 import aie.ports.TelemetryPort;
+import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.YearMonth;
@@ -35,6 +36,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -46,6 +48,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.slf4j.MDC;
@@ -531,8 +534,9 @@ class RoutingGatewayTest {
 
     /**
      * M3-6-3 and T-4: each receipt holds one of its tenant's places among the calls under way here, so a tenant that holds
-     * all of them gets no receipt for a text that passed: TooManyCalls, noted in the log by the tenant and its limit, never
-     * by the words, and not audited. Another tenant's places are its own, and a place that goes back is free again.
+     * all of them gets no receipt, and its text is not even checked (point 100): TooManyCalls, noted in the log by the
+     * tenant and its limit, never by the words, and not audited. Another tenant's places are its own, and a place that goes
+     * back is free again.
      */
     @Test
     @ExtendWith(OutputCaptureExtension.class)
@@ -547,8 +551,7 @@ class RoutingGatewayTest {
         assertThat(gateway.checkInput(CALLER, "chat", "Three")).isInstanceOf(Checked.class);
         assertThat(gateway.checkInput(CALLER, "chat", "Four")).isEqualTo(new Gateway.TooManyCalls());
 
-        assertThat(events).containsExactly("input chat One", "input chat Two", "input chat the secret words", "input chat Mine",
-                "input chat Three", "input chat Four");
+        assertThat(events).containsExactly("input chat One", "input chat Two", "input chat Mine", "input chat Three");
         assertThat(audited).isEmpty();
         assertThat(output).contains("The tenant ten_a has 2 model call(s) under way here, as many as it may have at once, so its"
                 + " text gets no receipt now").doesNotContain("the secret words");
@@ -596,12 +599,9 @@ class RoutingGatewayTest {
         }
     }
 
-    /**
-     * M3-6-3: a text the input check blocks takes no place, so a tenant at its limit still learns that it was blocked, and
-     * one below it keeps its places for texts that pass.
-     */
+    /** M3-6-3 and point 100: a text the input check blocks gives its place back at once, for the texts that pass. */
     @Test
-    void aBlockedTextTakesNoPlace() {
+    void aBlockedTextGivesItsPlaceBackAtOnce() {
         Gateway gateway = limited(1, DONE, blocking("secret"));
 
         for (int text = 0; text < 3; text++) {
@@ -609,7 +609,87 @@ class RoutingGatewayTest {
         }
         assertThat(gateway.checkInput(CALLER, "chat", "Hello")).isInstanceOf(Checked.class);
         assertThat(gateway.checkInput(CALLER, "chat", "Hello again")).isEqualTo(new Gateway.TooManyCalls());
-        assertThat(gateway.checkInput(CALLER, "chat", "another secret")).isEqualTo(new Blocked("test_rule"));
+        assertThat(gateway.checkInput(CALLER, "chat", "another secret")).isEqualTo(new Gateway.TooManyCalls());
+    }
+
+    /** Checks whose input check is this, and that let everything else pass. */
+    private static Checks inputs(Function<String, Checks.Input> check) {
+        return new Checks() {
+            @Override
+            public Input input(String task, String text) {
+                return check.apply(text);
+            }
+
+            @Override
+            public String masked(String text) {
+                return PASSING.masked(text);
+            }
+
+            @Override
+            public Output output(String task, CheckMode mode, String instructions) {
+                return PASSING.output(task, mode, instructions);
+            }
+        };
+    }
+
+    /**
+     * Point 100: a tenant has no more texts checked at once than it may have calls, however long a check takes, so what it
+     * sends keeps no one else's texts waiting. Once the check is over, its place is there again.
+     */
+    @Test
+    void aTenantHasNoMoreTextsCheckedAtOnceThanItMayHaveCalls() throws Exception {
+        CountDownLatch checking = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(1);
+        Gateway gateway = limited(1, DONE, inputs(text -> {
+            if (text.equals("slow")) {
+                checking.countDown();
+                try {
+                    done.await(20, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+                return new Checks.Blocked("test_rule");
+            }
+            return new Checks.Passed(DataClass.PUBLIC);
+        }));
+        CompletableFuture<Gateway.InputCheck> slow = CompletableFuture.supplyAsync(() -> gateway.checkInput(CALLER, "chat", "slow"));
+        assertThat(checking.await(20, TimeUnit.SECONDS)).isTrue();
+
+        assertThat(gateway.checkInput(CALLER, "chat", "Hello")).isEqualTo(new Gateway.TooManyCalls());
+        assertThat(gateway.checkInput(OTHER_TENANT, "chat", "Hello")).isInstanceOf(Checked.class);
+
+        done.countDown();
+        assertThat(slow.get(20, TimeUnit.SECONDS)).isEqualTo(new Blocked("test_rule"));
+        assertThat(gateway.checkInput(CALLER, "chat", "Hello")).isInstanceOf(Checked.class);
+    }
+
+    /** Point 100: a check that fails, be it with an error, gives its place back too, as does a receipt that cannot be made. */
+    @Test
+    void aCheckThatFailsGivesItsPlaceBack() {
+        Gateway gateway = limited(1, DONE, inputs(text -> {
+            switch (text) {
+                case "fail" -> throw new IllegalStateException("The check failed");
+                case "overflow" -> throw new StackOverflowError("made up by the test");
+                default -> {
+                    return new Checks.Passed(DataClass.PUBLIC);
+                }
+            }
+        }));
+        for (int check = 0; check < 3; check++) {
+            assertThatThrownBy(() -> gateway.checkInput(CALLER, "chat", "fail")).isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> gateway.checkInput(CALLER, "chat", "overflow")).isInstanceOf(StackOverflowError.class);
+        }
+        TelemetryPort untraced = (TelemetryPort) Proxy.newProxyInstance(TelemetryPort.class.getClassLoader(),
+                new Class<?>[] {TelemetryPort.class}, (proxy, method, arguments) -> {
+                    throw new IllegalStateException("The tracing failed");
+                });
+        Gateway untracing = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), PASSING, audit, metering,
+                budgets, untraced, 1, OUTSIDE);
+        assertThatThrownBy(() -> untracing.checkInput(CALLER, "chat", "Hi")).hasMessage("The tracing failed");
+
+        assertThat(gateway.checkInput(CALLER, "chat", "Hello")).isInstanceOf(Checked.class);
+        assertThat(gateway.checkInput(CALLER, "chat", "Hello again")).as("and no more than one").isEqualTo(new Gateway.TooManyCalls());
+        assertThatThrownBy(() -> untracing.checkInput(CALLER, "chat", "Hi")).as("the place is free").hasMessage("The tracing failed");
     }
 
     /**
