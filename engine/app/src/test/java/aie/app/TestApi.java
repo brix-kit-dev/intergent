@@ -626,10 +626,6 @@ final class TestApi {
         }
     }
 
-    /**
-     * Answers each ask the way a test tells it, and keeps every answer and its events for StandInMessages to find: in
-     * progress first, then as it ended. Cancels an answer in progress the way a test tells it too. Remembers every call.
-     */
     /** The question and answer an ask stored, or a failed test when it stored nothing. */
     static Messages.Asked asked(Messages.Ask ask) {
         if (ask instanceof Messages.Asked asked) {
@@ -638,6 +634,10 @@ final class TestApi {
         throw new AssertionError("The ask stored nothing: " + ask);
     }
 
+    /**
+     * Answers each ask the way a test tells it, and keeps every answer and its events for StandInMessages to find: in
+     * progress first, then as it ended. Cancels an answer in progress the way a test tells it too. Remembers every call.
+     */
     static final class StandInAnswers implements Answers {
 
         /** How the asks go from now on. */

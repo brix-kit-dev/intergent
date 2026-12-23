@@ -6,6 +6,7 @@ import aie.adapters.storepg.TestDatabase;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -103,25 +104,7 @@ class PackagedJarIT {
     @Test
     void theJarServesTheApiAndStopsOnSigterm() throws IOException, InterruptedException {
         int port = freePort();
-        byte[] sessionKey = new byte[32];
-        new SecureRandom().nextBytes(sessionKey);
-        byte[] auditMasterKey = new byte[32];
-        new SecureRandom().nextBytes(auditMasterKey);
-        byte[] modelKeysMasterKey = new byte[32];
-        new SecureRandom().nextBytes(modelKeysMasterKey);
-        Started api = start(Map.ofEntries(
-                Map.entry("ENGINE_APP_PASSWORD", TestDatabase.APP_PASSWORD),
-                Map.entry("ENGINE_SESSION_KEY", Base64.getEncoder().encodeToString(sessionKey)),
-                Map.entry("ENGINE_AUDIT_MASTER_KEY", Base64.getEncoder().encodeToString(auditMasterKey)),
-                Map.entry("ENGINE_MODEL_KEYS_MASTER_KEY", Base64.getEncoder().encodeToString(modelKeysMasterKey)),
-                Map.entry("ENGINE_DEFAULT_MONTHLY_BUDGET_USD", "100"),
-                Map.entry("DEPLOY_REGION", "jp"),
-                Map.entry("ENGINE_MODEL_OPENAI_BASE_URL", "http://127.0.0.1:9/v1"),
-                Map.entry("ENGINE_MODEL_OPENAI_API_KEY", Base64.getEncoder().encodeToString("sk-test-key".getBytes(StandardCharsets.UTF_8))),
-                Map.entry("ENGINE_MODEL_ANTHROPIC_BASE_URL", "http://127.0.0.1:9"),
-                Map.entry("ENGINE_MODEL_ANTHROPIC_API_KEY",
-                        Base64.getEncoder().encodeToString("sk-ant-test-key".getBytes(StandardCharsets.UTF_8))),
-                Map.entry("SERVER_PORT", Integer.toString(port))), "--role=api");
+        Started api = startApi(port);
         HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
         try {
             assertThat(healthy(client, api, port)).as(() -> api.describe()).isTrue();
@@ -137,6 +120,64 @@ class PackagedJarIT {
         }
         assertThat(api.process().waitFor(30, TimeUnit.SECONDS)).as(() -> api.describe()).isTrue();
         assertThat(api.process().exitValue()).as(() -> api.describe()).isEqualTo(143);
+    }
+
+    /**
+     * Clients that send a part of a body and then nothing wait for a refusal, and hold up no one else: while 600 of them
+     * wait, without any credential, the next request is answered at once (point 96). Each waits on a virtual thread; were
+     * its platform thread held with it, 256 of them would stop every other request until the first gave up, seconds later.
+     */
+    @Test
+    void slowClientsDoNotHoldUpTheOthers() throws IOException, InterruptedException {
+        int port = freePort();
+        Started api = startApi(port);
+        HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+        List<Socket> slow = new ArrayList<>();
+        try {
+            assertThat(healthy(client, api, port)).as(() -> api.describe()).isTrue();
+            for (int i = 0; i < 600; i++) {
+                Socket socket = new Socket(InetAddress.getLoopbackAddress(), port);
+                slow.add(socket);
+                socket.getOutputStream().write(("POST /v1/anonymous-sessions HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://shop.example.com"
+                        + "\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"site_key\"").getBytes(StandardCharsets.US_ASCII));
+            }
+
+            long asked = System.nanoTime();
+            HttpResponse<String> answered = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                    + "/v1/conversations/conv_1")).timeout(Duration.ofSeconds(60)).build(), HttpResponse.BodyHandlers.ofString());
+            Duration took = Duration.ofNanos(System.nanoTime() - asked);
+
+            assertThat(answered.statusCode()).as(answered::body).isEqualTo(401);
+            assertThat(took).as("the time a request waits while 600 slow clients do").isLessThan(Duration.ofSeconds(4));
+        } finally {
+            for (Socket socket : slow) {
+                socket.close();
+            }
+            api.process().destroyForcibly().waitFor();
+        }
+    }
+
+    /** The api role on this port, with the jp pack and keys made up for this run. */
+    private static Started startApi(int port) throws IOException {
+        byte[] sessionKey = new byte[32];
+        new SecureRandom().nextBytes(sessionKey);
+        byte[] auditMasterKey = new byte[32];
+        new SecureRandom().nextBytes(auditMasterKey);
+        byte[] modelKeysMasterKey = new byte[32];
+        new SecureRandom().nextBytes(modelKeysMasterKey);
+        return start(Map.ofEntries(
+                Map.entry("ENGINE_APP_PASSWORD", TestDatabase.APP_PASSWORD),
+                Map.entry("ENGINE_SESSION_KEY", Base64.getEncoder().encodeToString(sessionKey)),
+                Map.entry("ENGINE_AUDIT_MASTER_KEY", Base64.getEncoder().encodeToString(auditMasterKey)),
+                Map.entry("ENGINE_MODEL_KEYS_MASTER_KEY", Base64.getEncoder().encodeToString(modelKeysMasterKey)),
+                Map.entry("ENGINE_DEFAULT_MONTHLY_BUDGET_USD", "100"),
+                Map.entry("DEPLOY_REGION", "jp"),
+                Map.entry("ENGINE_MODEL_OPENAI_BASE_URL", "http://127.0.0.1:9/v1"),
+                Map.entry("ENGINE_MODEL_OPENAI_API_KEY", Base64.getEncoder().encodeToString("sk-test-key".getBytes(StandardCharsets.UTF_8))),
+                Map.entry("ENGINE_MODEL_ANTHROPIC_BASE_URL", "http://127.0.0.1:9"),
+                Map.entry("ENGINE_MODEL_ANTHROPIC_API_KEY",
+                        Base64.getEncoder().encodeToString("sk-ant-test-key".getBytes(StandardCharsets.UTF_8))),
+                Map.entry("SERVER_PORT", Integer.toString(port))), "--role=api");
     }
 
     /** How many scripts each module has in the source. Built copies under target are not the source. */

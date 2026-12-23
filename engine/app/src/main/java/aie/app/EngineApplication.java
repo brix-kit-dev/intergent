@@ -11,6 +11,7 @@ public final class EngineApplication {
     }
 
     public static void main(String[] args) {
+        CarrierThreads.allowEnough(CarrierThreads.JAVA);
         int code = launch(args);
         if (code != 0) {
             System.exit(code);

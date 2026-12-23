@@ -47,6 +47,8 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.builder.SpringApplicationBuilder;
@@ -57,6 +59,8 @@ import org.springframework.context.support.GenericApplicationContext;
 @SpringBootApplication(scanBasePackages = "aie.http")
 class ApiRole {
 
+    private static final Logger LOG = LoggerFactory.getLogger(ApiRole.class);
+
     /** Requests run on virtual threads, so the pool, not the thread count, caps the database connections. */
     static final int POOL_SIZE = 10;
     /** How many model calls one tenant may have under way on an instance at once, without a setting (M3-6 decision 5). */
@@ -65,6 +69,9 @@ class ApiRole {
     static int run(String... args) {
         try {
             start(args);
+            if (CarrierThreads.areKept(CarrierThreads.JAVA)) {
+                LOG.warn("On Java {} each slow client keeps a thread of its own, so run the api on Java 25", CarrierThreads.JAVA);
+            }
             return 0;
         } catch (DatabaseException | IllegalArgumentException e) {
             System.err.println("Startup refused: " + e.getMessage());

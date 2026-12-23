@@ -226,7 +226,6 @@ class AnswerEndingsTest {
         assertThat(ErrorCode.STREAM_INTERRUPTED.wireName()).isEqualTo("stream_interrupted");
     }
 
-    /** Whatever comes after the ending, the answer stays as it ended. */
     /**
      * M3-4-3, blueprint 6.4: message.blocked voids what was sent. It takes the next number after the deltas, then the
      * deltas go in the same transaction, so the numbers never go back; the answer keeps no text, its usage and

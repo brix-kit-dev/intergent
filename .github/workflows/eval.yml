@@ -40,7 +40,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      JDK_SHA256: ce79869e1307ed8ee1e2baa86a412b1eb5b75d10a01006d788a6f968bcfaee94 # Temurin 21.0.12.1, released 2026-08-19
+      JDK_SHA256: 760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0 # Temurin 25.0.5.1, released 2026-11-18
       MAVEN_VERSION: 3.8.7
       MAVEN_SHA256: 628b49352130d1d25d5519b1c724f0efe58b86bad55f37a694ca8f73f11e3604 # Maven 3.8.7, released 2022-12-24
     steps:
@@ -54,11 +54,11 @@ jobs:
         run: |
           curl -fSL --no-progress-meter --retry 20 --retry-delay 30 --retry-max-time 600 --retry-all-errors \
             --connect-timeout 20 --max-time 300 -o "$RUNNER_TEMP/jdk.tar.gz" \
-            "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12.1%2B1/OpenJDK21U-jdk_x64_linux_hotspot_21.0.12.1_1.tar.gz"
+            "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz"
           echo "${JDK_SHA256}  $RUNNER_TEMP/jdk.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/jdk.tar.gz" -C "$RUNNER_TEMP"
-          echo "JAVA_HOME=$RUNNER_TEMP/jdk-21.0.12.1+1" >> "$GITHUB_ENV"
-          echo "$RUNNER_TEMP/jdk-21.0.12.1+1/bin" >> "$GITHUB_PATH"
+          echo "JAVA_HOME=$RUNNER_TEMP/jdk-25.0.5.1+2" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/jdk-25.0.5.1+2/bin" >> "$GITHUB_PATH"
 
       - name: Install Maven
         run: |
