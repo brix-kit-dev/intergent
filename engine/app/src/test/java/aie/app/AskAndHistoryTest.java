@@ -1,5 +1,6 @@
 package aie.app;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
@@ -38,6 +39,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -405,6 +407,48 @@ class AskAndHistoryTest {
         List<String> history = historyOf(caller, conversation, last);
 
         assertThat(history).hasSize(Messages.MAX_HISTORY - 1).startsWith("user q7", "assistant a7").endsWith("assistant a30", "user q31");
+    }
+
+    /**
+     * Point 59: the history goes back only as far as its texts fit into 128 KiB of UTF-8 together, so a long conversation
+     * neither fills the memory nor outgrows what a model takes. Here the texts from q2 on are that long to the byte; one
+     * byte more, and q2 is left out, with a2 after it, as a history starts with a question. What is older is left out too,
+     * however short it is.
+     */
+    @Test
+    void theHistoryGoesBackAsFarAsItsTextsFit() {
+        Owner caller = newApplication();
+        int rest = Math.toIntExact(Messages.MAX_HISTORY_TEXT) - 3 * 32_000 - "a2".length() - "q3?".length();
+        for (int more = 0; more <= 1; more++) {
+            String conversation = newConversation(caller);
+            exchange(caller, conversation, "q1", Status.COMPLETED, "a1");
+            exchange(caller, conversation, "漢".repeat(32_000), Status.COMPLETED, "a2");
+            exchange(caller, conversation, "a".repeat(rest / 2), Status.FAILED);
+            exchange(caller, conversation, "a".repeat(rest - rest / 2 + more), Status.FAILED);
+            Asked last = ask(caller, conversation, "q3?");
+
+            List<Message> history = messages.historyFor(caller, conversation, last.answer().messageId());
+
+            assertThat(history).extracting(message -> message.role() + " " + message.text().length()).as(more + " more")
+                    .containsExactlyElementsOf(Stream.of("USER 32000", "ASSISTANT 2", "USER " + rest / 2,
+                            "USER " + (rest - rest / 2 + more), "USER 3").skip(2L * more).toList());
+            assertThat(history.stream().mapToLong(message -> message.text().getBytes(UTF_8).length).sum())
+                    .isLessThanOrEqualTo(Messages.MAX_HISTORY_TEXT);
+        }
+    }
+
+    /** Point 59: the longest question there is, 32,000 characters of four bytes each, is shown however long the others are. */
+    @Test
+    void theLongestQuestionIsAlwaysShown() {
+        Owner caller = newApplication();
+        String conversation = newConversation(caller);
+        String longest = ASTRAL.repeat(Messages.MAX_TEXT);
+        for (int i = 0; i < 3; i++) {
+            exchange(caller, conversation, longest, Status.FAILED);
+        }
+        Asked last = ask(caller, conversation, longest);
+
+        assertThat(messages.historyFor(caller, conversation, last.answer().messageId())).containsExactly(last.question());
     }
 
     @Test

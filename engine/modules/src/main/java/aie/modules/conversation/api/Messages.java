@@ -23,6 +23,12 @@ public interface Messages {
     /** How many messages of a conversation the model is shown at most, with each answer it writes. */
     int MAX_HISTORY = 50;
     /**
+     * The most text that a model is shown of a conversation, in bytes of UTF-8: 128 KiB (point 59), some 43,000 Japanese
+     * characters or 130,000 English ones, so some 40,000 tokens. The longest question fits, as a character takes 4 bytes
+     * at most, and so do 25 usual questions with the longest answers a route lets a model give.
+     */
+    long MAX_HISTORY_TEXT = 128 * 1024;
+    /**
      * The most text of its messages before a page ends, in bytes of UTF-8: 256 KiB (point 101). The message that passes it
      * is the page's last, so a page holds one message or more, and one message's text more than this at most. A page of
      * 100 usual messages is far below it.
@@ -158,7 +164,9 @@ public interface Messages {
      * What the model is shown to write an answer: the messages before the answer, oldest first. Every user message counts,
      * and so does an answer that completed or was cancelled with some text, since the end user saw that text. A failed
      * answer, one still in progress and one without text do not count. Of those that count, only the last
-     * {@link #MAX_HISTORY} are shown, and they start with a user message.
+     * {@link #MAX_HISTORY} are shown, as far back as their texts together stay within {@link #MAX_HISTORY_TEXT}, and they
+     * start with a user message. So the answer's own question is always shown, and a long conversation costs neither more
+     * tokens nor more memory than that, nor does it outgrow what a model takes.
      *
      * @return the messages, or empty when no answer has this ID in this conversation of the caller's application
      */

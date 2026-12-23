@@ -166,11 +166,12 @@ public final class DatabaseMessages implements Messages {
             WHERE c.application_id = ? AND c.conversation_id = ?
             """;
     /**
-     * The last messages before an answer that count for the model, at most the given number, oldest first. A user message
-     * is stored completed, so this takes every one, with the answers that completed or were cancelled with some text.
+     * The last messages before an answer that count for the model, at most the given number, oldest first, and only those
+     * whose text and all the texts after it are the given number of bytes at most. A user message is stored completed, so
+     * this takes every one, with the answers that completed or were cancelled with some text.
      */
     private static final String HISTORY = """
-            SELECT h.* FROM (
+            SELECT s.* FROM (SELECT h.*, sum(octet_length(h.text)) OVER (ORDER BY h.ordinal DESC) AS bytes_from_here FROM (
                 SELECT m.message_id, m.conversation_id, m.role, m.status, m.text, m.input_tokens IS NOT NULL AS has_usage,
                     coalesce(m.input_tokens, 0) AS input_tokens, coalesce(m.output_tokens, 0) AS output_tokens, m.code,
                     m.created_at, m.completed_at, m.ordinal
@@ -182,8 +183,9 @@ public final class DatabaseMessages implements Messages {
                     AND m.status IN ('completed', 'cancelled') AND m.text <> ''
                 ORDER BY m.ordinal DESC
                 LIMIT ?
-            ) h
-            ORDER BY h.ordinal
+            ) h) s
+            WHERE s.bytes_from_here <= ?
+            ORDER BY s.ordinal
             """;
     private static final String FIND = OF_THE_APPLICATION + "AND m.message_id = ?";
     private static final String LIST = OF_THE_APPLICATION + "ORDER BY m.ordinal";
@@ -615,7 +617,8 @@ public final class DatabaseMessages implements Messages {
     @Override
     public List<Message> historyFor(Owner caller, String conversationId, String answerId) {
         List<Message> history = new ArrayList<>(database.inTenantTx(caller.tenantId(), tx -> tx.query(
-                HISTORY, DatabaseMessages::message, caller.applicationId(), conversationId, answerId, MAX_HISTORY)));
+                HISTORY, DatabaseMessages::message, caller.applicationId(), conversationId, answerId, MAX_HISTORY,
+                MAX_HISTORY_TEXT)));
         while (!history.isEmpty() && history.getFirst().role() != Role.USER) {
             history.removeFirst();
         }
