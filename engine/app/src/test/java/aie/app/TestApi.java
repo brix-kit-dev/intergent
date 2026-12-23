@@ -822,6 +822,8 @@ final class TestApi {
         final AtomicInteger readsLeft = new AtomicInteger(-1);
         /** The messages whose writer's lease a reader looked at, once for each look. */
         final List<String> leaseLooks = new CopyOnWriteArrayList<>();
+        /** What a test does as a reader looks at a lease, which may wait for the database (point 101). */
+        volatile Runnable atLeaseLook = () -> { };
         /** The conversations a page was read of, once for each page. */
         final List<String> pageReads = new CopyOnWriteArrayList<>();
         /** The reads of each message's log so far, kept apart so that one test's stream cannot add to another's. */
@@ -900,6 +902,7 @@ final class TestApi {
         @Override
         public Expiry endIfExpired(Owner caller, String conversationId, String messageId) {
             leaseLooks.add(messageId);
+            atLeaseLook.run();
             Message answer = answers.answers.get(messageId);
             if (answer == null || !answer.conversationId().equals(conversationId)) {
                 return new Expiry.NotFound();

@@ -8,7 +8,7 @@ import java.time.Duration;
  * a filter reads first, once the request has read the last filter's copy. Half of the room is for bodies from servers,
  * with server keys, of which one tenant's hold at most half; half is for bodies from visitors, with browsers' tokens,
  * of which one tenant's hold at most a sixteenth of the room, as the bodies read before any credential do
- * ({@link BodyBudget}, {@link BodyLimitFilter}). A body must have come within {@link #deadline()} of when the engine
+ * ({@link Room}, {@link BodyLimitFilter}). A body must have come within {@link #deadline()} of when the engine
  * first reads it, and without pausing for half that. The api role uses {@link #DEFAULT}; a test may register others. A
  * body whose part past its first 8 KiB is more than its share never finds room, and is refused with 429 rather than
  * 413: one of 1 MiB from a visitor, with less room than 16 MiB less 128 KiB; from a server, with less than a quarter of

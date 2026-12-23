@@ -22,6 +22,12 @@ public interface Messages {
 
     /** How many messages of a conversation the model is shown at most, with each answer it writes. */
     int MAX_HISTORY = 50;
+    /**
+     * The most text of its messages before a page ends, in bytes of UTF-8: 256 KiB (point 101). The message that passes it
+     * is the page's last, so a page holds one message or more, and one message's text more than this at most. A page of
+     * 100 usual messages is far below it.
+     */
+    long MAX_PAGE_TEXT = 256 * 1024;
 
     /**
      * How long the writer of an answer holds its lease without renewing it (blueprint 6.4, M2 decision 3). It is far longer
@@ -140,7 +146,8 @@ public interface Messages {
     /**
      * A page of the conversation's messages, oldest first, as the history is read a page at a time (M2-13-2): at most
      * {@code limit} of them, after the message with the ID {@code after}, or from the first message when {@code after} is
-     * null. The order is that of {@link #list}, the database's own number. A position is a message of this conversation:
+     * null. A page whose texts are long ends sooner, once they pass {@link #MAX_PAGE_TEXT}, and says that more come. The
+     * order is that of {@link #list}, the database's own number. A position is a message of this conversation:
      * one of another conversation is none, and neither is an unknown ID.
      *
      * @throws IllegalArgumentException for a {@code limit} below 1

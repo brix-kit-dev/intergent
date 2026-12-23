@@ -94,6 +94,7 @@ class ConversationController implements ConversationsApi, StreamsApi {
     private final HttpServletRequest request;
     private final EventStream stream;
     private final StreamSlots streams;
+    private final SentMessagesFilter sent;
     private final TaskGate gate;
 
     /**
@@ -102,7 +103,7 @@ class ConversationController implements ConversationsApi, StreamsApi {
      */
     ConversationController(EndUsers endUsers, Applications applications, Conversations conversations, Answers answers,
             Messages messages, EventSignals signals, ObjectProvider<AnswerWait> wait, ObjectProvider<StreamLimit> streamLimit,
-            TaskGate gate, HttpServletRequest request) {
+            SentMessagesFilter sent, TaskGate gate, HttpServletRequest request) {
         this.endUsers = endUsers;
         this.applications = applications;
         this.conversations = conversations;
@@ -111,6 +112,7 @@ class ConversationController implements ConversationsApi, StreamsApi {
         this.wait = wait.getIfAvailable(() -> AnswerWait.CONTRACT).limit();
         this.stream = new EventStream(messages, signals);
         this.streams = new StreamSlots(streamLimit.getIfAvailable(() -> StreamLimit.DEFAULT));
+        this.sent = sent;
         this.gate = gate;
         this.request = request;
     }
@@ -188,6 +190,7 @@ class ConversationController implements ConversationsApi, StreamsApi {
         String conversation = conversationId(conversationId);
         String text = messageText(body.getText());
         SessionRequests.locale(body.getLocale());
+        sent.hold(request, text);
         Owner caller = caller();
         requireReachable(caller, conversation);
         if (!gate.opens(Answers.TASK)) {
@@ -287,15 +290,17 @@ class ConversationController implements ConversationsApi, StreamsApi {
         requireReachable(caller, conversation);
         Messages.Message found = messages.find(caller, conversation, id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        sent.hold(request, List.of(found));
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(message(current(caller, found)));
     }
 
     /**
-     * The history of a conversation (M2-13-3), a page at a time, oldest first: at most limit messages, from the first, or
-     * after the cursor. The cursor is the ID of the last message of the page before, as its next_cursor gave it (M2-13
-     * decision 1), so a client passes it back as it is, and the database's own number never leaves the engine. The last
-     * page has a next_cursor of null. Answers in progress come as getMessage reads them: one whose writer's lease has run
-     * out is ended for the writer first (M2-11-3), and then the page is read again.
+     * The history of a conversation (M2-13-3), a page at a time, oldest first: at most limit messages, and fewer when their
+     * texts are long ({@link Messages#MAX_PAGE_TEXT}, point 101), from the first, or after the cursor. The cursor is the
+     * ID of the last message of the page before, as its next_cursor gave it (M2-13 decision 1), so a client passes it back
+     * as it is, and the database's own number never leaves the engine. The last page has a next_cursor of null. Answers in
+     * progress come as getMessage reads them: one whose writer's lease has run out is ended for the writer first
+     * (M2-11-3), and then the page is read again.
      *
      * <p>Everything is checked before anything is read. A cursor that is no message of this conversation is refused as
      * one written wrong is, for a client can only have it from somewhere else. A conversation of another application or
@@ -641,10 +646,16 @@ class ConversationController implements ConversationsApi, StreamsApi {
         return ended;
     }
 
-    /** A page of the conversation, or the refusal the caller earns: a cursor of no message here, or no conversation. */
+    /**
+     * A page of the conversation, with room for it as long as the request holds it (point 101), or the refusal the caller
+     * earns: a cursor of no message here, no conversation, or no room.
+     */
     private Messages.Page.Found page(Owner caller, String conversationId, @Nullable String after, int size) {
         return switch (messages.page(caller, conversationId, after, size)) {
-            case Messages.Page.Found found -> found;
+            case Messages.Page.Found found -> {
+                sent.hold(request, found.messages());
+                yield found;
+            }
             case Messages.Page.NoSuchPosition none -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, CURSOR_RULE);
             case Messages.Page.NotFound missing -> throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         };

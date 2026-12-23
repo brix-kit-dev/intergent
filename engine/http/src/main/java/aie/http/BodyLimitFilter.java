@@ -1,6 +1,5 @@
 package aie.http;
 
-import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ReadListener;
 import jakarta.servlet.RequestDispatcher;
@@ -42,7 +41,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * Idempotency-Key's, or both, keeps its room until the request has read the last filter's copy, which then lets the
  * body go ({@link CachedBodyRequest}). A body that is refused, or not read to its end, gives its room back at the
  * latest when its request ends. A read that finds no room gets {@link TooBusy}, so the request is refused at once with
- * 429 and Retry-After. Whose room a body takes, {@link BodyBudget} says: half of it is for servers, by the tenant of
+ * 429 and Retry-After. Whose room a body takes, {@link Room} says: half of it is for servers, by the tenant of
  * their server key, whomever the request acts for, and half for visitors, with browsers' tokens, a small share for each
  * tenant's, as a public site key lets anyone be a visitor; a body read before any credential takes a visitors' share of
  * its own, which no trade needs. A body that has not come within the deadline, counted from when the engine first reads
@@ -96,7 +95,7 @@ class BodyLimitFilter extends OncePerRequestFilter {
     static final Duration RETRY_AFTER = Duration.ofSeconds(1);
 
     private final BodyLimits limits;
-    private final BodyBudget budget;
+    private final Room room;
 
     @Autowired
     BodyLimitFilter(ObjectProvider<BodyLimits> limits) {
@@ -105,7 +104,7 @@ class BodyLimitFilter extends OncePerRequestFilter {
 
     BodyLimitFilter(BodyLimits limits) {
         this.limits = limits;
-        this.budget = new BodyBudget(limits);
+        this.room = new Room(limits.room());
     }
 
     @Override
@@ -130,8 +129,8 @@ class BodyLimitFilter extends OncePerRequestFilter {
     }
 
     /** What the bodies from the tenant's servers or visitors hold now. */
-    long held(BodyBudget.Side side, String tenant) {
-        return budget.held(side, tenant);
+    long held(Room.Holder holder) {
+        return room.held(holder);
     }
 
     /**
@@ -313,7 +312,7 @@ class BodyLimitFilter extends OncePerRequestFilter {
 
     /**
      * The body as Tomcat gives it, read no further than one byte past its limit, which is {@link #ANONYMOUS_MAX_BODY}
-     * while the request has no caller, no later than its deadline from the first read, and only into room the budget has.
+     * while the request has no caller, no later than its deadline from the first read, and only into room there is.
      * Once a read is refused, every read after fails as that one did, and reads nothing. What it reads past its first
      * {@link #FREE} bytes is held as its tenant's servers' or visitors', or, before any credential, as no tenant's, until
      * the body ends, unless a filter keeps it longer, or is refused.
@@ -329,8 +328,7 @@ class BodyLimitFilter extends OncePerRequestFilter {
         private boolean ended;
         private boolean kept;
         private long held;
-        private BodyBudget.Side side = BodyBudget.Side.VISITORS;
-        private String tenant = BodyBudget.BEFORE_ANY_CREDENTIAL;
+        private Room.Holder holder = new Room.Holder(Room.Side.VISITORS, Room.BEFORE_ANY_CREDENTIAL);
         private @Nullable Refused refused;
 
         Counted(HttpServletRequest request, ServletInputStream in, int max) {
@@ -399,16 +397,9 @@ class BodyLimitFilter extends OncePerRequestFilter {
                 return;
             }
             if (held == 0) {
-                if (request.getAttribute(ApiKeyFilter.SERVER_TENANT) instanceof String server) {
-                    side = BodyBudget.Side.SERVERS;
-                    tenant = server;
-                } else {
-                    side = BodyBudget.Side.VISITORS;
-                    tenant = request.getAttribute(ApiKeyFilter.CALLER) instanceof Owner owner ? owner.tenantId()
-                            : BodyBudget.BEFORE_ANY_CREDENTIAL;
-                }
+                holder = Room.Holder.of(request);
             }
-            if (!budget.take(side, tenant, bytes)) {
+            if (!room.take(holder, bytes)) {
                 throw remember(new TooBusy());
             }
             held += bytes;
@@ -439,7 +430,7 @@ class BodyLimitFilter extends OncePerRequestFilter {
 
         void giveBack() {
             if (held > 0) {
-                budget.giveBack(side, tenant, held);
+                room.giveBack(holder, held);
                 held = 0;
             }
         }

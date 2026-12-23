@@ -348,7 +348,9 @@ paths:
         - $ref: "#/components/parameters/Cursor"
       responses:
         "200":
-          description: One page of messages.
+          description: |
+            One page of messages. A page whose texts are long holds fewer than `limit`, so only a `next_cursor` of `null`
+            says that no more come.
           headers:
             Request-Id:
               $ref: "#/components/headers/RequestId"

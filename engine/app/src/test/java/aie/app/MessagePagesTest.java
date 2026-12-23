@@ -130,6 +130,49 @@ class MessagePagesTest {
         assertThat(messages.page(caller, conversation, all.get(1).messageId(), 2)).isEqualTo(found(all.subList(2, 4), false));
     }
 
+    /**
+     * Point 101: a page ends once its texts have passed 256 KiB of UTF-8, with the message that passes it, and says that
+     * more come; the next starts after that message. Three of these texts, 96,000 bytes each, pass it. A page never
+     * holds more messages than its limit, and one that ends with the last message says that no more come, however long.
+     */
+    @Test
+    void aPageEndsOnceItsTextsAreLong() {
+        Owner caller = newApplication();
+        String conversation = newConversation(caller);
+        List<Message> all = new ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            all.add(messages.addUserMessage(caller, conversation, "漢".repeat(Messages.MAX_TEXT)).orElseThrow());
+        }
+
+        assertThat(messages.page(caller, conversation, null, 100)).isEqualTo(found(all.subList(0, 3), true));
+        assertThat(messages.page(caller, conversation, all.get(2).messageId(), 100)).isEqualTo(found(all.subList(3, 6), true));
+        assertThat(messages.page(caller, conversation, all.get(5).messageId(), 100)).isEqualTo(found(all.subList(6, 8), false));
+        assertThat(messages.page(caller, conversation, null, 2)).isEqualTo(found(all.subList(0, 2), true));
+        assertThat(messages.page(caller, conversation, all.get(4).messageId(), 3)).as("full, long and last")
+                .isEqualTo(found(all.subList(5, 8), false));
+    }
+
+    /** Point 101: short messages after long ones wait for the next page, and an answer in progress counts its text so far. */
+    @Test
+    void aPageCountsTheTextsOfAllItsMessages() {
+        Owner caller = newApplication();
+        String conversation = newConversation(caller);
+        List<Message> all = new ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            all.add(messages.addUserMessage(caller, conversation, "漢".repeat(Messages.MAX_TEXT)).orElseThrow());
+        }
+        Message answer = messages.startAssistantMessage(caller, conversation).orElseThrow();
+        String piece = "漢".repeat(7_000);
+        for (int i = 0; i < 4; i++) {
+            messages.addDelta(caller, conversation, answer.messageId(), piece);
+        }
+        Message last = messages.addUserMessage(caller, conversation, "And then?").orElseThrow();
+
+        assertThat(ids(messages.page(caller, conversation, null, 100)))
+                .containsExactly(all.get(0).messageId(), all.get(1).messageId(), answer.messageId(), "more");
+        assertThat(ids(messages.page(caller, conversation, answer.messageId(), 100))).containsExactly(last.messageId());
+    }
+
     @Test
     void anEmptyConversationIsAnEmptyPage() {
         Owner caller = newApplication();

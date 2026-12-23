@@ -11,12 +11,12 @@ public final class BodyRoom {
 
     /** The bytes the bodies from the tenant's servers hold now. */
     public static long servers(ApplicationContext context, String tenant) {
-        return context.getBean(BodyLimitFilter.class).held(BodyBudget.Side.SERVERS, tenant);
+        return context.getBean(BodyLimitFilter.class).held(new Room.Holder(Room.Side.SERVERS, tenant));
     }
 
     /** The bytes the bodies from the tenant's visitors hold now, or, for none, those read before any credential. */
     public static long visitors(ApplicationContext context, @Nullable String tenant) {
-        return context.getBean(BodyLimitFilter.class).held(BodyBudget.Side.VISITORS,
-                tenant == null ? BodyBudget.BEFORE_ANY_CREDENTIAL : tenant);
+        return context.getBean(BodyLimitFilter.class).held(new Room.Holder(Room.Side.VISITORS,
+                tenant == null ? Room.BEFORE_ANY_CREDENTIAL : tenant));
     }
 }

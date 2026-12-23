@@ -160,7 +160,7 @@ public final class DatabaseMessages implements Messages {
                     WHERE e.tenant_id = m.tenant_id AND e.message_id = m.message_id AND e.type = 'message.delta'), '')
                 ELSE m.text END AS text,
                 m.input_tokens IS NOT NULL AS has_usage, coalesce(m.input_tokens, 0) AS input_tokens,
-                coalesce(m.output_tokens, 0) AS output_tokens, m.code, m.created_at, m.completed_at
+                coalesce(m.output_tokens, 0) AS output_tokens, m.code, m.created_at, m.completed_at, m.ordinal
             FROM conversation_messages m
             JOIN conversation_conversations c ON c.tenant_id = m.tenant_id AND c.conversation_id = m.conversation_id
             WHERE c.application_id = ? AND c.conversation_id = ?
@@ -199,10 +199,23 @@ public final class DatabaseMessages implements Messages {
             WHERE c.application_id = ? AND c.conversation_id = ? AND m.message_id = ?
             """;
     /**
-     * The messages after a number, in its order. The index on the conversation and the number holds them in this order,
-     * so a page of a long conversation reads its own rows and no others.
+     * The messages after a number, in its order, at most so many, up to the one with which their texts pass so many bytes:
+     * those before each message are fewer. Each row says how many messages the limit alone would have taken. The index on
+     * the conversation and the number holds them in this order, so a page of a long conversation reads its own rows and no
+     * others; and the size of a long text is known without reading the text, so no text past the page's end is read.
      */
-    private static final String PAGE = OF_THE_APPLICATION + "AND m.ordinal > ? ORDER BY m.ordinal LIMIT ?";
+    private static final String PAGE = """
+            SELECT p.*
+            FROM (
+                SELECT m.*, count(*) OVER () AS within_limit, coalesce(sum(octet_length(m.text))
+                        OVER (ORDER BY m.ordinal ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS bytes_before
+                FROM (
+                    %s AND m.ordinal > ? ORDER BY m.ordinal LIMIT ?
+                ) m
+            ) p
+            WHERE p.bytes_before < ?
+            ORDER BY p.ordinal
+            """.formatted(OF_THE_APPLICATION.strip());
     /** The database numbers messages from 1, so the first message comes after this one. */
     private static final long BEFORE_THE_FIRST = 0;
 
@@ -567,8 +580,8 @@ public final class DatabaseMessages implements Messages {
     }
 
     /**
-     * The conversation, the position and the page, in one transaction. The page reads one message more than it holds, so
-     * that it knows whether more come without counting them.
+     * The conversation, the position and the page, in one transaction. The page looks one message further than it holds,
+     * so that it knows whether more come without counting them.
      */
     @Override
     public Page page(Owner caller, String conversationId, String after, int limit) {
@@ -587,10 +600,15 @@ public final class DatabaseMessages implements Messages {
                 }
                 from = position.getFirst();
             }
-            List<Message> read = tx.query(
-                    PAGE, DatabaseMessages::message, caller.applicationId(), conversationId, from, limit + 1L);
-            return read.size() > limit ? new Page.Found(read.subList(0, limit), true) : new Page.Found(read, false);
+            List<Paged> read = tx.query(PAGE, row -> new Paged(message(row), row.number("within_limit")),
+                    caller.applicationId(), conversationId, from, limit + 1L, MAX_PAGE_TEXT);
+            List<Message> page = read.stream().limit(limit).map(Paged::message).toList();
+            return new Page.Found(page, !page.isEmpty() && read.getFirst().withinLimit() > page.size());
         });
+    }
+
+    /** A message of a page, and how many messages the page's limit and one more would take. */
+    private record Paged(Message message, long withinLimit) {
     }
 
     /** The database picks the last messages that count; the answers before the first user message among them go here. */
