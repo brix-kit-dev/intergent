@@ -27,6 +27,7 @@ import java.time.Duration;
 import java.time.YearMonth;
 import java.util.List;
 import java.util.Map;
+import java.util.SortedMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -130,6 +131,21 @@ class KeyChecksTest {
 
         @Override
         public void set(String tenantId, BigDecimal monthlyLimit) {
+            throw new UnsupportedOperationException("The gateway never sets a budget");
+        }
+
+        @Override
+        public Standing ownKeys(String tenantId, String applicationId) {
+            throw new UnsupportedOperationException("A key is checked against no budget");
+        }
+
+        @Override
+        public SortedMap<String, Standing> ownKeysByApplication(String tenantId) {
+            throw new UnsupportedOperationException("The gateway asks for one application at a time");
+        }
+
+        @Override
+        public void setOwnKeys(String tenantId, String applicationId, BigDecimal monthlyLimit) {
             throw new UnsupportedOperationException("The gateway never sets a budget");
         }
     };

@@ -234,7 +234,8 @@ class MessageControllerTest {
         HttpResponse<String> response = send("{\"text\":\"Hi\"}");
 
         Problem problem = problem(response, 402, "budget_exceeded");
-        assertThat(problem.getDetail()).isEqualTo("The tenant has spent its budget for this month, so nothing was sent or stored");
+        assertThat(problem.getDetail()).isEqualTo("This month's budget is spent, the tenant's or the application's own for its model keys, so nothing was sent"
+                        + " or stored");
         assertThat(response.headers().firstValue("Retry-After")).isEmpty();
     }
 

@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -69,7 +70,7 @@ class AdminRoleTest {
     void startEmpty() throws SQLException {
         TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.tenancy_tenants CASCADE");
         TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.trust_audit_records");
-        TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.metering_usage, engine.metering_budgets");
+        TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.metering_usage, engine.metering_budgets, engine.metering_own_key_budgets");
     }
 
     /** The settings a cell gives the role, then the command. A setting given in the command replaces the cell's. */
@@ -709,6 +710,64 @@ class AdminRoleTest {
         assertThat(rows("SELECT tenant_id || ' ' || monthly_limit_usd FROM engine.metering_budgets")).containsExactly(tenant + " 30.000001");
     }
 
+    /**
+     * Point 53-6-1: set-budget with an application sets that application's monthly limit for its own keys, and prints where
+     * it stands; the tenant's own budget stays as it was. budget prints the tenant first, and then each application with
+     * such a limit or such uses, in the order of their IDs: what each spent counts in its own line only.
+     */
+    @Test
+    void anApplicationsLimitForItsOwnKeysIsSetAndToldBesideTheTenants(CapturedOutput output) throws SQLException {
+        String tenant = created(output, "create-tenant");
+        String limited = created(output, "create-application", "--tenant=" + tenant);
+        String using = created(output, "create-application", "--tenant=" + tenant);
+        used(tenant, "use_1", "2");
+        for (String application : List.of(limited, using)) {
+            TestDatabase.asAdmin(DATABASE, """
+                    INSERT INTO engine.metering_usage (use_id, tenant_id, application_id, message_id, task, model, input_tokens,
+                        output_tokens, cost_usd, paid_by)
+                    VALUES ('use_%2$s', '%1$s', '%2$s', 'msg_a', 'customer_chat', 'fake', 1, 1, 0.75, 'tenant')
+                    """.formatted(tenant, application));
+        }
+        int from = output.getOut().length();
+
+        List<String> set = months(() -> assertThat(admin("set-budget", "--tenant=" + tenant, "--application=" + limited,
+                "--monthly=5.50")).isZero());
+        List<String> read = months(() -> assertThat(admin("budget", "--tenant=" + tenant)).isZero());
+
+        List<String> lines = printed(output, from);
+        assertThat(lines).hasSize(4);
+        assertThat(lines.get(0)).isEqualTo(ofApplication(limited, standing(tenant, set, lines.get(0), "5.50", true, "0.75")));
+        assertThat(lines.get(1)).isEqualTo(standing(tenant, read, lines.get(1), "100", false, "2"));
+        assertThat(lines.subList(2, 4)).containsExactly(Stream.of(limited, using).sorted().map(application -> ofApplication(application,
+                standing(tenant, read, lines.get(2), application.equals(limited) ? "5.50" : "100", application.equals(limited), "0.75")))
+                .toArray(String[]::new));
+        assertThat(rows("SELECT application_id || ' ' || monthly_limit_usd FROM engine.metering_own_key_budgets"))
+                .containsExactly(limited + " 5.50");
+        assertThat(rows("SELECT tenant_id FROM engine.metering_budgets")).isEmpty();
+    }
+
+    /** The line of a tenant's standing as it is for one of its applications. */
+    private static String ofApplication(String application, String line) {
+        return line.replace(",\"month\":", ",\"application_id\":\"" + application + "\",\"month\":");
+    }
+
+    /** Point 53-6-1: a limit for own keys needs an application of that very tenant, so a mistyped ID sets nothing. */
+    @Test
+    void aLimitForOwnKeysNeedsAnApplicationOfTheTenant(CapturedOutput output) throws SQLException {
+        String tenant = created(output, "create-tenant");
+        String others = created(output, "create-application", "--tenant=" + created(output, "create-tenant"));
+        int from = output.getOut().length();
+
+        for (String application : List.of("app_nobody", others)) {
+            assertThat(admin("set-budget", "--tenant=" + tenant, "--application=" + application, "--monthly=10"))
+                    .isEqualTo(EngineApplication.EXIT_FAILED);
+            assertThat(output.getErr()).contains("Admin failed: Tenant " + tenant + " has no application " + application);
+        }
+
+        assertThat(output.getOut().substring(from)).isEmpty();
+        assertThat(rows("SELECT tenant_id FROM engine.metering_own_key_budgets")).isEmpty();
+    }
+
     /** M3-6-2: a budget is set and read for a tenant of this database only, so a mistyped ID sets nothing and prints nothing. */
     @Test
     void aBudgetNeedsAnExistingTenant(CapturedOutput output) throws SQLException {
@@ -735,7 +794,7 @@ class AdminRoleTest {
                 .isEqualTo(EngineApplication.EXIT_USAGE);
 
         assertThat(output.getErr()).contains("--monthly must be a number of US dollars such as 100 or 12.50, not " + amount.strip(),
-                "set-budget --tenant=<tenant id> --monthly=<US dollars>");
+                "set-budget --tenant=<tenant id> [--application=<application id>] --monthly=<US dollars>");
         assertThat(output.getOut().substring(from)).isEmpty();
     }
 
@@ -760,15 +819,18 @@ class AdminRoleTest {
         assertThat(output.getOut().substring(from)).isEmpty();
     }
 
-    /** M3-6-2: set-budget needs the tenant and the amount, budget only the tenant, and neither takes another option. */
+    /**
+     * M3-6-2: set-budget needs the tenant and the amount, budget only the tenant, and neither takes another option but
+     * set-budget the application whose own keys the limit is for (point 53-6-1).
+     */
     @ParameterizedTest
     @ValueSource(strings = {"set-budget", "set-budget --tenant=ten_x", "set-budget --monthly=5", "budget", "budget --tenant=ten_x --monthly=5",
-        "set-budget --tenant=ten_x --monthly=5 --application=app_a"})
+        "budget --tenant=ten_x --application=app_a", "set-budget --application=app_a --monthly=5"})
     void theBudgetCommandsNeedTheirOptionsAndTakeNoOthers(String words, CapturedOutput output) {
         assertThat(admin(words.split(" "))).isEqualTo(EngineApplication.EXIT_USAGE);
 
         assertThat(output.getErr()).containsAnyOf("set-budget needs --tenant.", "set-budget needs --monthly.", "budget needs --tenant.",
-                "budget does not take --monthly.", "set-budget does not take --application.");
+                "budget does not take --monthly.", "budget does not take --application.");
     }
 
     /** The master key that follows the tests' own (point 53-3). */

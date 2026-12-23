@@ -8,15 +8,25 @@ import aie.adapters.storepg.PgRuntime;
 import aie.adapters.storepg.TestDatabase;
 import aie.core.metering.api.Budgets;
 import aie.core.metering.internal.DatabaseBudgets;
+import aie.ports.DatabaseBusyException;
 import aie.ports.DatabaseException;
+import aie.ports.DatabasePort;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.sql.SQLException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.List;
+import java.util.SortedMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -59,7 +69,7 @@ class DatabaseBudgetsTest {
 
     @BeforeEach
     void startEmpty() throws SQLException {
-        TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.metering_usage, engine.metering_budgets");
+        TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.metering_usage, engine.metering_budgets, engine.metering_own_key_budgets");
     }
 
     /** Budgets of this time zone, at this moment. */
@@ -74,11 +84,15 @@ class DatabaseBudgetsTest {
 
     /** The same, paid for by this payer: platform, or tenant for a call with an application's own key. */
     private static void usedAt(String tenant, String time, String cost, String paidBy) throws SQLException {
+        usedAt(tenant, "app_a", time, cost, paidBy);
+    }
+
+    private static void usedAt(String tenant, String application, String time, String cost, String paidBy) throws SQLException {
         TestDatabase.asAdmin(DATABASE, """
                 INSERT INTO engine.metering_usage (use_id, tenant_id, application_id, message_id, task, model, input_tokens,
                     output_tokens, cost_usd, created_at, paid_by)
-                VALUES ('use_%s_%s', '%s', 'app_a', 'msg_a', 'customer_chat', 'fake', 1, 1, %s, '%s', '%s')
-                """.formatted(tenant, time.replaceAll("[^0-9]", ""), tenant, cost, time, paidBy));
+                VALUES ('use_%s_%s_%s_%s', '%s', '%s', 'msg_a', 'customer_chat', 'fake', 1, 1, %s, '%s', '%s')
+                """.formatted(tenant, application, paidBy, time.replaceAll("[^0-9]", ""), tenant, application, cost, time, paidBy));
     }
 
     /** M3-6 decision 4: a tenant without a limit of its own has the cell's default, and a tenant without uses spent 0. */
@@ -97,8 +111,8 @@ class DatabaseBudgetsTest {
      * M3-6 decision 2: what a tenant spent is the exact sum of its uses from the first of this month at midnight in the time
      * zone on, and before the first of the next. In Tokyo, 2026-10-31T15:00Z is the first moment of November and
      * 2026-11-30T15:00Z the first of December, so the month changes then too; in UTC it changes 9 hours later. Another
-     * tenant's uses are not its own. A use that the tenant paid for with an application's own key counts as well, until
-     * point 53-6 gives such uses a limit of their own.
+     * tenant's uses are not its own. Nor does a use count that the tenant paid for with an application's own key, which has
+     * a limit of its own (point 53-6-1).
      */
     @Test
     void whatATenantSpentIsTheExactSumOfItsUsesOfThisMonthInTheTimeZone() throws SQLException {
@@ -114,7 +128,7 @@ class DatabaseBudgetsTest {
         Budgets.Standing utc = budgets(ZoneOffset.UTC, "2026-11-30T15:00:00Z").standing("ten_a");
 
         assertThat(november.month()).isEqualTo(YearMonth.of(2026, 11));
-        assertThat(november.spent().toPlainString()).isEqualTo("0.012209375");
+        assertThat(november.spent().toPlainString()).isEqualTo("0.012207375");
         assertThat(december.month()).isEqualTo(YearMonth.of(2026, 12));
         assertThat(december.spent()).isEqualByComparingTo("10");
         assertThat(utc.month()).isEqualTo(YearMonth.of(2026, 11));
@@ -150,6 +164,111 @@ class DatabaseBudgetsTest {
                 .containsExactly("ten_a 30.000001", "ten_c 0");
     }
 
+    /**
+     * Point 53-6-1: what an application spent with its own keys is the exact sum of those uses of its own this month, and
+     * counts against its own limit, or else the cell's default. The platform's calls, another application's and another
+     * tenant's do not count, nor do its uses count against its tenant's budget.
+     */
+    @Test
+    void anApplicationsCallsWithItsOwnKeysCountAgainstItsOwnLimit() throws SQLException {
+        Budgets budgets = budgets(TOKYO, "2026-11-30T14:59:59.999999Z");
+        usedAt("ten_a", "app_a", "2026-10-31T14:59:59.999999Z", "1", "tenant");
+        usedAt("ten_a", "app_a", "2026-10-31T15:00:00Z", "0.000002", "tenant");
+        usedAt("ten_a", "app_a", "2026-11-30T14:59:59.999999Z", "0.5", "tenant");
+        usedAt("ten_a", "app_a", "2026-11-15T00:00:00Z", "20", "platform");
+        usedAt("ten_a", "app_b", "2026-11-15T00:00:00Z", "30", "tenant");
+        usedAt("ten_b", "app_a", "2026-11-15T00:00:00Z", "40", "tenant");
+
+        Budgets.Standing byDefault = budgets.ownKeys("ten_a", "app_a");
+        budgets.setOwnKeys("ten_a", "app_a", new BigDecimal("0.500003"));
+        Budgets.Standing below = budgets.ownKeys("ten_a", "app_a");
+        budgets.setOwnKeys("ten_a", "app_a", new BigDecimal("0.500002"));
+        Budgets.Standing reached = budgets.ownKeys("ten_a", "app_a");
+
+        assertThat(byDefault).isEqualTo(new Budgets.Standing(YearMonth.of(2026, 11), DEFAULT, false, new BigDecimal("0.500002")));
+        assertThat(below.own()).isTrue();
+        assertThat(below.allowsACall()).isTrue();
+        assertThat(reached.limit().toPlainString()).isEqualTo("0.500002");
+        assertThat(reached.allowsACall()).isFalse();
+        assertThat(budgets.standing("ten_a").spent()).isEqualByComparingTo("20");
+        assertThat(budgets.standing("ten_a").own()).isFalse();
+        assertThat(budgets.ownKeys("ten_b", "app_a").limit()).isEqualTo(DEFAULT);
+        assertThat(budgets.ownKeys("ten_c", "app_a").spent()).isEqualByComparingTo("0");
+    }
+
+    /**
+     * Point 53-6-1: an answer under way reads the limits as a question that comes does, the tenant's and an application's
+     * own, but waits for the database where a question is turned away: here while both connections of the pool are taken
+     * for 6 seconds, longer than a question waits twice, so that both reads of the answer, under way at once, wait for them.
+     */
+    @Test
+    void anAnswerUnderWayWaitsForTheDatabaseWhereAQuestionIsTurnedAway() throws Exception {
+        Budgets budgets = budgets(TOKYO, "2026-11-15T00:00:00Z");
+        usedAt("ten_a", "app_a", "2026-11-14T00:00:00Z", "0.5", "tenant");
+        usedAt("ten_a", "app_a", "2026-11-14T00:00:00Z", "2", "platform");
+        budgets.setOwnKeys("ten_a", "app_a", new BigDecimal("3"));
+        Budgets.Standing tenants = budgets.standing("ten_a");
+        Budgets.Standing applications = budgets.ownKeys("ten_a", "app_a");
+        assertThat(applications).isEqualTo(new Budgets.Standing(YearMonth.of(2026, 11), new BigDecimal("3"), true, new BigDecimal("0.5")));
+
+        CountDownLatch taken = new CountDownLatch(2);
+        ExecutorService threads = Executors.newFixedThreadPool(3);
+        try {
+            List<Future<Object>> holding = List.of(threads.submit(() -> holdAConnection(taken)), threads.submit(() -> holdAConnection(taken)));
+            assertThat(taken.await(10, TimeUnit.SECONDS)).isTrue();
+
+            assertThatThrownBy(() -> budgets.standing("ten_a")).isInstanceOf(DatabaseBusyException.class);
+            Future<Budgets.Standing> applicationsUnderWay = threads.submit(() -> budgets.ownKeys("ten_a", "app_a", DatabasePort.UNDER_WAY));
+            assertThat(budgets.standing("ten_a", DatabasePort.UNDER_WAY)).isEqualTo(tenants);
+            assertThat(applicationsUnderWay.get(30, TimeUnit.SECONDS)).isEqualTo(applications);
+            for (Future<Object> held : holding) {
+                held.get(10, TimeUnit.SECONDS);
+            }
+        } finally {
+            threads.shutdownNow();
+        }
+    }
+
+    /** Takes one of the pool's connections for 6 seconds, once the latch is told. */
+    private static Object holdAConnection(CountDownLatch taken) {
+        return pool.inTenantTx("ten_z", tx -> {
+            taken.countDown();
+            try {
+                Thread.sleep(Duration.ofSeconds(6));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return "held";
+        });
+    }
+
+    /**
+     * Point 53-6-1: the applications of a tenant that have a limit for their own keys, or used them this month, each with
+     * where it stands: one with a limit and no use, one with uses and the default, and one with both. Another tenant's are
+     * not among them, nor is one that only the platform pays for, or whose uses are of another month.
+     */
+    @Test
+    void theApplicationsWithALimitOrUsesOfTheirOwnKeysAreListed() throws SQLException {
+        Budgets budgets = budgets(TOKYO, "2026-11-20T00:00:00Z");
+        usedAt("ten_a", "app_used", "2026-11-15T00:00:00Z", "2.5", "tenant");
+        usedAt("ten_a", "app_used", "2026-11-16T00:00:00Z", "0.25", "tenant");
+        usedAt("ten_a", "app_both", "2026-11-15T00:00:00Z", "3", "tenant");
+        usedAt("ten_a", "app_platform", "2026-11-15T00:00:00Z", "4", "platform");
+        usedAt("ten_a", "app_before", "2026-10-15T00:00:00Z", "5", "tenant");
+        usedAt("ten_b", "app_other", "2026-11-15T00:00:00Z", "6", "tenant");
+        budgets.setOwnKeys("ten_a", "app_both", new BigDecimal("3"));
+        budgets.setOwnKeys("ten_a", "app_limit", BigDecimal.ZERO);
+        budgets.setOwnKeys("ten_b", "app_used", BigDecimal.TEN);
+
+        SortedMap<String, Budgets.Standing> standings = budgets.ownKeysByApplication("ten_a");
+
+        assertThat(standings).containsOnlyKeys("app_both", "app_limit", "app_used");
+        standings.forEach((application, standing) -> assertThat(standing).as(application)
+                .isEqualTo(budgets.ownKeys("ten_a", application)));
+        assertThat(standings.get("app_used").spent().toPlainString()).isEqualTo("2.75");
+        assertThat(budgets.ownKeysByApplication("ten_c")).isEmpty();
+    }
+
     /** A limit, the tenant's own or the default, is 0 dollars or more, and a budget belongs to a tenant. */
     @Test
     void aLimitIsZeroDollarsOrMoreAndABudgetBelongsToATenant() {
@@ -161,6 +280,13 @@ class DatabaseBudgetsTest {
         assertThatThrownBy(() -> budgets.set(null, BigDecimal.ONE)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> budgets.standing(null)).isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("A budget belongs to a tenant");
+        assertThatThrownBy(() -> budgets.setOwnKeys("ten_a", "app_a", new BigDecimal("-0.01")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("An application's monthly limit for its own keys is 0 dollars or more, not -0.01");
+        assertThatThrownBy(() -> budgets.setOwnKeys("ten_a", null, BigDecimal.ONE)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> budgets.ownKeys("ten_a", null)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("A limit for own keys belongs to an application of a tenant");
+        assertThatThrownBy(() -> budgets.ownKeysByApplication(null)).isInstanceOf(IllegalArgumentException.class);
         Clock clock = Clock.systemUTC();
         assertThatThrownBy(() -> new DatabaseBudgets(pool, TOKYO, new BigDecimal("-1"), clock)).isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("The cell's default monthly budget is 0 dollars or more, not -1");
@@ -177,6 +303,11 @@ class DatabaseBudgetsTest {
                 .isInstanceOf(DatabaseException.class)
                 .rootCause().hasMessageContaining("metering_budgets_monthly_limit_usd_check");
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT tenant_id FROM engine.metering_budgets")).isEmpty();
+        assertThatThrownBy(() -> pool.inTenantTx("ten_a", tx -> tx.update("INSERT INTO metering_own_key_budgets (tenant_id,"
+                        + " application_id, monthly_limit_usd) VALUES (?, ?, ?)", "ten_a", "app_a", new BigDecimal("-1"))))
+                .isInstanceOf(DatabaseException.class)
+                .rootCause().hasMessageContaining("metering_own_key_budgets_monthly_limit_usd_check");
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT tenant_id FROM engine.metering_own_key_budgets")).isEmpty();
     }
 
     /** Every ask sums its tenant's uses of the month, so the uses are kept by tenant and time. */

@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.SortedMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -134,6 +135,21 @@ class RoutingGatewayTest {
 
         @Override
         public void set(String tenantId, BigDecimal monthlyLimit) {
+            throw new UnsupportedOperationException("The gateway never sets a budget");
+        }
+
+        @Override
+        public Standing ownKeys(String tenantId, String applicationId) {
+            throw new UnsupportedOperationException("No application here has keys of its own");
+        }
+
+        @Override
+        public SortedMap<String, Standing> ownKeysByApplication(String tenantId) {
+            throw new UnsupportedOperationException("The gateway asks for one application at a time");
+        }
+
+        @Override
+        public void setOwnKeys(String tenantId, String applicationId, BigDecimal monthlyLimit) {
             throw new UnsupportedOperationException("The gateway never sets a budget");
         }
     };
@@ -518,6 +534,21 @@ class RoutingGatewayTest {
             public void set(String tenantId, BigDecimal monthlyLimit) {
                 throw new UnsupportedOperationException("The gateway never sets a budget");
             }
+
+            @Override
+            public Standing ownKeys(String tenantId, String applicationId) {
+                throw new UnsupportedOperationException("No application here has keys of its own");
+            }
+
+            @Override
+            public SortedMap<String, Standing> ownKeysByApplication(String tenantId) {
+                throw new UnsupportedOperationException("The gateway asks for one application at a time");
+            }
+
+            @Override
+            public void setOwnKeys(String tenantId, String applicationId, BigDecimal monthlyLimit) {
+                throw new UnsupportedOperationException("The gateway never sets a budget");
+            }
         };
         Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), noting(), audit, metering, unreadable, telemetry, TENANT_CALLS, OUTSIDE);
 
@@ -851,6 +882,21 @@ class RoutingGatewayTest {
 
             @Override
             public void set(String tenantId, BigDecimal monthlyLimit) {
+                throw new UnsupportedOperationException("The gateway never sets a budget");
+            }
+
+            @Override
+            public Standing ownKeys(String tenantId, String applicationId) {
+                throw new UnsupportedOperationException("No application here has keys of its own");
+            }
+
+            @Override
+            public SortedMap<String, Standing> ownKeysByApplication(String tenantId) {
+                throw new UnsupportedOperationException("The gateway asks for one application at a time");
+            }
+
+            @Override
+            public void setOwnKeys(String tenantId, String applicationId, BigDecimal monthlyLimit) {
                 throw new UnsupportedOperationException("The gateway never sets a budget");
             }
         };

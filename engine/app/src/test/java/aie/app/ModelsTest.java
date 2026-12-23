@@ -54,6 +54,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -385,11 +387,26 @@ class ModelsTest {
         String tenantKey = FakeModelKeys.anthropic(5341);
         Gateway.Caller placing = new Gateway.Caller("ten_placed", "app_placed", "eu_placed", "conv_placed");
         List<String> read = new ArrayList<>();
-        RoutingGateway.Keys keys = keys((tenant, application, provider) -> {
-            read.add(tenant + "/" + application + "/" + provider);
-            return tenant.equals(placing.tenantId()) && application.equals(placing.applicationId())
-                    ? Optional.of(new ModelKeys.Opened("mkey_placed", ModelKey.of(tenantKey))) : Optional.empty();
-        }, new ArrayList<>());
+        RoutingGateway.Keys placed = keys((tenant, application, provider) ->
+                tenant.equals(placing.tenantId()) && application.equals(placing.applicationId())
+                        ? Optional.of(new ModelKeys.Opened("mkey_placed", ModelKey.of(tenantKey))) : Optional.empty(), new ArrayList<>());
+        RoutingGateway.Keys keys = new RoutingGateway.Keys() {
+            @Override
+            public Optional<ModelKeys.InUse> read(String tenant, String application, String provider) {
+                read.add(tenant + "/" + application + "/" + provider);
+                return placed.read(tenant, application, provider);
+            }
+
+            @Override
+            public Set<String> providersInUse(String tenant, String application) {
+                return placed.providersInUse(tenant, application);
+            }
+
+            @Override
+            public boolean markRefused(String tenant, String application, String modelKeyId, int status) {
+                return placed.markRefused(tenant, application, modelKeyId, status);
+            }
+        };
         List<Audit.Entry> audited = new ArrayList<>();
         List<Metering.Use> metered = new ArrayList<>();
         try (StandInOpenAi api = new StandInOpenAi();
@@ -1120,6 +1137,12 @@ class ModelsTest {
                     ModelKeys.Refusal refusal = noted.get(tenantId + "/" + applicationId + " " + key.modelKeyId());
                     return refusal == null ? key : new ModelKeys.Refused(key.modelKeyId(), refusal);
                 });
+            }
+
+            @Override
+            public Set<String> providersInUse(String tenantId, String applicationId) {
+                return Stream.of("anthropic", "openai").filter(provider -> placed.key(tenantId, applicationId, provider).isPresent())
+                        .collect(Collectors.toSet());
             }
 
             @Override

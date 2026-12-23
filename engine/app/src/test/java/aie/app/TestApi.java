@@ -60,12 +60,15 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 
@@ -125,7 +128,7 @@ final class TestApi {
     static final BigDecimal DEFAULT_BUDGET = new BigDecimal("1000");
     /** The default monthly budget for tests that start the real api role, which needs one (M3-6-2). */
     static final String BUDGET_SETTING = "--engine.default.monthly.budget.usd=" + DEFAULT_BUDGET.toPlainString();
-    /** Budgets for tests without the metering tables: every tenant is within the default and has spent nothing. */
+    /** Budgets for tests without the metering tables: everyone is within the default and has spent nothing. */
     static final Budgets WITHIN_BUDGET = new Budgets() {
         @Override
         public Standing standing(String tenantId) {
@@ -133,7 +136,22 @@ final class TestApi {
         }
 
         @Override
+        public Standing ownKeys(String tenantId, String applicationId) {
+            return standing(tenantId);
+        }
+
+        @Override
+        public SortedMap<String, Standing> ownKeysByApplication(String tenantId) {
+            return new TreeMap<>();
+        }
+
+        @Override
         public void set(String tenantId, BigDecimal monthlyLimit) {
+            throw new UnsupportedOperationException("No test sets a budget here");
+        }
+
+        @Override
+        public void setOwnKeys(String tenantId, String applicationId, BigDecimal monthlyLimit) {
             throw new UnsupportedOperationException("No test sets a budget here");
         }
     };
@@ -219,6 +237,13 @@ final class TestApi {
                 return refusal == null ? new Opened(placed.shown().modelKeyId(), placed.key())
                         : (InUse) new Refused(placed.shown().modelKeyId(), refusal);
             });
+        }
+
+        @Override
+        public Set<String> providersInUse(String tenantId, String applicationId) {
+            String application = at(tenantId, applicationId, "");
+            return inUse.entrySet().stream().filter(placed -> placed.getKey().startsWith(application))
+                    .map(placed -> placed.getValue().shown().provider()).collect(Collectors.toSet());
         }
 
         /** Notes a key's first refusal while it is in use, as the real keys do, at the time of the call. */

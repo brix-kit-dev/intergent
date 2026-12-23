@@ -12,6 +12,7 @@ public final class DatabaseProvisioning implements Provisioning {
 
     private static final String ADD_TENANT = "INSERT INTO tenancy_tenants (tenant_id, parent_tenant_id, cell_id) VALUES (?, ?, ?)";
     private static final String TENANT_EXISTS = "SELECT count(*) AS found FROM tenancy_tenants";
+    private static final String APPLICATION_EXISTS = "SELECT count(*) AS found FROM tenancy_applications WHERE application_id = ?";
     private static final String ADD_APPLICATION = """
             INSERT INTO tenancy_applications (application_id, tenant_id, environment, api_version, default_data_class)
             VALUES (?, ?, ?, ?, ?)
@@ -55,6 +56,13 @@ public final class DatabaseProvisioning implements Provisioning {
     @Override
     public boolean hasTenant(String tenantId) {
         return database.inTenantTx(tenantId, tx -> tx.query(TENANT_EXISTS, row -> row.number("found")).get(0) > 0);
+    }
+
+    /** Row-level security hides the applications of other tenants here too. */
+    @Override
+    public boolean hasApplication(String tenantId, String applicationId) {
+        return database.inTenantTx(tenantId,
+                tx -> tx.query(APPLICATION_EXISTS, row -> row.number("found"), applicationId).get(0) > 0);
     }
 
     /** Row-level security hides the applications of other tenants, so one of them reads as missing. */

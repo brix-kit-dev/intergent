@@ -252,6 +252,32 @@ class ModelKeysTest {
     }
 
     /**
+     * Point 53-6-1: the providers an application has a key in use for, which tell the gateway whose limit its calls count
+     * against. A key counts, refused or not, until it is removed; another application's or another tenant's never do.
+     */
+    @Test
+    void theProvidersInUseAreThoseWithAKeyNotRemovedRefusedOrNot() {
+        Owner owner = newApplication();
+        Owner sibling = newApplicationOf(owner.tenantId());
+        Owner stranger = newApplication();
+        Owner strangerNamingIt = new Owner(stranger.keyId(), stranger.tenantId(), owner.applicationId());
+        assertThat(keys.providersInUse(owner.tenantId(), owner.applicationId())).isEmpty();
+
+        PlacedKey placed = keys.place(owner, ANTHROPIC, key(30), ATTESTED);
+        keys.place(owner, OPENAI, ModelKey.of(FakeModelKeys.openAi("proj", 31)), ATTESTED);
+        assertThat(keys.providersInUse(owner.tenantId(), owner.applicationId())).containsExactlyInAnyOrder(ANTHROPIC, OPENAI);
+        assertThat(keys.markRefused(owner.tenantId(), owner.applicationId(), placed.modelKeyId(), 401)).isTrue();
+        assertThat(keys.remove(owner, OPENAI)).isTrue();
+
+        assertThat(keys.providersInUse(owner.tenantId(), owner.applicationId())).containsExactly(ANTHROPIC);
+        for (Owner other : List.of(sibling, stranger, strangerNamingIt)) {
+            assertThat(keys.providersInUse(other.tenantId(), other.applicationId())).isEmpty();
+        }
+        assertThat(keys.remove(owner, ANTHROPIC)).isTrue();
+        assertThat(keys.providersInUse(owner.tenantId(), owner.applicationId())).isEmpty();
+    }
+
+    /**
      * Row-level security hides another tenant's keys, and the statements name the caller's application, which hides the
      * tenant's other applications. An application named under the wrong tenant reads as missing.
      */

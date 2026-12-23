@@ -31,6 +31,9 @@ public interface Provisioning {
     /** Whether the tenant lives in this database, so that a mistyped ID is caught before anything is set for it. */
     boolean hasTenant(String tenantId);
 
+    /** Whether the tenant has this application, so that a mistyped ID, or another tenant's, is caught too. */
+    boolean hasApplication(String tenantId, String applicationId);
+
     /** The ID names the key from then on. The key is what the host keeps. */
     record IssuedKey(String keyId, String key) {
     }

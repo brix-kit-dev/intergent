@@ -360,9 +360,10 @@ class ConversationController implements ConversationsApi, StreamsApi {
     }
 
     /**
-     * A tenant that has spent its monthly budget (M3-6-2): the request fails before anything is stored or sent, and before
-     * any stream starts. Trying again does not help this month (blueprint 6.10), so the product decides what to do, such
-     * as taking a message instead. The detail tells no sum: a browser's request reads it too.
+     * A question over its monthly limit, the tenant's budget or the application's own for its keys (M3-6-2, point
+     * 53-6-1): the request fails before anything is stored or sent, and before any stream starts. Trying again does
+     * not help this month (blueprint 6.10), so the product decides what to do, such as taking a message instead. The
+     * detail tells no sum, nor which of the two limits it is: a browser's request reads it too.
      */
     @ExceptionHandler(BudgetExceeded.class)
     ResponseEntity<Object> budgetExceeded(BudgetExceeded spent) {
@@ -675,7 +676,8 @@ class ConversationController implements ConversationsApi, StreamsApi {
         private static final long serialVersionUID = 1L;
 
         BudgetExceeded() {
-            super("The tenant has spent its budget for this month, so nothing was sent or stored", null, false, false);
+            super("This month's budget is spent, the tenant's or the application's own for its model keys, so nothing was"
+                    + " sent or stored", null, false, false);
         }
     }
 

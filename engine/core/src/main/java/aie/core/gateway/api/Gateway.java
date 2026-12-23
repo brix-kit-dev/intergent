@@ -24,8 +24,10 @@ public interface Gateway {
      * caller. A blocked text is added to the audit, by its rule and never by its words (M3-5-1); one that passes is not, as
      * the entry before its model call tells of it.
      *
-     * <p>The tenant's budget comes first (M3-6-2): once it has spent its monthly limit, no text of it is checked, and the
-     * answer is {@link OverBudget}. Every model call needs a receipt from here, so none goes around the budget (T-4).
+     * <p>The budget comes first (M3-6-2): once the tenant has spent its monthly limit for the calls the platform pays for,
+     * or, when the caller's application calls models with its own keys, once that application has spent its own monthly
+     * limit for those (point 53-6-1), no text is checked, and the answer is {@link OverBudget}. Every model call needs a
+     * receipt from here, so none goes around these limits (T-4).
      *
      * <p>Every model call holds one of the tenant's places among the calls under way on this instance while it is under
      * way (M3-6-3). The check takes the place of the first call, and the receipt keeps it, so a tenant that holds all of
@@ -133,8 +135,9 @@ public interface Gateway {
     }
 
     /**
-     * The tenant has spent its monthly budget (M3-6-2), so no model is called for it until the next month or a higher
-     * limit; nothing of the text may be stored or sent. How much it spent is in the log, not here.
+     * The tenant has spent its monthly budget (M3-6-2), or the application its monthly limit for its own keys (point
+     * 53-6-1), so no model is called for it until the next month or a higher limit; nothing of the text may be stored or
+     * sent. How much was spent, and of which, is in the log, not here.
      */
     record OverBudget() implements InputCheck {
     }

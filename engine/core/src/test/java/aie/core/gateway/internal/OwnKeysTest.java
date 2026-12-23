@@ -34,11 +34,14 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.SortedMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -125,6 +128,8 @@ class OwnKeysTest {
     private final Map<String, ModelKeys.InUse> placed = new ConcurrentHashMap<>();
     /** What a read throws instead, while a test says so. */
     private volatile RuntimeException unreadable;
+    /** What asking for the providers of the keys in use throws instead, while a test says so. */
+    private volatile RuntimeException unreadableInUse;
     /** The refusals the gateway noted, as tenant/application, the key's ID and the status, in order. */
     private final List<String> refusals = new CopyOnWriteArrayList<>();
     /** What noting a refusal throws instead, while a test says so. */
@@ -134,14 +139,65 @@ class OwnKeysTest {
     private final RecordingTelemetry telemetry = new RecordingTelemetry();
     private final Audit audit = (entry, content) -> audited.add(entry);
     private final Metering metering = metered::add;
+    /** The budgets the gateway asked for, in order (point 53-6-1). */
+    private final List<String> budgetsAsked = new CopyOnWriteArrayList<>();
+    /** Where the tenant stands with the platform when a test says so, and else far below its limit. */
+    private Budgets.Standing platformsStanding;
+    /** Where the application stands with its own keys: far below its limit, until a test says otherwise. */
+    private Budgets.Standing ownKeysStanding = new Budgets.Standing(YearMonth.of(2026, 12), new BigDecimal("100"), false, BigDecimal.ZERO);
+    /** What asking for a budget throws instead, while a test says so. */
+    private volatile RuntimeException unreadableBudget;
     private final Budgets budgets = new Budgets() {
         @Override
         public Standing standing(String tenantId) {
-            return new Standing(YearMonth.of(2026, 12), new BigDecimal("100"), false, BigDecimal.ZERO);
+            budgetsAsked.add("the platform's of " + tenantId);
+            return platforms();
+        }
+
+        @Override
+        public Standing standing(String tenantId, Duration trying) {
+            budgetsAsked.add("the platform's of " + tenantId + ", trying for " + trying);
+            return platforms();
+        }
+
+        private Standing platforms() {
+            if (unreadableBudget != null) {
+                throw unreadableBudget;
+            }
+            return platformsStanding != null ? platformsStanding : new Standing(YearMonth.of(2026, 12), new BigDecimal("100"), false, BigDecimal.ZERO);
         }
 
         @Override
         public void set(String tenantId, BigDecimal monthlyLimit) {
+            throw new UnsupportedOperationException("The gateway never sets a budget");
+        }
+
+        @Override
+        public Standing ownKeys(String tenantId, String applicationId) {
+            budgetsAsked.add("own keys of " + tenantId + "/" + applicationId);
+            return applications();
+        }
+
+        @Override
+        public Standing ownKeys(String tenantId, String applicationId, Duration trying) {
+            budgetsAsked.add("own keys of " + tenantId + "/" + applicationId + ", trying for " + trying);
+            return applications();
+        }
+
+        private Standing applications() {
+            if (unreadableBudget != null) {
+                throw unreadableBudget;
+            }
+            return ownKeysStanding;
+        }
+
+        @Override
+        public SortedMap<String, Standing> ownKeysByApplication(String tenantId) {
+            throw new UnsupportedOperationException("The gateway asks for one application at a time");
+        }
+
+        @Override
+        public void setOwnKeys(String tenantId, String applicationId, BigDecimal monthlyLimit) {
             throw new UnsupportedOperationException("The gateway never sets a budget");
         }
     };
@@ -158,6 +214,16 @@ class OwnKeysTest {
                 throw unreadable;
             }
             return Optional.ofNullable(placed.get(tenantId + "/" + applicationId + "/" + provider));
+        }
+
+        @Override
+        public Set<String> providersInUse(String tenantId, String applicationId) {
+            if (unreadableInUse != null) {
+                throw unreadableInUse;
+            }
+            String application = tenantId + "/" + applicationId + "/";
+            return placed.keySet().stream().filter(at -> at.startsWith(application)).map(at -> at.substring(application.length()))
+                    .collect(Collectors.toSet());
         }
 
         @Override
@@ -260,6 +326,12 @@ class OwnKeysTest {
 
     private static Result answer(Gateway gateway) {
         return answer(gateway, CALLER, DataClass.PUBLIC);
+    }
+
+    /** The answer to a question that was checked before. */
+    private static Result answer(Gateway gateway, Checked question) {
+        return gateway.answer(new Request(TASK, List.of(new Turn(Role.USER, "Hello")), () -> false, DataClass.PUBLIC, question,
+                MESSAGE), piece -> { });
     }
 
     /** The one line of the log that holds this text. */
@@ -713,6 +785,164 @@ class OwnKeysTest {
     }
 
     /**
+     * Point 53-6-1 (ADR-0002 decision 7): a text of an application that placed a key of its own is measured against the
+     * application's own limit, and that alone, so it is checked though its tenant has spent the platform's budget; so is
+     * one whose key its provider refused, as its calls go with no other. Without a key, the platform's budget holds.
+     */
+    @Test
+    void anApplicationWithAKeyOfItsOwnIsMeasuredAgainstItsOwnLimitAlone() {
+        platformsStanding = new Budgets.Standing(YearMonth.of(2026, 12), BigDecimal.ONE, true, BigDecimal.ONE);
+        RoutingGateway gateway = gateway(Map.of("claude", model("claude", DataClass.SENSITIVE, ANTHROPIC, request -> DONE)), route("claude"));
+
+        assertThat(gateway.checkInput(CALLER, TASK, "Hello")).isEqualTo(new Gateway.OverBudget());
+        place(ANTHROPIC, KEY, KEY_ID);
+        assertThat(gateway.checkInput(CALLER, TASK, "Hello")).isInstanceOf(Checked.class);
+        placeRefused(ANTHROPIC, KEY_ID, 401);
+        assertThat(gateway.checkInput(CALLER, TASK, "Hello")).isInstanceOf(Checked.class);
+
+        String own = "own keys of " + CALLER.tenantId() + "/" + CALLER.applicationId();
+        assertThat(budgetsAsked).containsExactly("the platform's of " + CALLER.tenantId(), own, own);
+    }
+
+    /**
+     * Point 53-6-1: an application that has spent its own limit gets OverBudget, however far its tenant is from spending the
+     * platform's budget. Its text is not checked, and the log tells the application, the month and the sums, never a key.
+     */
+    @Test
+    void anApplicationThatHasSpentItsOwnLimitIsOverBudget(CapturedOutput output) {
+        place(ANTHROPIC, KEY, KEY_ID);
+        ownKeysStanding = new Budgets.Standing(YearMonth.of(2026, 12), new BigDecimal("5.50"), true, new BigDecimal("5.500001"));
+        RoutingGateway gateway = gateway(Map.of("claude", model("claude", DataClass.SENSITIVE, ANTHROPIC, request -> DONE)), route("claude"));
+
+        assertThat(gateway.checkInput(CALLER, TASK, "the secret words")).isEqualTo(new Gateway.OverBudget());
+
+        assertThat(output).contains("The application " + CALLER.applicationId() + " of the tenant " + CALLER.tenantId()
+                + " has spent 5.500001 of its monthly limit of 5.50 US dollars for calls with its own keys in 2026-12, so no model is"
+                + " called for it").doesNotContain("the secret words", KEY);
+        assertThat(audited).isEmpty();
+    }
+
+    /** Point 53-6-1: a key for a provider whose models no tenant may pay for here changes nothing: the platform pays. */
+    @Test
+    void aKeyThatNoModelHereGoesWithLeavesThePlatformsBudget() {
+        place("elsewhere", KEY, KEY_ID);
+        RoutingGateway gateway = gateway(Map.of("claude", model("claude", DataClass.SENSITIVE, ANTHROPIC, request -> DONE)), route("claude"));
+
+        assertThat(gateway.checkInput(CALLER, TASK, "Hello")).isInstanceOf(Checked.class);
+
+        assertThat(budgetsAsked).containsExactly("the platform's of " + CALLER.tenantId());
+    }
+
+    /**
+     * Point 53-6-1: an application that removes its key between the check of its question and the answer leaves no call to
+     * the platform's key while its tenant has spent the platform's budget. The answer reads the keys again, finds that the
+     * platform would pay now, asks the platform's budget, and fails at once, with no call; the log tells why.
+     */
+    @Test
+    void aKeyRemovedAfterTheCheckLeavesNoCallToThePlatformWhoseBudgetIsSpent(CapturedOutput output) {
+        platformsStanding = new Budgets.Standing(YearMonth.of(2026, 12), BigDecimal.ONE, true, BigDecimal.ONE);
+        place(ANTHROPIC, KEY, KEY_ID);
+        Gateway gateway = gateway(answering(), route(PLATFORMS, CLAUDE));
+        Checked question = (Checked) gateway.checkInput(CALLER, TASK, "Hello");
+
+        placed.clear();
+        Result result = answer(gateway, question);
+
+        assertThat(result).isEqualTo(new Failed(0, new Usage(0, 0)));
+        assertThat(calls).isEmpty();
+        assertThat(metered).isEmpty();
+        assertThat(budgetsAsked).containsExactly("own keys of ten_a/app_a", "the platform's of ten_a, trying for PT25S");
+        assertThat(lineWith(output, "changed after its question was checked")).contains("WARN", TASK, "the platform would pay");
+    }
+
+    /**
+     * Point 53-6-1, the other way round: a key placed after a check that measured the question against the platform's
+     * budget calls no model once the application has spent its own limit.
+     */
+    @Test
+    void aKeyPlacedAfterTheCheckCallsNoModelOnceTheApplicationsOwnLimitIsSpent(CapturedOutput output) {
+        ownKeysStanding = new Budgets.Standing(YearMonth.of(2026, 12), BigDecimal.ONE, true, BigDecimal.ONE);
+        Gateway gateway = gateway(answering(), route(PLATFORMS, CLAUDE));
+        Checked question = (Checked) gateway.checkInput(CALLER, TASK, "Hello");
+
+        place(ANTHROPIC, KEY, KEY_ID);
+        Result result = answer(gateway, question);
+
+        assertThat(result).isEqualTo(new Failed(0, new Usage(0, 0)));
+        assertThat(calls).isEmpty();
+        assertThat(metered).isEmpty();
+        assertThat(budgetsAsked).containsExactly("the platform's of ten_a", "own keys of ten_a/app_a, trying for PT25S");
+        assertThat(lineWith(output, "changed after its question was checked")).contains("the tenant, with the application's own"
+                + " key(s), would pay").doesNotContain(KEY);
+    }
+
+    /**
+     * Point 53-6-1: a key removed after the check while the platform's budget allows the call has the platform answer, as
+     * for a question that came without a key, once its budget was asked. Keys that stay as they were ask no limit again.
+     */
+    @Test
+    void aKeyRemovedAfterTheCheckHasThePlatformAnswerWithinItsBudget() {
+        place(ANTHROPIC, KEY, KEY_ID);
+        Gateway gateway = gateway(answering(), route(PLATFORMS, CLAUDE));
+        Checked question = (Checked) gateway.checkInput(CALLER, TASK, "Hello");
+
+        placed.clear();
+        assertThat(answer(gateway, question)).isEqualTo(new Completed(new Usage(5, 2)));
+        assertThat(calls).containsExactly(PLATFORMS + " with the platform's key");
+        assertThat(metered).extracting(Metering.Use::paidBy).containsExactly(Metering.Payer.PLATFORM);
+        assertThat(budgetsAsked).containsExactly("own keys of ten_a/app_a", "the platform's of ten_a, trying for PT25S");
+
+        budgetsAsked.clear();
+        place(ANTHROPIC, KEY, KEY_ID);
+        assertThat(answer(gateway)).isEqualTo(new Completed(new Usage(5, 2)));
+        assertThat(calls).containsExactly(PLATFORMS + " with the platform's key", CLAUDE + " with its key");
+        assertThat(budgetsAsked).containsExactly("own keys of ten_a/app_a");
+    }
+
+    /**
+     * Point 53-6-1: the answer asks the limit again as an answer under way, which goes on trying a busy database as its read
+     * of the keys does (ADR-0003). When even that fails, the answer ends with what went wrong, before any call, and gives
+     * back its place among the tenant's calls.
+     */
+    @Test
+    void aLimitThatTheAnswerCannotAskLeavesNoCallAndGivesBackItsPlace() {
+        place(ANTHROPIC, KEY, KEY_ID);
+        Gateway gateway = gateway(answering(), route(PLATFORMS, CLAUDE), 1);
+        Checked question = (Checked) gateway.checkInput(CALLER, TASK, "Hello");
+        placed.clear();
+        unreadableBudget = new IllegalStateException("The database is busy");
+
+        assertThatThrownBy(() -> answer(gateway, question)).isSameAs(unreadableBudget);
+
+        assertThat(calls).isEmpty();
+        assertThat(audited).isEmpty();
+        assertThat(metered).isEmpty();
+        assertThat(budgetsAsked).containsExactly("own keys of ten_a/app_a", "the platform's of ten_a, trying for PT25S");
+        unreadableBudget = null;
+        assertThat(gateway.checkInput(CALLER, TASK, "Hello")).as("the tenant's one place is free again").isInstanceOf(Checked.class);
+    }
+
+    /**
+     * Point 53-6-1: a question whose keys in use, or whose application's own limit, cannot be read at the check fails with
+     * what went wrong, before it takes a place among the tenant's calls, as one whose budget cannot be read does.
+     */
+    @Test
+    void aCheckThatCannotReadTheKeysInUseOrTheOwnLimitTakesNoPlace() {
+        Gateway gateway = gateway(answering(), route(PLATFORMS, CLAUDE), 1);
+        unreadableInUse = new IllegalStateException("The keys in use cannot be read");
+        assertThatThrownBy(() -> gateway.checkInput(CALLER, TASK, "Hello")).isSameAs(unreadableInUse);
+        unreadableInUse = null;
+
+        place(ANTHROPIC, KEY, KEY_ID);
+        unreadableBudget = new IllegalStateException("The limit cannot be read");
+        assertThatThrownBy(() -> gateway.checkInput(CALLER, TASK, "Hello")).isSameAs(unreadableBudget);
+        unreadableBudget = null;
+
+        assertThat(gateway.checkInput(CALLER, TASK, "Hello")).as("no place was taken").isInstanceOf(Checked.class);
+        assertThat(budgetsAsked).containsExactly("own keys of ten_a/app_a", "own keys of ten_a/app_a");
+    }
+
+    /**
      * The tenancy module's keys, as the api hands them to the gateway (point 53-5-4-3): read, opened or refused, by
      * their read, and noted as refused by their markRefused, which says whether it noted the refusal. No keys read none
      * and note nothing.
@@ -729,6 +959,12 @@ class OwnKeysTest {
                     return Optional.of(new Opened(KEY_ID, ModelKey.of(KEY)));
                 }
                 return Optional.of(refused);
+            }
+
+            @Override
+            public Set<String> providersInUse(String tenantId, String applicationId) {
+                asked.add("providers of " + tenantId + "/" + applicationId);
+                return Set.of(ANTHROPIC, OTHER);
             }
 
             @Override
@@ -757,11 +993,13 @@ class OwnKeysTest {
         assertThat(keys.read("ten_a", "app_a", ANTHROPIC)).get().isInstanceOf(ModelKeys.Opened.class)
                 .returns(KEY_ID, ModelKeys.InUse::modelKeyId);
         assertThat(keys.read("ten_a", "app_a", OTHER)).containsSame(refused);
+        assertThat(keys.providersInUse("ten_a", "app_a")).containsExactlyInAnyOrder(ANTHROPIC, OTHER);
         assertThat(keys.markRefused("ten_a", "app_a", KEY_ID, 401)).isTrue();
         assertThat(keys.markRefused("ten_a", "app_a", KEY_ID, 429)).isFalse();
         assertThat(asked).containsExactly("read ten_a/app_a/anthropic", "read ten_a/app_a/other",
-                "mark refused ten_a/app_a " + KEY_ID + " 401", "mark refused ten_a/app_a " + KEY_ID + " 429");
+                "providers of ten_a/app_a", "mark refused ten_a/app_a " + KEY_ID + " 401", "mark refused ten_a/app_a " + KEY_ID + " 429");
         assertThat(RoutingGateway.Keys.NONE.read("ten_a", "app_a", ANTHROPIC)).isEmpty();
+        assertThat(RoutingGateway.Keys.NONE.providersInUse("ten_a", "app_a")).isEmpty();
         assertThat(RoutingGateway.Keys.NONE.markRefused("ten_a", "app_a", KEY_ID, 401)).isFalse();
         assertThatThrownBy(() -> RoutingGateway.Keys.of(null)).isInstanceOf(NullPointerException.class)
                 .hasMessage("The gateway reads the applications' own keys from the tenancy module's");

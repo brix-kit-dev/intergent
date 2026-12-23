@@ -628,6 +628,47 @@ class ApiRoleTest {
     }
 
     /**
+     * Point 53-6-1 on the real database and the role's own gateway: an application that placed its own key is held to its own
+     * monthly limit and not to its tenant's budget with the platform, and an application without one the other way round.
+     * Either limit reached is 402 budget_exceeded, and nothing is stored. The tests' pack has no model that a tenant's key
+     * calls, so an answer within the limit is failed, and costs nothing.
+     */
+    @Test
+    void anApplicationWithItsOwnKeyIsHeldToItsOwnLimit() throws Exception {
+        Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
+        String tenant = provisioning.createTenant("jp1", null);
+        String withKey = provisioning.createApplication(tenant, "test", "public");
+        String key = provisioning.createKey(tenant, withKey).key();
+        String otherKey = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "public")).key();
+        assertThat(modelKeys("PUT", "/v1/model-keys/anthropic", key, placing(FakeModelKeys.anthropic(5361))).statusCode()).isEqualTo(200);
+        String id = JSON.readValue(startConversation(key, "own-limit-1", "{\"external_user_id\":\"host-user-1\"}").body(),
+                Conversation.class).getId();
+        String otherId = JSON.readValue(startConversation(otherKey, "own-limit-2", "{\"external_user_id\":\"host-user-1\"}").body(),
+                Conversation.class).getId();
+        String hi = "{\"text\":\"[fake pieces=1 delay=1ms] Hi\"}";
+
+        TestDatabase.asAdmin(DATABASE, "INSERT INTO engine.metering_budgets (tenant_id, monthly_limit_usd) VALUES ('" + tenant + "', 0)");
+        HttpResponse<String> platformSpent = sendMessage(key, "own-limit-3", id, hi);
+        HttpResponse<String> otherPlatformSpent = sendMessage(otherKey, "own-limit-4", otherId, hi);
+        TestDatabase.asAdmin(DATABASE, "UPDATE engine.metering_budgets SET monthly_limit_usd = 1 WHERE tenant_id = '" + tenant + "'");
+        TestDatabase.asAdmin(DATABASE, "INSERT INTO engine.metering_own_key_budgets (tenant_id, application_id, monthly_limit_usd)"
+                + " VALUES ('" + tenant + "', '" + withKey + "', 0)");
+        HttpResponse<String> ownSpent = sendMessage(key, "own-limit-5", id, hi);
+        HttpResponse<String> otherOwnSpent = sendMessage(otherKey, "own-limit-6", otherId, hi);
+
+        assertThat(platformSpent.statusCode()).as(platformSpent.body()).isEqualTo(200);
+        assertThat(JSON.readValue(platformSpent.body(), Message.class).getStatus()).isEqualTo("failed");
+        assertThat(otherOwnSpent.statusCode()).isEqualTo(200);
+        assertThat(JSON.readValue(otherOwnSpent.body(), Message.class).getStatus()).isEqualTo("completed");
+        for (HttpResponse<String> refused : List.of(otherPlatformSpent, ownSpent)) {
+            assertThat(refused.statusCode()).isEqualTo(402);
+            assertThat(JSON.readValue(refused.body(), Problem.class).getCode()).isEqualTo("budget_exceeded");
+        }
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.conversation_messages WHERE conversation_id = '"
+                + id + "'")).as("the refused question is not stored").containsExactly("2");
+    }
+
+    /**
      * Point 36 on the real database: a key ID the contract does not allow is refused, even when it is an issued key's ID
      * with one character more, and that key goes on working until its own ID revokes it.
      */
@@ -1730,7 +1771,8 @@ class ApiRoleTest {
             assertThat(refused.headers().firstValue("Request-Id")).isPresent();
         }
         assertThat(JSON.readValue(plain.body(), Problem.class).getDetail())
-                .isEqualTo("The tenant has spent its budget for this month, so nothing was sent or stored");
+                .isEqualTo("This month's budget is spent, the tenant's or the application's own for its model keys, so nothing was sent"
+                        + " or stored");
         assertThat(retried.body()).isEqualTo(plain.body());
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.conversation_messages WHERE conversation_id = '"
                 + id + "'")).containsExactly("0");

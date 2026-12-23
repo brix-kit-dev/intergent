@@ -165,9 +165,10 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
 
     /**
      * The conversation is looked up first, so that the gateway knows the end user it checks for and its audit can name
-     * them (M3-5-1); a conversation out of reach is NotFound, and its text is not checked. The gateway checks the tenant's
-     * monthly budget and what the end user said before anything is stored, outside any transaction, so a tenant that has
-     * spent its budget stores nothing (M3-6-2), and its receipt goes with the answer, so the text is checked once
+     * them (M3-5-1); a conversation out of reach is NotFound, and its text is not checked. The gateway checks the monthly
+     * limit of whoever pays, the tenant's budget or the application's own for its keys (point 53-6-1), and what the
+     * end user said before anything is stored, outside any transaction, so a question over that limit stores nothing
+     * (M3-6-2), and its receipt goes with the answer, so the text is checked once
      * (M3-4-1). The receipt holds one of the tenant's places among the calls under way on this instance, taken before the
      * check, so a tenant without a free place stores nothing either (M3-6-3). The instance's slot comes last, so that a text
      * takes none while it is checked, however long that is (point 100); an instance that has none free says so before it

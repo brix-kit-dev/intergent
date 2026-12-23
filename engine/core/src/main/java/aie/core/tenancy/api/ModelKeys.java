@@ -4,6 +4,7 @@ import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * The applications' own API keys for model providers (ADR-0002 decision 4), kept encrypted by a master key the engine is
@@ -43,6 +44,12 @@ public interface ModelKeys {
      * @throws IllegalStateException for a key that does not open with the master key; the message never holds the key
      */
     Optional<InUse> read(String tenantId, String applicationId, String provider);
+
+    /**
+     * The providers that the application has a key in use for, refused ones included, without opening any: whether its calls
+     * go with its own keys, and so against its own limit and not the platform's budget (point 53-6-1).
+     */
+    Set<String> providersInUse(String tenantId, String applicationId);
 
     /**
      * Notes that the provider refused the application's key when a model was called with it (point 53-5-4): now, and

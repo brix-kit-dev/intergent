@@ -33,7 +33,8 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * The admin role of blueprint 12.5: opens tenants and applications, issues their first key, issues and revokes their
- * site keys, reads a tenant's audit (M3-5-2), sets and reads a tenant's monthly budget (M3-6-2), and seals the
+ * site keys, reads a tenant's audit (M3-5-2), sets and reads a tenant's monthly budget (M3-6-2) and its applications'
+ * monthly limits for their own keys (point 53-6-1), and seals the
  * applications' own model keys again with a new master key (point 53-3), from the command line, with no HTTP entry.
  * Standard output holds only what was created, revoked, set, read or sealed again, so a script can take it from there.
  */
@@ -48,7 +49,7 @@ final class AdminRole {
               create-site-key --tenant=<tenant id> --application=<application id> --origins=<origin>[,<origin>...]
               revoke-site-key --tenant=<tenant id> --site-key=<site key id>
               audit --tenant=<tenant id> [--from=<RFC 3339 time>] [--to=<RFC 3339 time>]
-              set-budget --tenant=<tenant id> --monthly=<US dollars>
+              set-budget --tenant=<tenant id> [--application=<application id>] --monthly=<US dollars>
               budget --tenant=<tenant id>
               rewrap-model-keys""";
 
@@ -70,7 +71,7 @@ final class AdminRole {
             "create-site-key", new Options(Set.of("tenant", "application", "origins"), Set.of()),
             "revoke-site-key", new Options(Set.of("tenant", "site-key"), Set.of()),
             "audit", new Options(Set.of("tenant"), Set.of("from", "to")),
-            "set-budget", new Options(Set.of("tenant", "monthly"), Set.of()),
+            "set-budget", new Options(Set.of("tenant", "monthly"), Set.of("application")),
             "budget", new Options(Set.of("tenant"), Set.of()),
             "rewrap-model-keys", new Options(Set.of(), Set.of()));
     /** One line of the audit, as JSON, which a script can read a line at a time. */
@@ -126,10 +127,23 @@ final class AdminRole {
                     throw new IllegalArgumentException("Tenant " + tenantId + " does not exist");
                 }
                 Budgets budgets = new DatabaseBudgets(database, zone, defaultBudget, Clock.systemUTC());
+                String applicationId = command.option("application");
+                if (applicationId != null) {
+                    if (!provisioning.hasApplication(tenantId, applicationId)) {
+                        throw new IllegalArgumentException("Tenant " + tenantId + " has no application " + applicationId);
+                    }
+                    budgets.setOwnKeys(tenantId, applicationId, monthly);
+                    System.out.println(standing(tenantId, applicationId, budgets.ownKeys(tenantId, applicationId)));
+                    return 0;
+                }
                 if (monthly != null) {
                     budgets.set(tenantId, monthly);
                 }
-                System.out.println(standing(tenantId, budgets.standing(tenantId)));
+                System.out.println(standing(tenantId, null, budgets.standing(tenantId)));
+                if (monthly == null) {
+                    budgets.ownKeysByApplication(tenantId).forEach((application, standing) ->
+                            System.out.println(standing(tenantId, application, standing)));
+                }
                 return 0;
             }
             System.out.println(switch (command.name()) {
@@ -236,11 +250,17 @@ final class AdminRole {
     /**
      * Where a tenant stands this month as one line of JSON (M3-6-2): the month of the region's time zone, the limit that
      * holds for the tenant, whether that limit is its own or else the cell's default, and what it spent. The amounts are
-     * US dollars, as exact decimals in strings, so that nothing reads them as floating point.
+     * US dollars, as exact decimals in strings, so that nothing reads them as floating point. A line with an application
+     * tells the same of that application's calls with its own keys (point 53-6-1), which count against no other line.
+     *
+     * @param applicationId the application, or null for the calls of the tenant that the platform pays for
      */
-    static String standing(String tenantId, Budgets.Standing standing) {
+    static String standing(String tenantId, String applicationId, Budgets.Standing standing) {
         Map<String, Object> line = new LinkedHashMap<>();
         line.put("tenant_id", tenantId);
+        if (applicationId != null) {
+            line.put("application_id", applicationId);
+        }
         line.put("month", standing.month().toString());
         line.put("monthly_limit_usd", standing.limit().toPlainString());
         line.put("own_limit", standing.own());

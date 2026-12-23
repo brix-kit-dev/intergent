@@ -106,8 +106,8 @@ public interface Answers {
         }
 
         /**
-         * The tenant has spent its monthly budget (M3-6-2), so no model is called for it. Nothing was stored, and the
-         * conversation's watermark stayed as it was.
+         * The tenant has spent its monthly budget (M3-6-2), or the application its monthly limit for its own keys (point
+         * 53-6-1), so no model is called for it. Nothing was stored, and the conversation's watermark stayed as it was.
          */
         record BudgetExceeded() implements Start {
         }

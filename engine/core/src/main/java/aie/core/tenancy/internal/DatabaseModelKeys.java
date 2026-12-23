@@ -21,6 +21,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
 import javax.crypto.Cipher;
@@ -74,6 +75,9 @@ public final class DatabaseModelKeys implements ModelKeys {
             SELECT model_key_id, provider, last4, created_at, refused_at, refused_status FROM tenancy_model_keys
             WHERE application_id = ? AND ended_at IS NULL
             ORDER BY provider
+            """;
+    private static final String PROVIDERS = """
+            SELECT provider FROM tenancy_model_keys WHERE application_id = ? AND ended_at IS NULL
             """;
     private static final String FIND = """
             SELECT model_key_id, master_key_id, sealed, refused_at, refused_status FROM tenancy_model_keys
@@ -192,6 +196,12 @@ public final class DatabaseModelKeys implements ModelKeys {
         return database.inTenantTx(caller.tenantId(), tx -> tx.query(LIST, row -> new PlacedKey(row.string("model_key_id"),
                 row.string("provider"), row.string("last4"), row.time("created_at"), refusal(row)),
                 caller.applicationId()));
+    }
+
+    /** The gateway asks it for a request that comes, which a busy database turns away, so it does not go on trying. */
+    @Override
+    public Set<String> providersInUse(String tenantId, String applicationId) {
+        return Set.copyOf(database.inTenantTx(tenantId, tx -> tx.query(PROVIDERS, row -> row.string("provider"), applicationId)));
     }
 
     /** The gateway reads it for an answer it has taken on, so it goes on trying a busy database (point 82). */

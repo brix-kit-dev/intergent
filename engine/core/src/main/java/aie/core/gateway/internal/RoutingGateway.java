@@ -10,11 +10,13 @@ import aie.core.tenancy.api.ModelKeys;
 import aie.core.trust.api.Audit;
 import aie.core.trust.api.Checks;
 import aie.core.trust.api.DataClass;
+import aie.ports.DatabasePort;
 import aie.ports.ModelPort;
 import aie.ports.TelemetryPort;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -54,8 +56,9 @@ import org.slf4j.MDC;
  * context, so an entry and its request's log lines share it. The entry before a call is given the question as it was
  * checked, and the one at its end what the caller got of the answer, for the audit to keep the HMAC of when the call is
  * sensitive (M3-5-3); neither goes to the log. Each call's end is metered too: the tokens the model reports and what they
- * cost by the model's price in the registry (M3-6-1). A tenant that has spent its monthly budget gets no receipt, so no
- * model call (M3-6-2). Each model call has a span (M3-7-3-2), the child of the span that was current where its text was
+ * cost by the model's price in the registry (M3-6-1). A question whose payer has spent its monthly limit, the tenant's
+ * budget with the platform or the application's own for its keys, gets no receipt, so no model call (M3-6-2, point
+ * 53-6-1). Each model call has a span (M3-7-3-2), the child of the span that was current where its text was
  * checked, which is the request's that asked, even though the call runs on the answer's own thread; it holds the call's
  * metadata only (S-6), and the model's request names it as its parent (M3-7-3-3). Each model call also counts in the
  * metrics, by its tenant, task and model (M3-7-4-1). A call that fails before anything of its answer went out, as a
@@ -168,7 +171,8 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * @param checks the trust layer's checks on the way to the model and back (A-15)
      * @param audit the trust layer's audit, which gets an entry before every model call (blueprint 9.4)
      * @param metering where each model call's use is recorded at its end (M3-6-1)
-     * @param budgets where each tenant's monthly budget is asked before its text is checked (M3-6-2)
+     * @param budgets where the monthly limit of whoever pays is asked before a text is checked (M3-6-2), and again before
+     *     an answer's first call when its payer changed in between (point 53-6-1)
      * @param telemetry where each model call's span goes (M3-7-3-2)
      * @param tenantCalls how many model calls one tenant may have under way on this instance at once, 1 or more (M3-6-3)
      * @param insideTx whether the calling thread is inside a database transaction, asked on every call; the role passes
@@ -265,9 +269,9 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     }
 
     /**
-     * Refuses a call from inside a transaction first, because a check may come to call a service. The tenant's budget
-     * comes before the text, so a tenant that has spent it gets no check of its text either; that is noted in the log, by
-     * the tenant, the month and the sums. A blocked text is noted in the log by its rule and task, never by its words, and
+     * Refuses a call from inside a transaction first, because a check may come to call a service. The budget comes before
+     * the text, the tenant's with the platform or the application's own for its own keys (point 53-6-1), so whoever has
+     * spent it gets no check of its text either; that is noted in the log, by the tenant, the month and the sums. A blocked text is noted in the log by its rule and task, never by its words, and
      * so is it in the audit. Before its text is checked, the call takes one of the tenant's places among the calls under
      * way here, which its receipt holds (M3-6-3); without a free place it gets none, and the log notes the tenant and its
      * limit. So no more texts of one tenant wait to be checked than it may have calls, however many it sends, and they are
@@ -289,10 +293,8 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         if (text == null) {
             throw new IllegalArgumentException("The input check needs the text the end user said");
         }
-        Budgets.Standing standing = budgets.standing(caller.tenantId());
-        if (!standing.allowsACall()) {
-            LOG.info("The tenant {} has spent {} of its monthly budget of {} US dollars in {}, so no model is called for it",
-                    caller.tenantId(), standing.spent().toPlainString(), standing.limit().toPlainString(), standing.month());
+        boolean ownKeys = paysWithItsOwnKeys(caller);
+        if (!allowsACall(caller, ownKeys, false)) {
             return new OverBudget();
         }
         if (!hold(caller.tenantId())) {
@@ -304,7 +306,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         try {
             return switch (inTurn(caller.tenantId(), () -> checks.input(task, text))) {
                 case Checks.Passed passed ->
-                        receipt = new Receipt(this, caller, task, text, passed.dataClass(), telemetry.traceparent());
+                        receipt = new Receipt(this, caller, task, text, passed.dataClass(), ownKeys, telemetry.traceparent());
                 case Checks.Blocked blocked -> {
                     LOG.info("The input check blocked a text for the task {} by the rule {}", task, blocked.rule());
                     tell(new Audit.Entry(requestId(), caller.tenantId(), caller.applicationId(), caller.endUserId(),
@@ -373,7 +375,12 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * whose provider refused such a key ends the answer as it ended, with no retry and no other model, once the key's
      * refusal is noted, as {@link #refused} says (point 53-5-4-3-1). A key read as refused, as its refusal was noted
      * before, fails the answer at once, with no call, and the log tells the key by its ID, when its provider refused it
-     * and with which status (point 53-5-4-3-2).
+     * and with which status (point 53-5-4-3-2). Who pays is the keys' as read here, not at the check: when they changed
+     * in between, so that the platform pays now where the application's own keys did, or the other way round, the limit
+     * of who pays now is asked before any call, and with it spent the answer fails at once, with no call; the log tells
+     * why (point 53-6-1). So each answer is measured against the limit of whoever pays for its calls, once, before the
+     * first: its retries and fallbacks are not asked again, as calls under way finish (M3-6 decision 3). The limit is asked
+     * here as the keys are read, for an answer under way, which goes on trying a busy database (ADR-0003).
      */
     private Result answer(Request request, Output output, Route route, Receipt question) {
         Paying paying = paying(question.caller);
@@ -381,6 +388,12 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
             LOG.warn("No model answers the task {}, as its application pays for its calls with its own key(s), and"
                     + " their provider refused {}: no model is called, with these keys or the platform's, until the"
                     + " application places a key again", request.task(), paying.refusals());
+            return new Failed(0, new Usage(0, 0));
+        }
+        if (paying.own() != question.ownKeys && !allowsACall(question.caller, paying.own(), true)) {
+            LOG.warn("No model answers the task {}, as its application's own keys changed after its question was checked,"
+                    + " so that {} would pay for its calls now, and that limit is spent: no model is called", request.task(),
+                    paying.own() ? "the tenant, with the application's own key(s)," : "the platform");
             return new Failed(0, new Usage(0, 0));
         }
         List<String> candidates = paying.usable(taking(route, request.dataClass()));
@@ -1037,6 +1050,50 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         }
     }
 
+    /**
+     * Whether the application's calls go with its own keys (point 53-6-1, ADR-0002 decision 6): whether it has a key in use
+     * for a provider whose models a tenant may pay for, be it refused, as its calls go with its keys then and no other. No
+     * key is opened for it.
+     */
+    private boolean paysWithItsOwnKeys(Caller caller) {
+        return !tenantKeyProviders.isEmpty()
+                && !Collections.disjoint(tenantKeyProviders, keys.providersInUse(caller.tenantId(), caller.applicationId()));
+    }
+
+    /**
+     * Whether a call may start as far as money goes (T-4): against the limit of whoever pays for it, the application's own
+     * for the calls with its own keys (point 53-6-1, ADR-0002 decision 7), or else the tenant's budget with the platform.
+     * When it may not, the log tells whose limit it is, the month and the sums.
+     *
+     * @param underWay whether an answer under way asks, which goes on trying a busy database (ADR-0003), where a question
+     *     that comes is turned away (point 82)
+     */
+    private boolean allowsACall(Caller caller, boolean ownKeys, boolean underWay) {
+        String tenantId = caller.tenantId();
+        String applicationId = caller.applicationId();
+        Budgets.Standing standing;
+        if (underWay) {
+            standing = ownKeys ? budgets.ownKeys(tenantId, applicationId, DatabasePort.UNDER_WAY)
+                    : budgets.standing(tenantId, DatabasePort.UNDER_WAY);
+        } else {
+            standing = ownKeys ? budgets.ownKeys(tenantId, applicationId) : budgets.standing(tenantId);
+        }
+        if (standing.allowsACall()) {
+            return true;
+        }
+        String spent = standing.spent().toPlainString();
+        String limit = standing.limit().toPlainString();
+        if (ownKeys) {
+            LOG.info("The application {} of the tenant {} has spent {} of its monthly limit of {} US dollars for calls with its"
+                    + " own keys in {}, so no model is called for it", caller.applicationId(), caller.tenantId(), spent, limit,
+                    standing.month());
+        } else {
+            LOG.info("The tenant {} has spent {} of its monthly budget of {} US dollars in {}, so no model is called for it",
+                    caller.tenantId(), spent, limit, standing.month());
+        }
+        return false;
+    }
+
     /** The turns as the model is shown them, with their personal data masked (M3-4-2), all of them read in one turn. */
     private List<ModelPort.Turn> masked(String tenantId, List<Turn> turns) {
         List<String> texts = inTurn(tenantId, () -> checks.masked(turns.stream().map(Turn::text).toList()));
@@ -1105,15 +1162,22 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         private final String task;
         private final String text;
         private final DataClass dataClass;
+        /**
+         * Whose limit the check measured the call against: the application's own, as its calls went with its own keys then,
+         * or else the tenant's with the platform (point 53-6-1).
+         */
+        private final boolean ownKeys;
         /** The span current where the text was checked, as a traceparent header, or null: its calls' spans are its children. */
         private final String parent;
 
-        Receipt(RoutingGateway issuer, Caller caller, String task, String text, DataClass dataClass, String parent) {
+        Receipt(RoutingGateway issuer, Caller caller, String task, String text, DataClass dataClass, boolean ownKeys,
+                String parent) {
             this.issuer = issuer;
             this.caller = caller;
             this.task = task;
             this.text = text;
             this.dataClass = dataClass;
+            this.ownKeys = ownKeys;
             this.parent = parent;
         }
 
@@ -1333,6 +1397,11 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
             }
 
             @Override
+            public Set<String> providersInUse(String tenantId, String applicationId) {
+                return Set.of();
+            }
+
+            @Override
             public boolean markRefused(String tenantId, String applicationId, String modelKeyId, int status) {
                 return false;
             }
@@ -1346,6 +1415,14 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
          *     never holds the key
          */
         Optional<ModelKeys.InUse> read(String tenantId, String applicationId, String provider);
+
+        /**
+         * The providers that the application has a key in use for, refused ones included, none of them opened (point
+         * 53-6-1): {@link ModelKeys#providersInUse}.
+         *
+         * @throws RuntimeException when they cannot be read
+         */
+        Set<String> providersInUse(String tenantId, String applicationId);
 
         /**
          * Notes that the provider refused the application's key when a model was called with it, with the status it
@@ -1363,6 +1440,11 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
                 @Override
                 public Optional<ModelKeys.InUse> read(String tenantId, String applicationId, String provider) {
                     return keys.read(tenantId, applicationId, provider);
+                }
+
+                @Override
+                public Set<String> providersInUse(String tenantId, String applicationId) {
+                    return keys.providersInUse(tenantId, applicationId);
                 }
 
                 @Override
