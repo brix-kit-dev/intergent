@@ -22,7 +22,8 @@ import java.util.function.Supplier;
  * <p>What end users say is checked and masked by half of the processors at most, one text at a time each (point 100). It
  * may be 32,000 characters long, and a history has 50 of them; to read one computes for some milliseconds, and a virtual
  * thread that computes keeps its processor until it is done. So however much there is to read, the other half of the
- * processors goes on with everything else.
+ * processors goes on with everything else. The gateway gives each tenant one text to read at a time, so with two of these
+ * processors, on a machine with four, no tenant's texts keep all others waiting.
  */
 public final class TrustChecks implements Checks {
 

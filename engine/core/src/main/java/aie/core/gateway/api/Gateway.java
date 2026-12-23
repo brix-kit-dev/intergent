@@ -29,8 +29,9 @@ public interface Gateway {
      *
      * <p>Every model call holds one of the tenant's places among the calls under way on this instance while it is under
      * way (M3-6-3). The check takes the place of the first call, and the receipt keeps it, so a tenant that holds all of
-     * its places gets {@link TooManyCalls}, and no receipt, before its text is checked or anything is stored: it has no
-     * more texts checked at once than it may have calls (point 100). A text that is blocked gives the place back. A caller
+     * its places gets {@link TooManyCalls}, and no receipt, before its text is checked or anything is stored. A tenant's
+     * texts are checked one at a time, so that however long one takes, the other tenants' do not wait for all of them
+     * (point 100). A text that is blocked gives the place back. A caller
      * that asks no model with a receipt after all gives it back ({@link Checked#release}). So no model call goes around
      * the limit either (T-4).
      *

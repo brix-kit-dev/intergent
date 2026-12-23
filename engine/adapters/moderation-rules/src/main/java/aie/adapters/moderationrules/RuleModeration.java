@@ -3,7 +3,6 @@ package aie.adapters.moderationrules;
 import aie.ports.ModerationPort;
 import java.text.Normalizer;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -99,17 +98,20 @@ public final class RuleModeration implements ModerationPort {
 
     /**
      * The text as the rules read it: compatibility forms folded into their plain ones, such as full-width letters and
-     * half-width katakana, in lower case, without what {@link #readable} leaves out, before the fold and after it, since
-     * folding makes more of it.
+     * half-width katakana, and made {@link #readable}, before the fold and after it, since folding makes more of what that
+     * takes out, and capitals of letters that had no lower case.
      */
     static String folded(String text) {
-        return readable(Normalizer.normalize(readable(text), Normalizer.Form.NFKC).toLowerCase(Locale.ROOT));
+        return readable(Normalizer.normalize(readable(text), Normalizer.Form.NFKC));
     }
 
     /**
-     * The text without format characters, such as a zero-width space, and without what no phrase is written with but
-     * would make the rules slow: combining marks past the eighth in a row, since folding sorts such a run and each word
-     * boundary walks back over it, both in a time that grows with its square; and the ligatures that fold into a phrase.
+     * The text in lower case, without format characters, such as a zero-width space, and without what no phrase is written
+     * with but would make the rules slow: combining marks past the eighth in a row, since folding sorts such a run and each
+     * word boundary walks back over it, both in a time that grows with its square; and the ligatures that fold into a
+     * phrase, each of which reads as a space, so that it joins neither the words nor the marks on its two sides. Each
+     * character gets its own lower case: a String's would look, at each capital sigma, through the word to its end, and copy
+     * the whole text at each dotted capital I.
      */
     private static String readable(String text) {
         StringBuilder kept = new StringBuilder(text.length());
@@ -121,11 +123,14 @@ public final class RuleModeration implements ModerationPort {
             if (type == Character.FORMAT) {
                 continue;
             }
+            if (PHRASES_IN_ONE.contains(point)) {
+                point = ' ';
+            }
             boolean mark = type == Character.NON_SPACING_MARK || type == Character.COMBINING_SPACING_MARK
                     || type == Character.ENCLOSING_MARK || HALF_WIDTH_MARKS.contains(point);
             marks = mark ? marks + 1 : 0;
-            if (marks <= MOST_MARKS && !PHRASES_IN_ONE.contains(point)) {
-                kept.appendCodePoint(point);
+            if (marks <= MOST_MARKS) {
+                kept.appendCodePoint(Character.toLowerCase(point));
             }
         }
         return kept.toString();

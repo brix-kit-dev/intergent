@@ -18,6 +18,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 class TrustChecksTest {
 
@@ -83,6 +84,26 @@ class TrustChecksTest {
 
         assertThat(most.get()).isBetween(1, Math.max(1, Runtime.getRuntime().availableProcessors() / 2));
         assertThat(reading).hasValue(0);
+    }
+
+    /** Point 100: a reading that fails, be it with an error, gives its processor back, so that others go on after any number. */
+    @Test
+    @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void aReadingThatFailsGivesItsProcessorBack() {
+        AtomicInteger readings = new AtomicInteger();
+        int failures = 2 * Runtime.getRuntime().availableProcessors();
+        Checks checks = new TrustChecks(content -> {
+            if (readings.incrementAndGet() <= failures) {
+                throw new StackOverflowError("made up by the test");
+            }
+            return new ModerationPort.Allowed();
+        }, text -> new RedactionPort.Redacted(text, Set.of()));
+
+        for (int i = 0; i < failures; i++) {
+            assertThatThrownBy(() -> checks.input("customer_chat", "Hello")).isInstanceOf(StackOverflowError.class);
+        }
+
+        assertThat(checks.input("customer_chat", "Hello")).isEqualTo(new Checks.Passed(DataClass.PUBLIC));
     }
 
     /** M3-4-1: the input check is the moderation's verdict on the text, as it is, on its way in. */

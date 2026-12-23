@@ -20,7 +20,7 @@ import java.util.regex.Pattern;
  *   <li>an email address: a local part, {@code @} or {@code ＠}, and a domain with a dot;
  *   <li>a card number: 13 to 19 digits, single spaces or hyphens between them allowed, that pass the Luhn check, so
  *       an order number of the same length rarely does;
- *   <li>a telephone number: with a country code after {@code +}, 8 to 15 digits; a national number from {@code 0}, 10
+ *   <li>a telephone number: after {@code +}, 8 to 15 digits, country code included; a national number from {@code 0}, 10
  *       or 11 digits, the area code in brackets or not; or a Chinese mobile number, 11 digits from {@code 13} to
  *       {@code 19}. Groups may be split by a space or a hyphen of any width, and by the long vowel mark that Japanese
  *       keyboards often give for one.
@@ -30,8 +30,8 @@ import java.util.regex.Pattern;
  * a data class (blueprint 7.3).
  *
  * <p>Whatever anyone says is masked in a time that grows no faster than its length, and with a stack that does not grow
- * with it (point 100): the patterns of the numbers repeat a bounded number of times, and an address, which may be of any
- * length, is read by hand.
+ * with it (point 100): the patterns of the numbers repeat a bounded number of times, and match a number in few ways, and
+ * an address, which may be of any length, is read by hand.
  */
 public final class RuleRedaction implements RedactionPort {
 
@@ -41,8 +41,13 @@ public final class RuleRedaction implements RedactionPort {
 
     private static final Pattern CARD = Pattern.compile(
             "(?<![0-9０-９+＋])" + DIGIT + "(?:" + SEPARATOR + "?" + DIGIT + "){12,18}(?![0-9０-９])");
-    private static final Pattern INTERNATIONAL = Pattern.compile("(?<![0-9０-９A-Za-z])[+＋]" + DIGIT + "{1,3}(?:" + SEPARATOR
-            + "?[(（]?" + DIGIT + "{1,4}[)）]?){2,5}(?![0-9０-９])");
+    /**
+     * A plus sign and 8 to 15 digits, each with a separator and a bracket before it or a bracket after it, or none. It takes
+     * the digits one by one and not by groups, as they may be split into groups in thousands of ways, which would all be
+     * tried where a number turns out too long (point 100).
+     */
+    private static final Pattern INTERNATIONAL = Pattern.compile("(?<![0-9０-９A-Za-z])[+＋]" + DIGIT + "(?:" + SEPARATOR
+            + "?[(（]?" + DIGIT + "[)）]?){7,14}(?![0-9０-９])");
     private static final Pattern NATIONAL = Pattern.compile("(?<![0-9０-９+＋])[(（]?[0０]" + DIGIT + "{1,4}[)）]?" + SEPARATOR
             + "?" + DIGIT + "{1,4}" + SEPARATOR + "?" + DIGIT + "{3,4}(?![0-9０-９])");
     private static final Pattern CHINESE_MOBILE = Pattern.compile("(?<![0-9０-９+＋])[1１][3-9３-９]" + DIGIT + SEPARATOR + "?"
@@ -51,7 +56,7 @@ public final class RuleRedaction implements RedactionPort {
     /** The rules of the numbers in the order they apply, each with the test a match must also pass. */
     private static final List<Rule> RULES = List.of(
             new Rule(Kind.CARD, CARD, RuleRedaction::passesLuhn),
-            new Rule(Kind.PHONE, INTERNATIONAL, match -> between(digits(match).length(), 8, 15)),
+            new Rule(Kind.PHONE, INTERNATIONAL, match -> true),
             new Rule(Kind.PHONE, CHINESE_MOBILE, match -> true),
             new Rule(Kind.PHONE, NATIONAL, match -> between(digits(match).length(), 10, 11)));
 

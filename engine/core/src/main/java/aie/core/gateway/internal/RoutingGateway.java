@@ -31,8 +31,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -141,6 +143,8 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     private final int tenantCalls;
     /** The places each tenant holds among the calls under way here, for every tenant that holds any (M3-6-3). */
     private final ConcurrentHashMap<String, Integer> placesHeld = new ConcurrentHashMap<>();
+    /** The turn that each tenant's texts take to be read here, for every tenant that has any to read now (point 100). */
+    private final ConcurrentHashMap<String, Reading> reading = new ConcurrentHashMap<>();
     private final BooleanSupplier insideTx;
     /** How long an answer waits before it tries its model again (M3-12-2). */
     private final Backoff backoff;
@@ -262,11 +266,12 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * Refuses a call from inside a transaction first, because a check may come to call a service. The tenant's budget
      * comes before the text, so a tenant that has spent it gets no check of its text either; that is noted in the log, by
      * the tenant, the month and the sums. A blocked text is noted in the log by its rule and task, never by its words, and
-     * so is it in the audit. Before its text is checked, the call takes one of the tenant's places among the calls under way
-     * here, which its receipt holds (M3-6-3); without a free place it gets none, and the log notes the tenant and its limit.
-     * So one tenant has no more texts checked at once than it may have calls, however many it sends (point 100). A blocked
-     * text gives the place back at once, and so does a check that fails. The receipt keeps the span current here, the
-     * request's, so that the call's span is its child wherever the call runs (M3-7-3-2).
+     * so is it in the audit. Before its text is checked, the call takes one of the tenant's places among the calls under
+     * way here, which its receipt holds (M3-6-3); without a free place it gets none, and the log notes the tenant and its
+     * limit. So no more texts of one tenant wait to be checked than it may have calls, however many it sends, and they are
+     * checked one at a time (point 100). A blocked text gives the place back at once, and so does a check that fails. The
+     * receipt keeps the span current here, the request's, so that the call's span is its child wherever the call runs
+     * (M3-7-3-2).
      */
     @Override
     public InputCheck checkInput(Caller caller, String task, String text) {
@@ -295,7 +300,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         }
         Receipt receipt = null;
         try {
-            return switch (checks.input(task, text)) {
+            return switch (inTurn(caller.tenantId(), () -> checks.input(task, text))) {
                 case Checks.Passed passed ->
                         receipt = new Receipt(this, caller, task, text, passed.dataClass(), telemetry.traceparent());
                 case Checks.Blocked blocked -> {
@@ -387,7 +392,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
             LOG.info("The answer to the task {} goes with its application's own key(s) {}, as the application pays for its"
                     + " calls: the model(s) {} may answer", request.task(), paying.ids(), candidates);
         }
-        List<ModelPort.Turn> shown = request.turns().stream().map(this::masked).toList();
+        List<ModelPort.Turn> shown = request.turns().stream().map(turn -> masked(question.caller.tenantId(), turn)).toList();
         Deadline deadline = new Deadline(route.timeout());
         Usage spent = new Usage(0, 0);
         List<String> skipped = new ArrayList<>();
@@ -1005,12 +1010,44 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     }
 
     /** A turn as the model is shown it, with its personal data masked (M3-4-2). */
-    private ModelPort.Turn masked(Turn turn) {
+    private ModelPort.Turn masked(String tenantId, Turn turn) {
         ModelPort.Role role = switch (turn.role()) {
             case USER -> ModelPort.Role.USER;
             case ASSISTANT -> ModelPort.Role.ASSISTANT;
         };
-        return new ModelPort.Turn(role, checks.masked(turn.text()));
+        return new ModelPort.Turn(role, inTurn(tenantId, () -> checks.masked(turn.text())));
+    }
+
+    /**
+     * Reads one text of a tenant, to check it or to mask it, once no other text of the tenant is being read here (point
+     * 100). The checks read few texts at once, as each takes a processor for as long as it takes; so whatever a tenant's
+     * visitors send, and however long that takes to read, the tenant keeps one of those processors busy at most, and what
+     * the other tenants' visitors say is read meanwhile.
+     */
+    private <T> T inTurn(String tenantId, Supplier<T> text) {
+        Reading tenants = reading.compute(tenantId, (tenant, now) -> {
+            Reading joined = now == null ? new Reading() : now;
+            joined.texts++;
+            return joined;
+        });
+        try {
+            tenants.turn.lock();
+            try {
+                return text.get();
+            } finally {
+                tenants.turn.unlock();
+            }
+        } finally {
+            reading.computeIfPresent(tenantId, (tenant, now) -> --now.texts == 0 ? null : now);
+        }
+    }
+
+    /** The turn a tenant's texts take to be read, and how many hold it or wait for it, which the map changes one by one. */
+    private static final class Reading {
+
+        /** Fair, so that each text is read in the order they came. */
+        private final ReentrantLock turn = new ReentrantLock(true);
+        private int texts;
     }
 
     private static Usage usage(ModelPort.Usage usage) {

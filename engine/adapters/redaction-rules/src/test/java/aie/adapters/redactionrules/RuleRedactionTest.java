@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import aie.ports.RedactionPort.Kind;
 import aie.ports.RedactionPort.Redacted;
+import java.util.List;
 import java.util.Set;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -144,18 +146,66 @@ class RuleRedactionTest {
     }
 
     /**
+     * How many times as long as an ordinary text of its length a text may take to mask, whatever it is made of (point 100).
+     * The slowest there are take a few times as long; a plus sign and 24 digits, over and over, took 60 times as long.
+     */
+    private static final int MOST_TIMES = 25;
+    /** The least that an ordinary text of 32,000 characters took to mask, over enough times to warm up. */
+    private static long ordinary;
+
+    @BeforeAll
+    static void maskAnOrdinaryText() {
+        ordinary = leastNanos("Where is my order 1234 from last week, please? ".repeat(800).substring(0, 32_000), 40, 0);
+    }
+
+    /** The least time that masking the text took, of so many times at most: the first at or under the limit is the last. */
+    private static long leastNanos(String text, int times, long limit) {
+        RuleRedaction redaction = new RuleRedaction();
+        long least = Long.MAX_VALUE;
+        for (int time = 0; time < times && least > limit; time++) {
+            long started = System.nanoTime();
+            redaction.redact(text);
+            least = Math.min(least, System.nanoTime() - started);
+        }
+        return least;
+    }
+
+    /**
      * Point 100: a text of the longest length costs about as much as any other, whatever it is made of, and overflows no
-     * stack, as an address with thousands of labels did before.
+     * stack, as an address with thousands of labels did before. A number after a plus sign that turns out too long is not
+     * split into groups in every way there is.
      */
     @ParameterizedTest
-    @ValueSource(strings = {"a.", "a@", "a.a@", "1.a@b.", "+123456789012345678901234", "+1(1)1(1)1", "0 ", "1 1-", "01-1", "13", "((0", "＋９０"})
+    @ValueSource(strings = {"a.", "a@", "a.a@", "1.a@b.", ".+764094014187862103017510", " +123456789012345678901234", " +1(1)1(1)1",
+        ".+1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1", "0 ", "1 1-", "01-1", "13", "((0", "＋９０"})
     void aTextMadeToBeSlowIsMaskedInTime(String unit) {
-        long started = System.nanoTime();
-
-        redaction.redact("a@" + unit.repeat(31_998 / unit.length()));
-        redaction.redact(unit.repeat(32_000 / unit.length()));
+        for (String text : List.of("a@" + unit.repeat(31_998 / unit.length()), unit.repeat(32_000 / unit.length()))) {
+            assertThat(leastNanos(text, 5, MOST_TIMES * ordinary) / 1_000_000).as(unit + ", in ms")
+                    .isLessThanOrEqualTo(MOST_TIMES * ordinary / 1_000_000);
+        }
         assertThat(redaction.redact(unit.repeat(31_900 / unit.length()) + " or mail me at taro@example.com").found()).contains(Kind.EMAIL);
-        assertThat(System.nanoTime() - started).isLessThan(3_000_000_000L);
+    }
+
+    /**
+     * A number after a plus sign is 8 to 15 digits, however they are set apart, and what follows it stays: also a year right
+     * after it, with which it would have too many.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "+81 90-1234-5678|[phone]",
+        "+81 90 1234 5678 2026|[phone] 2026",
+        "+1 (415) 555-0100, ok|[phone], ok",
+        "+８１（９０）１２３４ー５６７８|[phone]",
+        "+4 1 5 5 5 5 0 1 0 0|[phone]",
+        "+415）55581|[phone]",
+        "+1234567|+1234567",
+        "+12345678|[phone]",
+        "+123456789012345|[phone]",
+        "+1234567890123456|+1234567890123456",
+        "a+81 90-1234-5678|a+81 90-1234-5678",
+    })
+    void aNumberAfterAPlusSignIsTakenDigitByDigit(String text, String masked) {
+        assertThat(redaction.redact(text).text()).isEqualTo(masked);
     }
 
     /** A long text costs no more than a pass over it, even one long run of digits or one of digits and spaces. */

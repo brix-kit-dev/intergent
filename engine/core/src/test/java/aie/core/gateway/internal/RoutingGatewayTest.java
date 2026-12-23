@@ -50,6 +50,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.slf4j.MDC;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -661,6 +662,62 @@ class RoutingGatewayTest {
         done.countDown();
         assertThat(slow.get(20, TimeUnit.SECONDS)).isEqualTo(new Blocked("test_rule"));
         assertThat(gateway.checkInput(CALLER, "chat", "Hello")).isInstanceOf(Checked.class);
+    }
+
+    /**
+     * Point 100: of one tenant's texts, one is read at a time, whether to check it or to mask it for a model, so however long
+     * one takes, it is the tenant's others that wait for it, and not those of another tenant. A reading that fails lets the
+     * next one go on.
+     */
+    @Test
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void oneTextOfATenantIsReadAtATime() throws Exception {
+        CountDownLatch checking = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(1);
+        List<String> read = new CopyOnWriteArrayList<>();
+        Checks slow = new Checks() {
+            @Override
+            public Input input(String task, String text) {
+                read.add("checks " + text);
+                if (text.equals("slow")) {
+                    checking.countDown();
+                    try {
+                        done.await(20, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        throw new IllegalStateException(e);
+                    }
+                    throw new StackOverflowError("made up by the test");
+                }
+                return new Passed(DataClass.PUBLIC);
+            }
+
+            @Override
+            public String masked(String text) {
+                read.add("masks " + text);
+                return text;
+            }
+
+            @Override
+            public Output output(String task, CheckMode mode, String instructions) {
+                return AS_IT_IS;
+            }
+        };
+        Gateway gateway = limited(TENANT_CALLS, DONE, slow);
+        Request before = ask(gateway, "chat", "before");
+        CompletableFuture<Gateway.InputCheck> failing = CompletableFuture.supplyAsync(() -> gateway.checkInput(CALLER, "chat", "slow"));
+        assertThat(checking.await(20, TimeUnit.SECONDS)).isTrue();
+
+        CompletableFuture<Gateway.InputCheck> next = CompletableFuture.supplyAsync(() -> gateway.checkInput(CALLER, "chat", "next"));
+        CompletableFuture<Result> answer = CompletableFuture.supplyAsync(() -> answer(gateway, before));
+        assertThat(gateway.checkInput(OTHER_TENANT, "chat", "mine")).isInstanceOf(Checked.class);
+        Thread.sleep(300);
+        assertThat(read).as("while the slow text is read").containsExactly("checks before", "checks slow", "checks mine");
+
+        done.countDown();
+        assertThatThrownBy(() -> failing.get(20, TimeUnit.SECONDS)).hasCauseInstanceOf(StackOverflowError.class);
+        assertThat(next.get(20, TimeUnit.SECONDS)).isInstanceOf(Checked.class);
+        assertThat(answer.get(20, TimeUnit.SECONDS)).isInstanceOf(Completed.class);
+        assertThat(read).contains("checks next", "masks before").hasSize(5);
     }
 
     /** Point 100: a check that fails, be it with an error, gives its place back too, as does a receipt that cannot be made. */

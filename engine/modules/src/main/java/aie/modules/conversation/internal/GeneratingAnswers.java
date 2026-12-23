@@ -159,8 +159,9 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
      * monthly budget and what the end user said before anything is stored, outside any transaction, so a tenant that has
      * spent its budget stores nothing (M3-6-2), and its receipt goes with the answer, so the text is checked once
      * (M3-4-1). The receipt holds one of the tenant's places among the calls under way on this instance, taken before the
-     * check, so a tenant without a free place stores nothing either (M3-6-3). The instance's slot comes last, so that one
-     * tenant, whatever it sends to be checked, takes no more slots than it has places (point 100). Both go back here unless
+     * check, so a tenant without a free place stores nothing either (M3-6-3). The instance's slot comes last, so that a text
+     * takes none while it is checked, however long that is (point 100); an instance that has none free says so before it
+     * reads anything, though. Both go back here unless
      * the answer's thread has started, whatever came of the ask, an error included (point 83); that thread gives them back
      * when the answer ends. Should the thread not start, as after {@link #close} has given up waiting, the answer stays in
      * progress until a reader ends it. One that starts while the instance stops is told to stop at once. The class the
@@ -175,7 +176,8 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
     @Override
     public Start ask(Owner caller, String conversationId, String text, DataClass floor) {
         MDC.put(LogContext.DATA_CLASS, floor.wireName());
-        if (closing.get()) {
+        // A full instance says so before it reads anything. It is asked again once the text is checked, as it may fill up.
+        if (closing.get() || slots.availablePermits() == 0) {
             return new Start.Busy();
         }
         Gateway.Checked question = null;

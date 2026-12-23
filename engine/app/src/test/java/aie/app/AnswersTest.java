@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import aie.adapters.modelfake.FakeModel;
-import aie.adapters.redactionrules.RuleRedaction;
 import aie.adapters.telemetryotel.OtelTelemetry;
 import aie.adapters.moderationrules.RuleModeration;
 import aie.adapters.storepg.PgPool;
@@ -22,9 +21,9 @@ import aie.core.tenancy.api.Provisioning;
 import aie.core.tenancy.internal.DatabaseEndUsers;
 import aie.core.tenancy.internal.DatabaseProvisioning;
 import aie.core.trust.api.CheckMode;
+import aie.core.trust.api.Checks;
 import aie.core.trust.api.DataClass;
 import aie.core.trust.internal.DatabaseAudit;
-import aie.core.trust.internal.TrustChecks;
 import aie.modules.conversation.api.Answers;
 import aie.modules.conversation.api.Answers.Start;
 import aie.modules.conversation.api.Answers.Start.Started;
@@ -40,7 +39,6 @@ import aie.modules.conversation.internal.DatabaseConversations;
 import aie.modules.conversation.internal.DatabaseMessages;
 import aie.modules.conversation.internal.GeneratingAnswers;
 import aie.ports.ModelPort;
-import aie.ports.ModerationPort;
 import aie.ports.TelemetryPort;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.AppenderBase;
@@ -63,6 +61,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -801,6 +800,53 @@ class AnswersTest {
         }
     }
 
+    /** Checks that let everything pass as it is, each text after what the test does with it first. */
+    private static Checks checking(Consumer<String> first) {
+        return new Checks() {
+            @Override
+            public Input input(String task, String text) {
+                first.accept(text);
+                return new Passed(DataClass.PUBLIC);
+            }
+
+            @Override
+            public String masked(String text) {
+                return text;
+            }
+
+            @Override
+            public Output output(String task, CheckMode mode, String instructions) {
+                return Models.checks().output(task, CheckMode.INPUT, instructions);
+            }
+        };
+    }
+
+    /** Point 100: an instance with no slot free says so before it reads anything, be it the conversation or the text. */
+    @Test
+    void aFullInstanceReadsNothingOfAQuestion() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        List<String> read = new CopyOnWriteArrayList<>();
+        Conversations noting = (Conversations) Proxy.newProxyInstance(Conversations.class.getClassLoader(),
+                new Class<?>[] {Conversations.class}, (proxy, method, arguments) -> {
+                    read.add(method.getName());
+                    return method.invoke(conversations, arguments);
+                });
+        Gateway gateway = new RoutingGateway(Map.of("stub", new RoutingGateway.Model(waitingFor(release), DataClass.SENSITIVE, ModelSpec.Price.FREE)),
+                Map.of(Answers.TASK, new Route(List.of("stub"), Duration.ofSeconds(30), CheckMode.INPUT, TestApi.prompts(List.of("stub")))),
+                checking(read::add), new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool), TestApi.budgets(pool),
+                TestApi.TELEMETRY, TestApi.TENANT_CALLS, pool::insideTx);
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, noting, gateway, 1, Duration.ofSeconds(5))) {
+            Started first = started(answers.ask(caller, conversation, "First", DataClass.PUBLIC));
+            assertThat(read).containsExactly("find", "First");
+
+            assertThat(answers.ask(caller, conversation, "Second", DataClass.PUBLIC)).isEqualTo(new Start.Busy());
+
+            assertThat(read).containsExactly("find", "First");
+            release.countDown();
+            awaitEnd(first);
+        }
+    }
+
     /**
      * Point 100: a text that is being checked takes one of its tenant's places and none of the instance's slots, so while
      * one tenant's text is checked, the instance's only slot answers another tenant.
@@ -809,8 +855,9 @@ class AnswersTest {
     void aTextBeingCheckedTakesNoSlotFromTheOthers() throws Exception {
         CountDownLatch checking = new CountDownLatch(1);
         CountDownLatch checked = new CountDownLatch(1);
-        ModerationPort slow = content -> {
-            if (content.text().equals("Slow")) {
+        // Not the real ones, which read as many texts at once as the machine has processors for.
+        Checks slow = checking(text -> {
+            if (text.equals("Slow")) {
                 checking.countDown();
                 try {
                     checked.await(WAIT_SECONDS, TimeUnit.SECONDS);
@@ -818,11 +865,10 @@ class AnswersTest {
                     throw new IllegalStateException(e);
                 }
             }
-            return new ModerationPort.Allowed();
-        };
+        });
         Gateway gateway = new RoutingGateway(Map.of("stub", new RoutingGateway.Model(writing("Hi"), DataClass.SENSITIVE, ModelSpec.Price.FREE)),
                 Map.of(Answers.TASK, new Route(List.of("stub"), Duration.ofSeconds(30), CheckMode.INPUT, TestApi.prompts(List.of("stub")))),
-                new TrustChecks(slow, new RuleRedaction()), new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool),
+                slow, new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool),
                 TestApi.budgets(pool), TestApi.TELEMETRY, TestApi.TENANT_CALLS, pool::insideTx);
         String tenant = provisioning.createTenant("jp1", null);
         Owner other = new Owner("key_unused", tenant, provisioning.createApplication(tenant, "test", "internal"));
