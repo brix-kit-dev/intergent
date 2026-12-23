@@ -109,8 +109,8 @@ public interface Messages {
     /**
      * Renews the lease of an answer in progress for {@link #LEASE} from now, as its writer does while it writes (blueprint
      * 6.4). An answer that has ended has no lease to renew. The renewal tells the writer whether someone asked to cancel the
-     * answer, so that a writer whose model writes nothing for a while still learns of it. It waits at most 2 seconds for a
-     * transaction that holds the answer, and fails then (point 83).
+     * answer, so that a writer whose model writes nothing for a while still learns of it. It waits at most 2 seconds for each
+     * thing another transaction holds, the lease or the answer, and fails then (point 83).
      */
     Renewal renew(Owner caller, String conversationId, String messageId);
 

@@ -68,8 +68,8 @@ public final class DatabaseMessages implements Messages {
             INSERT INTO conversation_answer_leases (tenant_id, message_id, expires_at) VALUES (?, ?, now() + ?::interval)
             """;
     /**
-     * For the rest of a renewal's transaction: a renewal waits this long for its answer's locks, and then fails. The next
-     * one comes soon and may find them free, and meanwhile this one's connection is there for others (point 83).
+     * For the rest of a renewal's transaction: a renewal waits this long for each of its answer's locks, and then fails.
+     * The next one comes soon and may find them free, and meanwhile this one's connection is there for others (point 83).
      */
     private static final String WAIT_TWO_SECONDS = "SET LOCAL lock_timeout = '2s'";
     /**
