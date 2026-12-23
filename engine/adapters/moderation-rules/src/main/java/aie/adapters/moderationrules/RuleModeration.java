@@ -33,6 +33,11 @@ public final class RuleModeration implements ModerationPort {
     private static final int MOST_MARKS = 8;
     /** The half-width sound marks of katakana, which are letters until the fold makes combining marks of them. */
     private static final Set<Integer> HALF_WIDTH_MARKS = Set.of(0xFF9E, 0xFF9F);
+    /**
+     * After so many characters, a stretch of the text that is folded at once ends as soon as what follows surely joins
+     * nothing before it, and after twice as many whatever follows ({@link #plain}).
+     */
+    private static final int STRETCH = 32;
     /** Two ligatures of whole Arabic phrases, which fold into 18 and 8 characters each; no other makes more than 6. */
     private static final Set<Integer> PHRASES_IN_ONE = Set.of(0xFDFA, 0xFDFB);
 
@@ -102,16 +107,56 @@ public final class RuleModeration implements ModerationPort {
      * takes out, and capitals of letters that had no lower case.
      */
     static String folded(String text) {
-        return readable(Normalizer.normalize(readable(text), Normalizer.Form.NFKC));
+        return readable(plain(readable(text)));
+    }
+
+    /**
+     * The text with compatibility forms folded into their plain ones (NFKC), a short stretch at a time. Java folds what may
+     * join, such as a letter and the marks after it, in a time that grows with the square of its length, and more characters
+     * join than marks do. A stretch is short whatever it is made of, so the time for all of them grows with the text's length
+     * alone (point 100). A stretch that ends where something would have joined leaves the two apart, which only text that no
+     * phrase of the rules is written with ever comes to.
+     */
+    private static String plain(String text) {
+        StringBuilder plain = new StringBuilder(text.length());
+        int from = 0;
+        int length = 0;
+        for (int at = 0; at < text.length(); length++) {
+            int point = text.codePointAt(at);
+            if (length >= STRETCH && (joinsNothing(point) || length >= 2 * STRETCH)) {
+                plain.append(Normalizer.normalize(text.substring(from, at), Normalizer.Form.NFKC));
+                from = at;
+                length = 0;
+            }
+            at += Character.charCount(point);
+        }
+        return plain.append(Normalizer.normalize(text.substring(from), Normalizer.Form.NFKC)).toString();
+    }
+
+    /**
+     * Whether a character surely joins nothing before it: Latin letters, digits and signs, kana, Chinese characters, and the
+     * full-width and half-width forms of the first two, so every letter that a phrase of the rules has. Others may join
+     * nothing either; a stretch goes on a little longer before one of them.
+     */
+    private static boolean joinsNothing(int point) {
+        return point < 0x300 || point >= 0x3041 && point <= 0x30FF && !isMark(point) || point >= 0x3400 && point <= 0x9FFF
+                || point >= 0xFF01 && point <= 0xFF9D;
+    }
+
+    /** A combining mark, or a half-width sound mark, of which the fold makes one. */
+    private static boolean isMark(int point) {
+        int type = Character.getType(point);
+        return type == Character.NON_SPACING_MARK || type == Character.COMBINING_SPACING_MARK || type == Character.ENCLOSING_MARK
+                || HALF_WIDTH_MARKS.contains(point);
     }
 
     /**
      * The text in lower case, without format characters, such as a zero-width space, and without what no phrase is written
-     * with but would make the rules slow: combining marks past the eighth in a row, since folding sorts such a run and each
-     * word boundary walks back over it, both in a time that grows with its square; and the ligatures that fold into a
-     * phrase, each of which reads as a space, so that it joins neither the words nor the marks on its two sides. Each
-     * character gets its own lower case: a String's would look, at each capital sigma, through the word to its end, and copy
-     * the whole text at each dotted capital I.
+     * with but would make the rules slow: combining marks past the eighth in a row, since each word boundary walks back over
+     * such a run, in a time that grows with its square; and the ligatures that fold into a phrase, each of which reads as a
+     * space, so that it joins neither the words nor the marks on its two sides. Each character gets its own lower case: a
+     * String's would look, at each capital sigma, through the word to its end, and copy the whole text at each dotted
+     * capital I.
      */
     private static String readable(String text) {
         StringBuilder kept = new StringBuilder(text.length());
@@ -119,16 +164,13 @@ public final class RuleModeration implements ModerationPort {
         for (int at = 0; at < text.length();) {
             int point = text.codePointAt(at);
             at += Character.charCount(point);
-            int type = Character.getType(point);
-            if (type == Character.FORMAT) {
+            if (Character.getType(point) == Character.FORMAT) {
                 continue;
             }
             if (PHRASES_IN_ONE.contains(point)) {
                 point = ' ';
             }
-            boolean mark = type == Character.NON_SPACING_MARK || type == Character.COMBINING_SPACING_MARK
-                    || type == Character.ENCLOSING_MARK || HALF_WIDTH_MARKS.contains(point);
-            marks = mark ? marks + 1 : 0;
+            marks = isMark(point) ? marks + 1 : 0;
             if (marks <= MOST_MARKS) {
                 kept.appendCodePoint(Character.toLowerCase(point));
             }

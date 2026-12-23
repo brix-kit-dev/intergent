@@ -8,7 +8,10 @@ import aie.ports.ModerationPort.Blocked;
 import aie.ports.ModerationPort.Content;
 import aie.ports.ModerationPort.Direction;
 import aie.ports.ModerationPort.Verdict;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
 import java.text.Normalizer;
+import java.util.Locale;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -179,6 +182,8 @@ class RuleModerationTest {
      * for took 60 times as long and more.
      */
     private static final int MOST_TIMES = 25;
+    /** The processor's time and not the clock's, so that other work on the machine does not count. */
+    private static final ThreadMXBean CLOCK = ManagementFactory.getThreadMXBean();
     /** The least that an ordinary text of 32,000 characters took to read, over enough readings to warm up. */
     private static long ordinary;
 
@@ -192,9 +197,9 @@ class RuleModerationTest {
     private static long leastNanos(RuleModeration moderation, String text, int readings, long limit) {
         long least = Long.MAX_VALUE;
         for (int reading = 0; reading < readings && least > limit; reading++) {
-            long started = System.nanoTime();
+            long started = CLOCK.getCurrentThreadCpuTime();
             moderation.moderate(new Content(Direction.INPUT, text));
-            least = Math.min(least, System.nanoTime() - started);
+            least = Math.min(least, CLOCK.getCurrentThreadCpuTime() - started);
         }
         return least;
     }
@@ -202,8 +207,9 @@ class RuleModerationTest {
     /**
      * Point 100: a text of the longest length costs about as much as any other, whatever it is made of, and overflows no
      * stack: combining marks, which a word boundary walks back over and the fold sorts, also those the fold makes of
-     * half-width ones, or those that a character left out between them would join; characters that fold into many; capitals
-     * whose lower case Java works out from the text around them; and the words that a rule takes any number of. Such a text
+     * half-width ones, or those that a character left out between them would join; letters that join what is before them as
+     * marks do; characters that fold into many; capitals whose lower case Java works out from the text around them; and the
+     * words that a rule takes any number of. Such a text
      * took up to 26 seconds of a processor before.
      */
     @ParameterizedTest
@@ -226,6 +232,12 @@ class RuleModerationTest {
                 Arguments.of("marks between format characters", "\u0300\u200B"),
                 Arguments.of("phrases in one character", "\uFDFA"),
                 Arguments.of("marks between ligatures that are left out", "\u0344".repeat(8) + "\uFDFB" + "\u0F73".repeat(8) + "\uFDFA"),
+                Arguments.of("marks out of order between format characters", "\u0315\u200B\u0300\u200B"),
+                Arguments.of("marks that take room of their own", "\uD834\uDD6D\uD834\uDD65"),
+                Arguments.of("letters that join, after marks", "\uD81B\uDD68" + "\uD818\uDD28".repeat(8)),
+                Arguments.of("Korean vowels after marks", "\u1161" + "\u0344".repeat(8)),
+                Arguments.of("Korean syllables in letters", "\u1100\u1161\u11A8"),
+                Arguments.of("half-width Korean vowels", "\uFFC2"),
                 Arguments.of("words in one character", "\u3316"),
                 Arguments.of("capital sigmas", "\u03A3"),
                 Arguments.of("bold capital sigmas", "\uD835\uDEBA"),
@@ -247,6 +259,23 @@ class RuleModerationTest {
         for (int point : RuleModeration.folded("a" + unit.repeat(100)).codePoints().toArray()) {
             marks = Character.getType(point) == Character.NON_SPACING_MARK ? marks + 1 : 0;
             assertThat(marks).isLessThanOrEqualTo(8);
+        }
+    }
+
+    /**
+     * Point 100: the text is folded a stretch at a time, and it comes out as if it were folded whole, wherever the stretches
+     * end: letters taken apart from their marks, and half-width kana from theirs, come together again.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"Où est ma commande numéro 12, déjà payée à Zürich ? ", "ガギグゲゴ、パピプペポ。ご注文のプロダクトはどこですか。",
+        "ｶﾞｷﾞｸﾞｹﾞｺﾞﾊﾟﾋﾟﾌﾟﾍﾟﾎﾟｱｲｳ", "我的订单什么时候到？ＡＢＣ１２３", "한국어로 물어봐도 되나요? "})
+    void whereAStretchEndsChangesNothing(String text) {
+        for (int before = 0; before < 70; before++) {
+            String whole = "x".repeat(before) + text.repeat(6);
+            String apart = Normalizer.normalize(whole, Normalizer.Form.NFD);
+
+            assertThat(RuleModeration.folded(apart)).as("after " + before).isEqualTo(
+                    Normalizer.normalize(whole, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT));
         }
     }
 

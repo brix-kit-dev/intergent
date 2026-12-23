@@ -1,5 +1,7 @@
 package aie.core.trust.api;
 
+import java.util.List;
+
 /**
  * The trust layer's checks on the way to a model and back (blueprint 9.1, 9.2). The gateway calls them on every call, so
  * no module can go around them, and they never call the gateway (A-15). The input check looks at what the end user said
@@ -23,6 +25,17 @@ public interface Checks {
      * @throws IllegalArgumentException for a text that is missing
      */
     String masked(String text);
+
+    /**
+     * What a model may be shown of these texts, such as a conversation's history, in their order: each as
+     * {@link #masked(String)} gives it. They are read together, so that a history of many short texts waits once for its
+     * turn and not once for each (point 100).
+     *
+     * @throws IllegalArgumentException for a text that is missing
+     */
+    default List<String> masked(List<String> texts) {
+        return texts.stream().map(this::masked).toList();
+    }
 
     /**
      * Starts the checks of one answer of a task (blueprint 9.2), which hold what the model writes as the mode says until

@@ -667,25 +667,27 @@ class RoutingGatewayTest {
     /**
      * Point 100: of one tenant's texts, one is read at a time, whether to check it or to mask it for a model, so however long
      * one takes, it is the tenant's others that wait for it, and not those of another tenant. A reading that fails lets the
-     * next one go on.
+     * next one go on, and one that comes while others wait waits behind them. Nothing is kept of a tenant with nothing to read.
      */
     @Test
     @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     void oneTextOfATenantIsReadAtATime() throws Exception {
-        CountDownLatch checking = new CountDownLatch(1);
-        CountDownLatch done = new CountDownLatch(1);
+        Map<String, CountDownLatch> reading = Map.of("slow", new CountDownLatch(1), "next", new CountDownLatch(1));
+        Map<String, CountDownLatch> done = Map.of("slow", new CountDownLatch(1), "next", new CountDownLatch(1));
         List<String> read = new CopyOnWriteArrayList<>();
         Checks slow = new Checks() {
             @Override
             public Input input(String task, String text) {
                 read.add("checks " + text);
-                if (text.equals("slow")) {
-                    checking.countDown();
+                if (done.containsKey(text)) {
+                    reading.get(text).countDown();
                     try {
-                        done.await(20, TimeUnit.SECONDS);
+                        done.get(text).await(20, TimeUnit.SECONDS);
                     } catch (InterruptedException e) {
                         throw new IllegalStateException(e);
                     }
+                }
+                if (text.equals("slow")) {
                     throw new StackOverflowError("made up by the test");
                 }
                 return new Passed(DataClass.PUBLIC);
@@ -702,22 +704,35 @@ class RoutingGatewayTest {
                 return AS_IT_IS;
             }
         };
-        Gateway gateway = limited(TENANT_CALLS, DONE, slow);
+        RoutingGateway gateway = limited(TENANT_CALLS, DONE, slow);
         Request before = ask(gateway, "chat", "before");
-        CompletableFuture<Gateway.InputCheck> failing = CompletableFuture.supplyAsync(() -> gateway.checkInput(CALLER, "chat", "slow"));
-        assertThat(checking.await(20, TimeUnit.SECONDS)).isTrue();
+        // A thread for each, as the common pool has as few as the machine has processors.
+        try (ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<Gateway.InputCheck> failing = threads.submit(() -> gateway.checkInput(CALLER, "chat", "slow"));
+            assertThat(reading.get("slow").await(20, TimeUnit.SECONDS)).isTrue();
+            Future<Gateway.InputCheck> next = threads.submit(() -> gateway.checkInput(CALLER, "chat", "next"));
+            Thread.sleep(300);
+            Future<Result> answer = threads.submit(() -> answer(gateway, before));
+            assertThat(gateway.checkInput(OTHER_TENANT, "chat", "mine")).isInstanceOf(Checked.class);
+            Thread.sleep(300);
+            assertThat(read).as("while the slow text is read").containsExactly("checks before", "checks slow", "checks mine");
 
-        CompletableFuture<Gateway.InputCheck> next = CompletableFuture.supplyAsync(() -> gateway.checkInput(CALLER, "chat", "next"));
-        CompletableFuture<Result> answer = CompletableFuture.supplyAsync(() -> answer(gateway, before));
-        assertThat(gateway.checkInput(OTHER_TENANT, "chat", "mine")).isInstanceOf(Checked.class);
-        Thread.sleep(300);
-        assertThat(read).as("while the slow text is read").containsExactly("checks before", "checks slow", "checks mine");
+            done.get("slow").countDown();
+            assertThatThrownBy(() -> failing.get(20, TimeUnit.SECONDS)).hasCauseInstanceOf(StackOverflowError.class);
+            assertThat(reading.get("next").await(20, TimeUnit.SECONDS)).isTrue();
+            Future<Gateway.InputCheck> last = threads.submit(() -> gateway.checkInput(CALLER, "chat", "last"));
+            Thread.sleep(300);
+            assertThat(read).as("while the next one is read").containsExactly("checks before", "checks slow", "checks mine", "checks next");
+            assertThat(gateway.tenantsReading()).isEqualTo(1);
 
-        done.countDown();
-        assertThatThrownBy(() -> failing.get(20, TimeUnit.SECONDS)).hasCauseInstanceOf(StackOverflowError.class);
-        assertThat(next.get(20, TimeUnit.SECONDS)).isInstanceOf(Checked.class);
-        assertThat(answer.get(20, TimeUnit.SECONDS)).isInstanceOf(Completed.class);
-        assertThat(read).contains("checks next", "masks before").hasSize(5);
+            done.get("next").countDown();
+            assertThat(next.get(20, TimeUnit.SECONDS)).isInstanceOf(Checked.class);
+            assertThat(answer.get(20, TimeUnit.SECONDS)).isInstanceOf(Completed.class);
+            assertThat(last.get(20, TimeUnit.SECONDS)).isInstanceOf(Checked.class);
+        }
+        assertThat(read).as("in the order they came").containsExactly("checks before", "checks slow", "checks mine", "checks next",
+                "masks before", "checks last");
+        assertThat(gateway.tenantsReading()).isZero();
     }
 
     /** Point 100: a check that fails, be it with an error, gives its place back too, as does a receipt that cannot be made. */

@@ -5,6 +5,7 @@ import aie.core.trust.api.Checks;
 import aie.core.trust.api.DataClass;
 import aie.ports.ModerationPort;
 import aie.ports.RedactionPort;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -19,9 +20,9 @@ import java.util.function.Supplier;
  * redaction. An answer is held by its route's check mode, checked unit by unit and let out masked (M3-4-3), see
  * {@link HeldOutput}.
  *
- * <p>What end users say is checked and masked by half of the processors at most, one text at a time each (point 100). It
- * may be 32,000 characters long, and a history has 50 of them; to read one computes for some milliseconds, and a virtual
- * thread that computes keeps its processor until it is done. So however much there is to read, the other half of the
+ * <p>What end users say is checked and masked by half of the processors at most, one text, or one history, at a time each
+ * (point 100). A text may be 32,000 characters long, and a history has 50 of them; to read one computes for some
+ * milliseconds, and a virtual thread that computes keeps its processor until it is done. So however much there is to read, the other half of the
  * processors goes on with everything else. The gateway gives each tenant one text to read at a time, so with two of these
  * processors, on a machine with four, no tenant's texts keep all others waiting.
  */
@@ -60,10 +61,19 @@ public final class TrustChecks implements Checks {
         if (text == null) {
             throw new IllegalArgumentException("Only a text can be masked");
         }
-        return Objects.requireNonNull(read(() -> redaction.redact(text)).text(), "The redaction gave no text");
+        return masked(List.of(text)).getFirst();
     }
 
-    /** Reads one text once a processor is free for it. An adapter that calls a service instead would need none. */
+    @Override
+    public List<String> masked(List<String> texts) {
+        if (texts == null || texts.stream().anyMatch(Objects::isNull)) {
+            throw new IllegalArgumentException("Only a text can be masked");
+        }
+        return read(() -> texts.stream().map(text -> Objects.requireNonNull(redaction.redact(text).text(), "The redaction gave no text"))
+                .toList());
+    }
+
+    /** Reads once a processor is free for it. An adapter that calls a service instead would need none. */
     private <T> T read(Supplier<T> reading) {
         processors.acquireUninterruptibly();
         try {

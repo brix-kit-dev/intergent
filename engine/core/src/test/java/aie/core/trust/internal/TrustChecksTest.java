@@ -9,6 +9,7 @@ import aie.core.trust.api.DataClass;
 import aie.ports.ModerationPort;
 import aie.ports.RedactionPort;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -86,6 +87,23 @@ class TrustChecksTest {
         assertThat(reading).hasValue(0);
     }
 
+    /** Point 100: a history is masked together, each of its texts as it would be alone, and it takes one processor at a time. */
+    @Test
+    void aHistoryIsMaskedTogether() {
+        AtomicInteger reading = new AtomicInteger();
+        Checks checks = new TrustChecks(content -> new ModerationPort.Allowed(), text -> {
+            assertThat(reading.incrementAndGet()).isEqualTo(1);
+            reading.decrementAndGet();
+            return new RedactionPort.Redacted(text.replace("0901", "####"), Set.of());
+        });
+
+        assertThat(checks.masked(List.of("Call 0901", "Hello", ""))).containsExactly("Call ####", "Hello", "");
+        assertThat(checks.masked(List.of())).isEmpty();
+        assertThatThrownBy(() -> checks.masked(Arrays.asList("Hello", null))).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Only a text can be masked");
+        assertThatThrownBy(() -> checks.masked((List<String>) null)).isInstanceOf(IllegalArgumentException.class);
+    }
+
     /** Point 100: a reading that fails, be it with an error, gives its processor back, so that others go on after any number. */
     @Test
     @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
@@ -143,7 +161,7 @@ class TrustChecksTest {
         assertThat(checks.masked(said)).isEqualTo("Call ####");
         assertThat(said).isEqualTo("Call 0901");
         assertThat(asked).isEmpty();
-        assertThatThrownBy(() -> checks.masked(null)).isInstanceOf(IllegalArgumentException.class)
+        assertThatThrownBy(() -> checks.masked((String) null)).isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("Only a text can be masked");
     }
 

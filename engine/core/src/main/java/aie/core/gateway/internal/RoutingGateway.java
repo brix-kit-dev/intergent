@@ -392,7 +392,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
             LOG.info("The answer to the task {} goes with its application's own key(s) {}, as the application pays for its"
                     + " calls: the model(s) {} may answer", request.task(), paying.ids(), candidates);
         }
-        List<ModelPort.Turn> shown = request.turns().stream().map(turn -> masked(question.caller.tenantId(), turn)).toList();
+        List<ModelPort.Turn> shown = masked(question.caller.tenantId(), request.turns());
         Deadline deadline = new Deadline(route.timeout());
         Usage spent = new Usage(0, 0);
         List<String> skipped = new ArrayList<>();
@@ -1009,18 +1009,22 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         }
     }
 
-    /** A turn as the model is shown it, with its personal data masked (M3-4-2). */
-    private ModelPort.Turn masked(String tenantId, Turn turn) {
-        ModelPort.Role role = switch (turn.role()) {
-            case USER -> ModelPort.Role.USER;
-            case ASSISTANT -> ModelPort.Role.ASSISTANT;
-        };
-        return new ModelPort.Turn(role, inTurn(tenantId, () -> checks.masked(turn.text())));
+    /** The turns as the model is shown them, with their personal data masked (M3-4-2), all of them read in one turn. */
+    private List<ModelPort.Turn> masked(String tenantId, List<Turn> turns) {
+        List<String> texts = inTurn(tenantId, () -> checks.masked(turns.stream().map(Turn::text).toList()));
+        List<ModelPort.Turn> shown = new ArrayList<>();
+        for (int i = 0; i < turns.size(); i++) {
+            shown.add(new ModelPort.Turn(switch (turns.get(i).role()) {
+                case USER -> ModelPort.Role.USER;
+                case ASSISTANT -> ModelPort.Role.ASSISTANT;
+            }, texts.get(i)));
+        }
+        return List.copyOf(shown);
     }
 
     /**
-     * Reads one text of a tenant, to check it or to mask it, once no other text of the tenant is being read here (point
-     * 100). The checks read few texts at once, as each takes a processor for as long as it takes; so whatever a tenant's
+     * Reads a text of a tenant to check it, or its history to mask it, once nothing else of the tenant's is being read here
+     * (point 100). The checks read few at once, as each takes a processor for as long as it takes; so whatever a tenant's
      * visitors send, and however long that takes to read, the tenant keeps one of those processors busy at most, and what
      * the other tenants' visitors say is read meanwhile.
      */
@@ -1040,6 +1044,11 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         } finally {
             reading.computeIfPresent(tenantId, (tenant, now) -> --now.texts == 0 ? null : now);
         }
+    }
+
+    /** For how many tenants anything is read here, or waits to be. */
+    int tenantsReading() {
+        return reading.size();
     }
 
     /** The turn a tenant's texts take to be read, and how many hold it or wait for it, which the map changes one by one. */

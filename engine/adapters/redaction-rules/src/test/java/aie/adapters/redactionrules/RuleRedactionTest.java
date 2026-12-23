@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import aie.ports.RedactionPort.Kind;
 import aie.ports.RedactionPort.Redacted;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeAll;
@@ -150,6 +152,8 @@ class RuleRedactionTest {
      * The slowest there are take a few times as long; a plus sign and 24 digits, over and over, took 60 times as long.
      */
     private static final int MOST_TIMES = 25;
+    /** The processor's time and not the clock's, so that other work on the machine does not count. */
+    private static final ThreadMXBean CLOCK = ManagementFactory.getThreadMXBean();
     /** The least that an ordinary text of 32,000 characters took to mask, over enough times to warm up. */
     private static long ordinary;
 
@@ -163,9 +167,9 @@ class RuleRedactionTest {
         RuleRedaction redaction = new RuleRedaction();
         long least = Long.MAX_VALUE;
         for (int time = 0; time < times && least > limit; time++) {
-            long started = System.nanoTime();
+            long started = CLOCK.getCurrentThreadCpuTime();
             redaction.redact(text);
-            least = Math.min(least, System.nanoTime() - started);
+            least = Math.min(least, CLOCK.getCurrentThreadCpuTime() - started);
         }
         return least;
     }
@@ -177,7 +181,7 @@ class RuleRedactionTest {
      */
     @ParameterizedTest
     @ValueSource(strings = {"a.", "a@", "a.a@", "1.a@b.", ".+764094014187862103017510", " +123456789012345678901234", " +1(1)1(1)1",
-        ".+1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1", "0 ", "1 1-", "01-1", "13", "((0", "＋９０"})
+        ".+1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1", ".+12345678 0 1 2 3 4 5 6 7 8 9 0", ".+12345678 13 1 2 3 4 5 6 7 8 9 0", "0 ", "1 1-", "01-1", "13", "((0", "＋９０"})
     void aTextMadeToBeSlowIsMaskedInTime(String unit) {
         for (String text : List.of("a@" + unit.repeat(31_998 / unit.length()), unit.repeat(32_000 / unit.length()))) {
             assertThat(leastNanos(text, 5, MOST_TIMES * ordinary) / 1_000_000).as(unit + ", in ms")
@@ -197,6 +201,11 @@ class RuleRedactionTest {
         "+1 (415) 555-0100, ok|[phone], ok",
         "+８１（９０）１２３４ー５６７８|[phone]",
         "+4 1 5 5 5 5 0 1 0 0|[phone]",
+        "+81-3-1234-5678 090-1234-5678|[phone] [phone]",
+        "+33 6 12 34 56 78 090-1234-5678|[phone] [phone]",
+        "+81-3-1234-5678 (03)1234-5678|[phone] [phone]",
+        "+86 10 1234 5678 13800138000|[phone] [phone]",
+        "+49 30 1234 0567 890|[phone]",
         "+415）55581|[phone]",
         "+1234567|+1234567",
         "+12345678|[phone]",

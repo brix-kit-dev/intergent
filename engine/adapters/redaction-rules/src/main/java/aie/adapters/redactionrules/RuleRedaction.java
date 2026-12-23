@@ -41,13 +41,16 @@ public final class RuleRedaction implements RedactionPort {
 
     private static final Pattern CARD = Pattern.compile(
             "(?<![0-9０-９+＋])" + DIGIT + "(?:" + SEPARATOR + "?" + DIGIT + "){12,18}(?![0-9０-９])");
+    /** What follows a number that another one stands right behind: a separator, and a national or a Chinese mobile number. */
+    private static final String ANOTHER = SEPARATOR + "(?:[(（]?[0０](?:[)）]?" + SEPARATOR + "?" + DIGIT + "){9,10}|[1１][3-9３-９](?:"
+            + SEPARATOR + "?" + DIGIT + "){9})(?![0-9０-９])";
     /**
      * A plus sign and 8 to 15 digits, each with a separator and a bracket before it or a bracket after it, or none. It takes
      * the digits one by one and not by groups, as they may be split into groups in thousands of ways, which would all be
-     * tried where a number turns out too long (point 100).
+     * tried where a number turns out too long (point 100). Once it has 8, it leaves another number behind it whole.
      */
     private static final Pattern INTERNATIONAL = Pattern.compile("(?<![0-9０-９A-Za-z])[+＋]" + DIGIT + "(?:" + SEPARATOR
-            + "?[(（]?" + DIGIT + "[)）]?){7,14}(?![0-9０-９])");
+            + "?[(（]?" + DIGIT + "[)）]?){7}(?:(?!" + ANOTHER + ")" + SEPARATOR + "?[(（]?" + DIGIT + "[)）]?){0,7}(?![0-9０-９])");
     private static final Pattern NATIONAL = Pattern.compile("(?<![0-9０-９+＋])[(（]?[0０]" + DIGIT + "{1,4}[)）]?" + SEPARATOR
             + "?" + DIGIT + "{1,4}" + SEPARATOR + "?" + DIGIT + "{3,4}(?![0-9０-９])");
     private static final Pattern CHINESE_MOBILE = Pattern.compile("(?<![0-9０-９+＋])[1１][3-9３-９]" + DIGIT + SEPARATOR + "?"
