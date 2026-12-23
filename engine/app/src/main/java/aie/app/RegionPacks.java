@@ -42,7 +42,8 @@ import org.yaml.snakeyaml.error.YAMLException;
  *       dropped;
  *   <li>every model's contract allows the highest data class it takes (blueprint 7.3), and the engine has its adapter,
  *       which takes the model's ID and its options, if it sets any (M3-11-2);
- *   <li>every route names models of the pack, a time limit and its checks (A-15);
+ *   <li>every route names models of the pack, a time limit and its checks (A-15), and may name models that an application
+ *       with its own key may choose, which a tenant may pay for (ADR-0002);
  *   <li>every route names one prompt version for each family of its models, and the jar has its text (M3-2);
  *   <li>the policy offers only tasks the engine has, and the routes are those of the tasks it offers, no more and no
  *       fewer (M3-4-4); ai_disclosure is required or not_required; time_zone is a time zone, such as Asia/Tokyo (M3-6-2).
@@ -81,6 +82,9 @@ final class RegionPacks {
     private static final int LEAST_SILENCE = 5;
     private static final List<String> ROUTE_FIELDS = List.of("models", "timeout_seconds", "silence_seconds", "checks",
             "prompts");
+    /** A field a route may leave out: the models that an application with its own key may choose (ADR-0002, point 53-7-1). */
+    private static final String CHOICES = "choices";
+    private static final List<String> ALL_ROUTE_FIELDS = Stream.concat(ROUTE_FIELDS.stream(), Stream.of(CHOICES)).toList();
     /** A prompt's fields. Only the version so far; a canary goes next to it when one comes (blueprint 8.7). */
     private static final List<String> PROMPT_FIELDS = List.of("version");
     private static final List<String> POLICY_FIELDS = List.of("tasks", "ai_disclosure", "time_zone");
@@ -269,7 +273,7 @@ final class RegionPacks {
             }
             String what = where + ": the route of " + task;
             Map<String, Object> route = map(value, what);
-            fields(route, ROUTE_FIELDS, ROUTE_FIELDS, what);
+            fields(route, ALL_ROUTE_FIELDS, ROUTE_FIELDS, what);
             List<String> names = new ArrayList<>();
             for (Object model : list(route.get("models"), what + ": models")) {
                 String name = text(model, what + ": each model");
@@ -286,6 +290,7 @@ final class RegionPacks {
                 }
                 names.add(name);
             }
+            List<String> choices = route.containsKey(CHOICES) ? choices(what, route.get(CHOICES), models) : List.of();
             Object seconds = route.get("timeout_seconds");
             if (!(seconds instanceof Integer number) || number <= 0) {
                 throw new IllegalArgumentException(what + ": timeout_seconds must be a whole number above zero, not " + seconds);
@@ -303,18 +308,44 @@ final class RegionPacks {
             }
             CheckMode checks = CheckMode.fromWireName(text(route.get("checks"), what + ": checks")).orElseThrow(
                     () -> new IllegalArgumentException(what + ": checks must be sentence, full or input, not " + route.get("checks")));
-            routes.put(task, new Route(names, Duration.ofSeconds(number), Duration.ofSeconds(most), checks,
-                    prompts(task, what, route.get("prompts"), names, models)));
+            Set<String> all = new LinkedHashSet<>(names);
+            all.addAll(choices);
+            routes.put(task, new Route(names, choices, Duration.ofSeconds(number), Duration.ofSeconds(most), checks,
+                    prompts(task, what, route.get("prompts"), all, models)));
         });
         return routes;
     }
 
     /**
-     * Each model's prompt. The route names one version for each family of its models, as {@code family: {version:
-     * task/family/vN}}, and no other family; the version is for the route's own task and that family, and its text is
-     * in the jar, from the repository's prompts/ (blueprint 8.7).
+     * The models that an application may choose to be answered by with its own key (ADR-0002, point 53-7-1): models of the
+     * pack that a tenant may pay for, each once. The platform's route may use them as well, or not.
      */
-    private static Map<String, Prompt> prompts(String task, String what, Object node, List<String> names,
+    private static List<String> choices(String what, Object node, Map<String, ModelSpec> models) {
+        List<String> choices = new ArrayList<>();
+        for (Object item : list(node, what + ": " + CHOICES)) {
+            String name = text(item, what + ": each model of " + CHOICES);
+            String chooses = what + " lets an application choose the model " + name;
+            if (!models.containsKey(name)) {
+                throw new IllegalArgumentException(chooses + ", which " + MODELS + " does not have");
+            }
+            if (!models.get(name).paidBy().contains(ModelSpec.Payer.TENANT)) {
+                throw new IllegalArgumentException(chooses + ", whose " + PAID_BY + " leaves the tenant out, so an application's"
+                        + " own key may not call it");
+            }
+            if (choices.contains(name)) {
+                throw new IllegalArgumentException(chooses + " twice");
+            }
+            choices.add(name);
+        }
+        return choices;
+    }
+
+    /**
+     * Each model's prompt, those of the models to choose from too. The route names one version for each family of its
+     * models, as {@code family: {version: task/family/vN}}, and no other family; the version is for the route's own task
+     * and that family, and its text is in the jar, from the repository's prompts/ (blueprint 8.7).
+     */
+    private static Map<String, Prompt> prompts(String task, String what, Object node, Set<String> names,
             Map<String, ModelSpec> models) {
         Map<String, Object> named = map(node, what + ": prompts");
         Set<String> families = new TreeSet<>();

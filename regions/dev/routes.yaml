@@ -4,8 +4,10 @@
 routes:
   customer_chat:
     models: [fake, fake/backup]
+    choices: [anthropic/claude-haiku-5-5, anthropic/claude-sonnet-5-5]
     timeout_seconds: 120
     silence_seconds: 10
     checks: sentence
     prompts:
       fake: { version: customer_chat/fake/v1 }
+      claude: { version: customer_chat/claude/v1 }

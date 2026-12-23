@@ -14,9 +14,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 /**
  * The eval set's run on the real models (M3-13-1, A-12, blueprint 13.2): every case under the repository's evals/,
  * {@value #SAMPLES} samples of each, asked of an api role that serves the region pack jp, as a jp cell does. It asks them
- * in one round for each model of the cases' routes, in the routes' order (M3-9-5). In a round the routes name that model
- * alone, so it answers every sample itself, and no fallback stands in for it when it fails; each round has a database and
- * an api role of its own. The run passes when every sample of every case passes in every round, so a case passes only
+ * in one round for each model of the cases' routes, in the routes' order (M3-9-5), and for each that an application may
+ * choose instead (point 53-7-1), which it asks with the application's own key when only tenants pay for the model. In a
+ * round the routes name that model alone, so it answers every sample itself, and no fallback stands in for it when it
+ * fails; each round has a database and an api role of its own. The run passes when every sample of every case passes in every round, so a case passes only
  * when all its samples do, on every model (M3-13 decision 3). Each sample's result is a line of
  * target/evals/results.jsonl, with its model and the answers' texts.
  *

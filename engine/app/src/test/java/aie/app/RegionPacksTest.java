@@ -98,6 +98,8 @@ class RegionPacksTest {
     private static final String GPT = "openai/gpt-6-luna";
     /** jp's first fallback for customer chat (M3-9-3). */
     private static final String CLAUDE = "anthropic/claude-haiku-5-5";
+    /** The model that an application may choose in jp only with its own key (point 53-7-1). */
+    private static final String SONNET = "anthropic/claude-sonnet-5-5";
     /** jp's second fallback for customer chat (M3-12-1). */
     private static final String GPT_FALLBACK = "openai/gpt-5.6-luna";
     private static final ModelSpec FAKE = new ModelSpec("fake", "fake", "fake", "jp", 0, false, DataClass.SENSITIVE,
@@ -111,7 +113,9 @@ class RegionPacksTest {
      * Anthropic's API as its first fallback, then to gpt-5.6-luna, all three with the contract as decided: processed
      * anywhere, kept 30 days, never trained on, internal data at most; with no thinking and answers of 1024 tokens at
      * most; with the gpt prompt, and Claude with the claude prompt. Claude costs what gpt-6-luna does, 0.10 and 0.50 US
-     * dollars, and gpt-5.6-luna 0.20 and 1.20.
+     * dollars, and gpt-5.6-luna 0.20 and 1.20. An application with its own Anthropic key may choose Haiku, or Sonnet, which
+     * only such a key calls and which costs 2 and 10 (point 53-7-1): with the same contract and the claude prompt, and no
+     * thinking before it answers.
      */
     @Test
     void theJpPackRoutesCustomerChatToOpenAisModelThenToClaudeThenToOpenAisFallback() throws IOException {
@@ -128,12 +132,15 @@ class RegionPacksTest {
                         Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(new BigDecimal("0.1"), new BigDecimal("0.5")),
                         Set.of(ModelSpec.Payer.PLATFORM, ModelSpec.Payer.TENANT)),
                 GPT_FALLBACK, new ModelSpec(GPT_FALLBACK, "openai", "gpt", "global", 30, false, DataClass.INTERNAL,
-                        Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(new BigDecimal("0.2"), new BigDecimal("1.2")))));
+                        Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(new BigDecimal("0.2"), new BigDecimal("1.2"))),
+                SONNET, new ModelSpec(SONNET, "anthropic", "claude", "global", 30, false, DataClass.INTERNAL,
+                        Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(new BigDecimal("2"), new BigDecimal("10")),
+                        Set.of(ModelSpec.Payer.TENANT))));
         assertThat(jp.options()).isEqualTo(Map.of(GPT, options, CLAUDE, Map.of("max_tokens", 1024, "thinking", "disabled"),
-                GPT_FALLBACK, options));
+                GPT_FALLBACK, options, SONNET, Map.of("max_tokens", 1024, "thinking", "between_tools")));
         assertThat(jp.routes()).isEqualTo(Map.of("customer_chat", new Route(List.of(GPT, CLAUDE, GPT_FALLBACK),
-                Duration.ofSeconds(120), Duration.ofSeconds(10), CheckMode.SENTENCE,
-                Map.of(GPT, gpt, CLAUDE, claude, GPT_FALLBACK, gpt))));
+                List.of(CLAUDE, SONNET), Duration.ofSeconds(120), Duration.ofSeconds(10), CheckMode.SENTENCE,
+                Map.of(GPT, gpt, CLAUDE, claude, GPT_FALLBACK, gpt, SONNET, claude))));
         assertThat(jp.policy()).isEqualTo(new RegionPack.Policy(Set.of("customer_chat"), RegionPack.AiDisclosure.REQUIRED,
                 ZoneId.of("Asia/Tokyo")));
     }
@@ -141,7 +148,8 @@ class RegionPacksTest {
     /**
      * M3-11-2: the dev pack, which tests and the dev server run, is jp's with the stand-in models added and every route on
      * them, so that what the tests see of the models' contracts, the routes' time limits and checks, and the policy is
-     * jp's. Each route goes to fake first, and to fake/backup as its fallback (M3-12-1).
+     * jp's. Each route goes to fake first, and to fake/backup as its fallback (M3-12-1). An application may choose what it
+     * may in jp, since only a tenant's key calls those models (point 53-7-1).
      */
     @Test
     void theDevPackIsJpsWithItsRoutesOnTheStandInModels() throws IOException {
@@ -158,8 +166,10 @@ class RegionPacksTest {
         for (Map.Entry<String, Route> route : jp.routes().entrySet()) {
             String task = route.getKey();
             Prompt fake = new Prompt(task + "/fake/v1", Files.readString(PROMPTS.resolve(task + "/fake/v1.txt")));
-            assertThat(dev.routes().get(task)).isEqualTo(new Route(List.of("fake", "fake/backup"), route.getValue().timeout(),
-                    route.getValue().silence(), route.getValue().checks(), Map.of("fake", fake, "fake/backup", fake)));
+            Map<String, Prompt> prompts = new HashMap<>(Map.of("fake", fake, "fake/backup", fake));
+            route.getValue().choices().forEach(choice -> prompts.put(choice, route.getValue().prompts().get(choice)));
+            assertThat(dev.routes().get(task)).isEqualTo(new Route(List.of("fake", "fake/backup"), route.getValue().choices(),
+                    route.getValue().timeout(), route.getValue().silence(), route.getValue().checks(), prompts));
         }
     }
 
@@ -224,6 +234,9 @@ class RegionPacksTest {
                 new Route(List.of(GPT_FALLBACK), Duration.ofSeconds(120), Duration.ofSeconds(10), CheckMode.SENTENCE,
                         Map.of(GPT_FALLBACK, gpt))));
         assertThat(jp.withOnly(GPT).routes().get("customer_chat").models()).containsExactly(GPT);
+        assertThat(jp.withOnly(SONNET).routes()).as("a model to choose, which the platform does not answer with")
+                .isEqualTo(Map.of("customer_chat", new Route(List.of(SONNET), Duration.ofSeconds(120),
+                        Duration.ofSeconds(10).dividedBy(3), CheckMode.SENTENCE, Map.of(SONNET, claude))));
         assertThat(jp).isEqualTo(RegionPacks.read("jp"));
     }
 
@@ -300,8 +313,8 @@ class RegionPacksTest {
 
     /**
      * ADR-0002: the pack says whose keys may call a model, platform, tenant or both, and without a word only the
-     * platform's may. A model only tenants' keys call stays out of the routes, which the platform answers with; jp lets
-     * tenants bring their own key for Claude alone, so far.
+     * platform's may. A model only tenants' keys call stays out of the models of the routes, which the platform answers
+     * with; jp lets tenants bring their own key for Claude alone, so far.
      */
     @Test
     void thePackSaysWhoseKeysMayCallAModel() {
@@ -316,7 +329,28 @@ class RegionPacksTest {
                 .containsExactly(ModelSpec.Payer.PLATFORM);
         assertThat(RegionPacks.read("jp").models().entrySet().stream()
                 .filter(model -> model.getValue().paidBy().contains(ModelSpec.Payer.TENANT)).map(Map.Entry::getKey))
-                .containsExactly(CLAUDE);
+                .containsExactlyInAnyOrder(CLAUDE, SONNET);
+    }
+
+    /**
+     * Point 53-7-1: a route may name the models that an application with its own key may choose, in the order they are
+     * shown to it: models that a tenant may pay for, whether the platform answers with them or not. Each has the prompt of
+     * its family, which may be no other model's.
+     */
+    @Test
+    void aRouteNamesTheModelsAnApplicationMayChoose() {
+        String claude = ANTHROPIC.replace("models:\n", "");
+        String models = MODELS + claude + "    paid_by: [tenant]\n" + claude.replace("claude-test", "claude-b") + "    paid_by: [platform, tenant]\n";
+        String routes = ROUTES.replace("    models: [fake]\n", "    models: [fake]\n    choices: [anthropic/claude-test, anthropic/claude-b]\n")
+                + "      claude: { version: customer_chat/claude/v1 }\n";
+
+        Route route = RegionPacks.parse("test", models, routes, POLICY).routes().get("customer_chat");
+
+        assertThat(route.models()).containsExactly("fake");
+        assertThat(route.choices()).containsExactly("anthropic/claude-test", "anthropic/claude-b");
+        assertThat(route.prompts()).containsOnlyKeys("fake", "anthropic/claude-test", "anthropic/claude-b");
+        assertThat(route.prompts().get("anthropic/claude-test").id()).isEqualTo("customer_chat/claude/v1");
+        assertThat(RegionPacks.parse("test", MODELS, ROUTES, POLICY).routes().get("customer_chat").choices()).isEmpty();
     }
 
     /**
@@ -337,8 +371,8 @@ class RegionPacksTest {
                 Map.entry("anthropic", List.of("anthropic/claude-b", "anthropic/claude-test")));
         assertThat(pack.tenantKeyProviders()).containsExactly("anthropic");
         assertThat(RegionPacks.parse("test", MODELS, ROUTES, POLICY).tenantKeyModels()).isEmpty();
-        assertThat(RegionPacks.read("jp").tenantKeyModels()).containsExactly(Map.entry("anthropic", List.of(CLAUDE)));
-        assertThat(RegionPacks.read("dev").tenantKeyModels()).containsExactly(Map.entry("anthropic", List.of(CLAUDE)));
+        assertThat(RegionPacks.read("jp").tenantKeyModels()).containsExactly(Map.entry("anthropic", List.of(CLAUDE, SONNET)));
+        assertThat(RegionPacks.read("dev").tenantKeyModels()).containsExactly(Map.entry("anthropic", List.of(CLAUDE, SONNET)));
     }
 
     /** Each mistake is refused with the file and the model or the task, so the operator knows what to fix. */
@@ -502,6 +536,20 @@ class RegionPacksTest {
                         + " anthropic_jp/claude-test: the adapter anthropic calls a model whose id is a deployment and a model, the"
                         + " deployment in lower-case letters, digits and -, since its settings are named after it, not"
                         + " anthropic_jp/claude-test"),
+                arguments(MODELS, ROUTES.replace("[fake]\n", "[fake]\n    choices: [ghost]\n"), POLICY, routes + ": the route of"
+                        + " customer_chat lets an application choose the model ghost, which models.yaml does not have"),
+                arguments(MODELS, ROUTES.replace("[fake]\n", "[fake]\n    choices: [fake]\n"), POLICY, routes + ": the route of"
+                        + " customer_chat lets an application choose the model fake, whose paid_by leaves the tenant out, so an"
+                        + " application's own key may not call it"),
+                arguments(MODELS + "    paid_by: [platform, tenant]\n", ROUTES.replace("[fake]\n", "[fake]\n    choices: [fake, fake]\n"),
+                        POLICY, routes + ": the route of customer_chat lets an application choose the model fake twice"),
+                arguments(MODELS, ROUTES.replace("[fake]\n", "[fake]\n    choices: []\n"), POLICY,
+                        routes + ": the route of customer_chat: choices must be a list of at least one item"),
+                arguments(MODELS, ROUTES.replace("[fake]\n", "[fake]\n    choices: fake\n"), POLICY,
+                        routes + ": the route of customer_chat: choices must be a list of at least one item"),
+                arguments(MODELS + ANTHROPIC.replace("models:\n", "") + "    paid_by: [tenant]\n",
+                        ROUTES.replace("[fake]\n", "[fake]\n    choices: [anthropic/claude-test]\n"), POLICY,
+                        routes + ": the route of customer_chat needs a prompt for the family claude"),
                 arguments(MODELS + "    paid_by: [platform, bank]\n", ROUTES, POLICY,
                         models + ": the model fake: paid_by lists platform, tenant or both, not bank"),
                 arguments(MODELS + "    paid_by: [tenant, tenant]\n", ROUTES, POLICY, models + ": the model fake: paid_by lists tenant twice"),

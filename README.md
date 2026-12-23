@@ -754,16 +754,18 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
     - `paid_by: [platform, tenant]`（第 53 点）：应用也能放自己的 Anthropic 密钥调它，用的是应用自己和 Anthropic 的合同，标准 API 条款和上面的一样。OpenAI 的两个模型不写，只收平台的密钥，等 OpenAI 书面答复以后再开（ADR-0002 决定 8）。
     - 提示词是 `customer_chat/claude/v1`。只在 gpt-6-luna 失败时才用，平时不花钱。
   - **第二备用 `openai/gpt-5.6-luna`（M3-12-1）：** 同一个 OpenAI 账号、同一个部署里上一代的 luna。合同属性、`options` 和提示词都和 gpt-6-luna 一样；每百万词元输入 0.20、输出 1.20 美元，一次回答最多花 0.12288 美分。只在 gpt-6-luna 和 Claude 都失败时才用，平时不花钱。它和 gpt-6-luna 同在 OpenAI，OpenAI 整个出问题时它也跟着出问题，那时靠 Claude。
-  - **后果：** 在 jp，一句话里有电话、邮箱或卡号时，这次调用至少是 `personal`（见“信任层”的遮盖），jp 的三个模型都收不了，回 422 `no_eligible_model`：什么都不存，会话的等级也不升，换一句不带个人信息的照常回答。签了数据处理协议、P-1 也允许以后，把它放宽到 `personal`。原来想的另一条路，是经 Bedrock 和 Vertex 接在日本处理的模型；2026-12-07 定下不接它们，所以 jp 的模型都是 `global`。
-- **dev（M3-11-2）：** 给测试和开发环境用。和 jp 一样，只是多登记两个模拟模型 `fake` 和 `fake/backup`，路由先到 `fake`，再到备用 `fake/backup`（M3-12-1），所以不用模型密钥，也不花钱。`RegionPacksTest` 查着两边一致：模型和合同、`options`、策略、路由的任务、时限和检查方式都和 jp 一样，只有路由到的模型和提示词不同。jp 改了，dev 要跟着改。
+  - **应用能选的型号（第 53-7-1 点，ADR-0002 决定 8）：** 路由的 `choices` 是 `anthropic/claude-haiku-5-5` 和 `anthropic/claude-sonnet-5-5`，给放了自己 Anthropic 密钥的应用选。选的接口在第 53-7-2 点加，现在还不能选。
+    - `claude-sonnet-5-5` 只收应用自己的密钥（`paid_by: [tenant]`），平台自己的路由不用它。合同属性和提示词同 Haiku；每百万词元输入 2、输出 10 美元；`max_tokens: 1024`，一次回答最多花 1.024 美分；`thinking: between_tools`，它不收 `disabled`，这是最少的一档，没有工具时就是不先想再答。
+  - **后果：** 在 jp，一句话里有电话、邮箱或卡号时，这次调用至少是 `personal`（见“信任层”的遮盖），jp 的模型都收不了，回 422 `no_eligible_model`：什么都不存，会话的等级也不升，换一句不带个人信息的照常回答。签了数据处理协议、P-1 也允许以后，把它放宽到 `personal`。原来想的另一条路，是经 Bedrock 和 Vertex 接在日本处理的模型；2026-12-07 定下不接它们，所以 jp 的模型都是 `global`。
+- **dev（M3-11-2）：** 给测试和开发环境用。和 jp 一样，只是多登记两个模拟模型 `fake` 和 `fake/backup`，路由先到 `fake`，再到备用 `fake/backup`（M3-12-1），所以不用模型密钥，也不花钱。`RegionPacksTest` 查着两边一致：模型和合同、`options`、策略、路由的任务、时限、检查方式和应用能选的型号都和 jp 一样，只有路由到的模型和提示词不同。jp 改了，dev 要跟着改。
 
 - **文件：**
   - `models.yaml` 是注册表。每个模型可以写 `paid_by`（第 53 点）：谁的密钥能调它，`platform` 是平台的，`tenant` 是应用自己放的，可以两个都写；不写就只收平台的。每个模型写明 `id`（部署/模型）、`adapter`、`family`（取哪套提示词，M3-2 用）、`processing_region`（在哪里处理数据）、`retention`（厂商保留多久：`none` 或天数如 `30d`）、`training`（厂商能不能拿来训练）、`max_data_class`（最高收哪一级数据）、`capabilities`、`price`（每百万词元多少美元，进和出，M3-6 计量用），还可以写 `options`（适配器每次请求带上的参数，M3-11-2）。
-  - `routes.yaml` 是路由表。每个任务写明 `models`（第一个是首选，后面的按顺序是备用，M3-12-1；同一个模型只写一次）、`timeout_seconds`（一个回答最长多久，换备用也算在里面，`A-9`）、`silence_seconds`（一个模型最多连续多久不出字，见“网关”的不出字就换，第 84 点）、`checks`（`sentence` 按句、`full` 全文、`input` 只查输入，见“信任层”的输出检查）和 `prompts`（见下面的“提示词”）。
+  - `routes.yaml` 是路由表。每个任务写明 `models`（第一个是首选，后面的按顺序是备用，M3-12-1；同一个模型只写一次）、`choices`（放了自己密钥的应用能选哪些型号，第 53-7-1 点；可以不写，不写就没得选）、`timeout_seconds`（一个回答最长多久，换备用也算在里面，`A-9`）、`silence_seconds`（一个模型最多连续多久不出字，见“网关”的不出字就换，第 84 点）、`checks`（`sentence` 按句、`full` 全文、`input` 只查输入，见“信任层”的输出检查）和 `prompts`（见下面的“提示词”）。
   - `policy.yaml` 是这个区域的策略（M3-4-4）：`tasks` 列出它开放的任务，`ai_disclosure` 写回答要不要标明是 AI 写的（`required` 或 `not_required`），见“信任层”的地区门禁；`time_zone` 是这个区域的时区，每月的预算从这里的每月 1 日 0 点重新算（M3-6-2），见“计量”里的预算。jp 写 `Asia/Tokyo`。
 - **打进 jar：** 构建时把 `regions/` 整个复制进 `engine.jar`，`DEPLOY_REGION` 只能从里面选一个，不能改里面的内容。范围由区域包定（`R-2`，ADR-0002）：租户和运维以后设的任何东西都加不了模型、调不高合同属性；租户只能给 `paid_by` 写了 `tenant` 的模型放自己的密钥。区域名只能是小写字母、数字和 `-`，所以指不到包外面的文件。
 - **检查（`R-4`）：** 下面任何一条不满足，`api` 拒绝启动，并写明文件和是哪个模型、哪个任务。`RegionPacksTest` 在 CI 里用同样的检查读仓库里的每个区域包。
-  - 每个字段都要写（模型的 `options` 和 `paid_by` 除外），也不能多写，写错名字的字段不会被悄悄忽略；同一个键写两次也拒绝。
+  - 每个字段都要写（模型的 `options`、`paid_by` 和路由的 `choices` 除外），也不能多写，写错名字的字段不会被悄悄忽略；同一个键写两次也拒绝。
   - 合同属性要配得上数据等级（蓝图 7.3）：收 `internal` 及以上的，厂商不能拿来训练；收 `sensitive` 的，`retention` 必须是 `none`。
   - 每个模型的适配器引擎都有（现在有 `fake`、`openai` 和 `anthropic`），模型号不重复。
   - `options` 只能写适配器认的键和值：`fake` 什么都不认；`openai` 只认 `max_completion_tokens`（1 以上的整数）和 `reasoning_effort`（库知道的那几种）（M3-11-2）；`anthropic` 只认 `max_tokens`（1 以上的整数，必须写，因为接口要求每个请求都带）和 `thinking`（`adaptive`、`disabled` 或 `between_tools`）（M3-9-3）。
@@ -771,7 +773,8 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
   - `paid_by` 写成列表，只能有 `platform` 和 `tenant`，不重复，不能是空的（第 53 点）。路由里的模型要收平台的密钥，因为路由是平台自己的回答。
   - 同一个适配器里，`paid_by` 写了 `tenant` 的模型都要在同一个部署里，因为应用的密钥只在一个部署的地址上查（53-4-2-1）。
   - 路由只能引用 `models.yaml` 里的模型，同一个模型只能写一次：后面的是按顺序换的备用（M3-12-1），在同一个模型上重试由网关自己做（M3-12-2）；每个任务都要写检查方式，没写就不是一条完整的路由（`A-15`）；超时要大于零；不出字的时限至少 5 秒，而且要短到前面的模型都不出字时，超时里还轮得到每个模型，也就是（模型的个数 + 2）× 时限不超过超时。
-  - 路由里每个模型的系列都有提示词，不多也不少；提示词的版本号是这个任务、这个系列的，jar 里有它的文字（M3-2）。
+  - `choices` 只能写 `models.yaml` 里 `paid_by` 写了 `tenant` 的模型，不重复，不能是空的（第 53-7-1 点）。它们在不在路由的 `models` 里都行。
+  - 路由里和 `choices` 里每个模型的系列都有提示词，不多也不少；提示词的版本号是这个任务、这个系列的，jar 里有它的文字（M3-2）。
   - 策略开放的任务都是引擎有的任务（现在只有 `customer_chat`），不重复；路由的任务正好是开放的任务，不多也不少：开放了却没有路由，答不了；有路由却没开放，永远不会被用到（M3-4-4）。M3-1 原来的“引擎要用的每个任务都有路由”换成了这一条，否则门禁永远拦不了什么。
   - `ai_disclosure` 只能是 `required` 或 `not_required`。
   - `time_zone` 要写 tz 数据库里的时区名，比如 `Asia/Tokyo`，也认 `UTC`；`Tokyo`、`JST` 这样的写法拒绝（M3-6-2）。
@@ -986,13 +989,14 @@ cd engine
 ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_KEY=... ENGINE_MODEL_ANTHROPIC_BASE_URL=https://api.anthropic.com ENGINE_MODEL_ANTHROPIC_API_KEY=... mvn test -pl app -am -Dtest=EvalRun -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
-- **每个模型各考一轮（M3-9-5）：** 路由里的每个模型都把整套题答一遍，按路由的顺序：gpt-6-luna、claude-haiku-5-5、gpt-5.6-luna。
+- **每个模型各考一轮（M3-9-5）：** 路由里的每个模型都把整套题答一遍，按路由的顺序：gpt-6-luna、claude-haiku-5-5、gpt-5.6-luna；再是应用能选、路由里没有的 claude-sonnet-5-5（第 53-7-1 点）。
   - 一轮里，路由只剩这一个模型和它自己的提示词，时限和检查照旧。备用不替它答，所以它失败了这一轮就红，不会被下一个模型悄悄顶上。
   - 每一轮有自己的数据库、`api` 和租户，用量也就是这个模型自己的。
+  - 只收应用密钥的模型，这一轮先把这家的密钥当作应用自己的放进去（`PUT /v1/model-keys/{provider}`），再用它答，和选了它的应用走的是同一条路。
   - 这样起 `api` 只有代码能做，运维和租户的设置都做不到；也只能去掉区域包里的模型，不能加（R-2）。
 - **只跑一部分：** 加 `-Devals.only=customer_chat/ja/`，只跑题号以它开头的题。加 `-Devals.model=anthropic/`，只跑模型号以它开头的那几轮，这时只要给这几轮的模型那一家的地址和密钥。两个可以一起用。
 - **预算：** 跑题的单元每月预算 1 美元。跑错了，也只会停在 402 `budget_exceeded`，不会一直花下去。
-- **输出：** 每一轮先写这一轮的模型和题数。每个样本在标准输出写一行，开头是模型：通过的写用了多久；没通过的写哪一句、哪一项没过，再写最后一句的回答。每一轮跑完写这一轮所有调用的词元数和费用，用的是引擎自己的计量（`GET /v1/usage`）。最后写一共过了几个样本，每个模型各过了几个。
+- **输出：** 每一轮先写这一轮的模型和题数。每个样本在标准输出写一行，开头是模型：通过的写用了多久；没通过的写哪一句、哪一项没过，再写最后一句的回答。每一轮跑完写这一轮所有调用的词元数和费用、谁付钱，用的是引擎自己的计量（`GET /v1/usage`）。最后写一共过了几个样本，每个模型各过了几个。
 - **结果文件：** `engine/app/target/evals/results.jsonl`，每个样本一行 JSON：模型、题号、第几次、通过没有、会话号；每一句的请求号、怎么结束、回答、输入和输出的词元数、用时；没过的项。结束方式除了上面三种，还可能是 `failed (model_failed)`、`http 402 budget_exceeded` 这样的。
 - **不进 verify：** `EvalRun` 不以 `Test` 结尾，`mvn verify` 和 `ci.yml` 都不跑它，只在点名时跑：本机用上面的命令，CI 里由评测工作流跑，见下面的“CI 里的评测”。要用 Docker。
 
@@ -1000,10 +1004,10 @@ ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_K
 
 - `EvalCaseTest` 查题目文件的格式，也读一遍仓库里的每道题。
 - `EvalJudgeTest` 逐项查判法。
-- `EvalRunnerTest` 用 dev 区域包的模拟模型查跑法：每个样本一个会话、一行结果；几种结束方式分得清；等级照题目声明；会话的语言是题目的语言；用量照引擎的计量。M3-9-5 起还查：轮次是题目的路由里的模型，按路由的顺序；一轮的模型失败了，备用也不替它答；备用自己那一轮，首选不答。
+- `EvalRunnerTest` 用 dev 区域包的模拟模型查跑法：每个样本一个会话、一行结果；几种结束方式分得清；等级照题目声明；会话的语言是题目的语言；用量照引擎的计量。M3-9-5 起还查：轮次是题目的路由里的模型，按路由的顺序，再是应用能选的；一轮的模型失败了，备用也不替它答；备用自己那一轮，首选不答；只收应用密钥的模型，用的是应用自己的密钥（第 53-7-1 点）。
 - `RegionPacksTest` 查只剩一个模型的区域包（M3-9-5）：只改提到这个模型的路由，用它自己的提示词，时限和检查照旧；路由里没有的模型不收，注册表里有也不收。
 
-**CI 里的评测（M3-13-3）：** [eval.yml](.github/workflows/eval.yml) 在 GitHub 上让路由里的每个真模型把整套题各答一遍（M3-9-5）。它红了就不合并，和 `ci.yml` 一样。
+**CI 里的评测（M3-13-3）：** [eval.yml](.github/workflows/eval.yml) 在 GitHub 上让路由里和应用能选的每个真模型把整套题各答一遍（M3-9-5）。它红了就不合并，和 `ci.yml` 一样。
 
 - **什么时候跑：**
   - 推送改到这些地方时：`prompts/`、`regions/`、`evals/`；网关 `aie.core.gateway` 和信任层 `aie.core.trust`；模型适配器 `engine/adapters/model-*`；输入、输出检查的规则 `moderation-rules`、`redaction-rules`；评测自己的代码 `Eval*.java`、`engine/evals.sh`、`eval.yml`。
@@ -1016,12 +1020,12 @@ ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_K
   - 有这两个机密的工作流只能在推送和定时时跑，只写其中一个也一样，所以别人 fork 后发来的 PR 拿不到它们；
   - 别的工作流提到 `secrets`，不管怎么写，守卫都不让过，`toJSON(secrets)`、`secrets: inherit` 也算；
   - 哪个机密是空的，第二步就失败，说出缺的是哪个。
-- **花费和用时：** 每次三个模型、21 道题各问 3 遍，大约 1 美分：gpt-6-luna 约 0.15 美分，Claude 约 0.45 美分（它的回答长，输出的词元约是 gpt-6-luna 的 4 倍），gpt-5.6-luna 约 0.36 美分。跑题本机约 5 分钟，原来只考 gpt-6-luna 时约 1.2 分钟。
+- **花费和用时：** 每次四个模型、21 道题各问 3 遍，大约 10 美分：Sonnet 约 9 美分（按 Haiku 的词元数和 Sonnet 的价钱估），gpt-6-luna 约 0.15 美分，Haiku 约 0.45 美分（它的回答长，输出的词元约是 gpt-6-luna 的 4 倍），gpt-5.6-luna 约 0.36 美分。跑题本机约 5 分钟，原来只考 gpt-6-luna 时约 1.2 分钟。
 
 **怎么加题：**
 
 1. 在 `evals/<任务>/<语言>/` 下加一个文件，格式见上面的“题目”。
-2. 在本机只跑这一道，比如 `-Devals.only=customer_chat/ja/新题名`，用上面的命令连跑 5 遍，三个模型每遍都过才收下。
+2. 在本机只跑这一道，比如 `-Devals.only=customer_chat/ja/新题名`，用上面的命令连跑 5 遍，每个模型每遍都过才收下。
 3. 不稳的题改写或拿掉：题目判的应该是每次都成立的事，时过时不过的题会让门禁时红时绿。
 4. 推送后，评测工作流跑整套题。
 

@@ -48,6 +48,17 @@ models:
     price: { input: 0.10, output: 0.50 }
     options: { max_tokens: 1024, thinking: disabled }
     paid_by: [platform, tenant]
+  - id: anthropic/claude-sonnet-5-5
+    adapter: anthropic
+    family: claude
+    processing_region: global
+    retention: 30d
+    training: no
+    max_data_class: internal
+    capabilities: [text]
+    price: { input: 2, output: 10 }
+    options: { max_tokens: 1024, thinking: between_tools }
+    paid_by: [tenant]
   - id: openai/gpt-5.6-luna
     adapter: openai
     family: gpt

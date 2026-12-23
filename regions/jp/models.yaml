@@ -52,6 +52,21 @@ models:
     # contract with Anthropic, which holds to the same standard terms as above. OpenAI's models stay with the platform's key
     # until OpenAI says in writing that its customers may hand their keys to a platform.
     paid_by: [platform, tenant]
+  # Only for an application that brings its own Anthropic key and chooses it (ADR-0002, point 53-7-1): the platform's
+  # routes leave it out, and the platform's key never calls it. Its contract is claude-haiku-5-5's, for the same reasons.
+  - id: anthropic/claude-sonnet-5-5
+    adapter: anthropic
+    family: claude
+    processing_region: global
+    retention: 30d
+    training: no
+    max_data_class: internal
+    capabilities: [text]
+    price: { input: 2, output: 10 }
+    # An answer of 1024 tokens at most, which costs 1.024 US cents. It refuses thinking: disabled; between_tools is the
+    # least it takes, and as it is given no tools, it does not think before it answers.
+    options: { max_tokens: 1024, thinking: between_tools }
+    paid_by: [tenant]
   # The second fallback of customer chat (M3-12-1): OpenAI's luna model of the generation before, under the same account,
   # so the same contract. It costs 2 to 2.4 times as much, and answers only when gpt-6-luna and claude-haiku-5-5 fail
   # first. Being OpenAI's too, it does not help when OpenAI's API as a whole fails; claude-haiku-5-5 does.

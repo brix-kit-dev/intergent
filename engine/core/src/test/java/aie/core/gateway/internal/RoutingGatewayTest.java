@@ -1444,6 +1444,29 @@ class RoutingGatewayTest {
         }
     }
 
+    /**
+     * Point 53-7-1: a route may name models that an application which brings its own key may choose, each once, whether the
+     * platform answers with them too or not, and each with its prompt. Without any there is nothing to choose.
+     */
+    @Test
+    void aRouteMayNameModelsToChooseFromEachWithItsPrompt() {
+        Route route = new Route(List.of("m", "n"), List.of("n", "own"), MINUTE, Duration.ofSeconds(10), CheckMode.SENTENCE,
+                prompts(List.of("m", "n", "own")));
+
+        assertThat(route.models()).containsExactly("m", "n");
+        assertThat(route.choices()).containsExactly("n", "own");
+        assertThat(new Route(List.of("m"), MINUTE, CheckMode.SENTENCE, prompts(List.of("m"))).choices()).isEmpty();
+        assertThat(new Route(List.of("m"), MINUTE, Duration.ofSeconds(1), CheckMode.SENTENCE, prompts(List.of("m"))).choices()).isEmpty();
+        assertThatThrownBy(() -> new Route(List.of("m"), List.of("n", "n"), MINUTE, Duration.ofSeconds(10), CheckMode.SENTENCE,
+                prompts(List.of("m", "n")))).hasMessage("A route names each model to choose from once, not [n, n]");
+        assertThatThrownBy(() -> new Route(List.of("m"), null, MINUTE, Duration.ofSeconds(10), CheckMode.SENTENCE, prompts(List.of("m"))))
+                .hasMessage("A route names each model to choose from once, not null");
+        assertThatThrownBy(() -> new Route(List.of("m"), Arrays.asList("n", null), MINUTE, Duration.ofSeconds(10), CheckMode.SENTENCE,
+                prompts(List.of("m", "n")))).hasMessage("A route names each model to choose from once, not [n, null]");
+        assertThatThrownBy(() -> new Route(List.of("m"), List.of("n"), MINUTE, Duration.ofSeconds(10), CheckMode.SENTENCE, prompts(List.of("m"))))
+                .hasMessageStartingWith("A route needs a prompt for each of its models [m, n] and no other");
+    }
+
     /** M3-2: a route keeps its own copy, so changing the map it was given changes nothing. */
     @Test
     void aRouteKeepsItsOwnPrompts() {

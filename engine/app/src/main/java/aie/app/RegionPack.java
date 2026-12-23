@@ -67,20 +67,25 @@ record RegionPack(String region, Map<String, ModelSpec> models, Map<String, Map<
     }
 
     /**
-     * This pack with every route that names the model cut down to that model alone, with its prompt, time limit and
-     * checks, and as long a silence as it may have in the whole route, and its other routes as they are (M3-9-5). The eval run asks each model of a route the cases this way, so
-     * that no fallback answers for it. It can only leave out models the pack routes to, never add one or change what a
-     * model's contract allows (R-2).
+     * This pack with every route that names the model, to answer or to choose, cut down to that model alone, with its
+     * prompt, time limit and checks, nothing to choose, and as long a silence as it may have in the whole route, and its
+     * other routes as they are (M3-9-5, point 53-7-1). The eval run asks each model of a route the cases this way, so that
+     * no fallback answers for it. It can only leave out models the pack routes to, never add one or change what a model's
+     * contract allows (R-2): one that only a tenant may pay for is called with an application's own key.
      *
      * @throws IllegalArgumentException when no route names the model
      */
     RegionPack withOnly(String model) {
-        if (routes.values().stream().noneMatch(route -> route.models().contains(model))) {
+        if (routes.values().stream().noneMatch(route -> names(route, model))) {
             throw new IllegalArgumentException("No route of the region pack " + region + " names the model " + model);
         }
         Map<String, Route> cut = new HashMap<>();
-        routes.forEach((task, route) -> cut.put(task, route.models().contains(model) ? route.withOnly(model) : route));
+        routes.forEach((task, route) -> cut.put(task, names(route, model) ? route.withOnly(model) : route));
         return new RegionPack(region, models, options, cut, policy);
+    }
+
+    private static boolean names(Route route, String model) {
+        return route.models().contains(model) || route.choices().contains(model);
     }
 
     /**

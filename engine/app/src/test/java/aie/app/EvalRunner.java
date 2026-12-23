@@ -1,7 +1,11 @@
 package aie.app;
 
+import static java.nio.charset.StandardCharsets.US_ASCII;
+
+import aie.adapters.secretsenv.EnvironmentSecrets;
 import aie.adapters.storepg.PgRuntime;
 import aie.adapters.storepg.TestDatabase;
+import aie.core.gateway.api.ModelSpec;
 import aie.core.gateway.internal.Prompt;
 import aie.core.gateway.internal.Route;
 import aie.core.tenancy.api.Provisioning;
@@ -9,6 +13,7 @@ import aie.core.tenancy.internal.DatabaseProvisioning;
 import aie.http.api.model.Conversation;
 import aie.http.api.model.Message;
 import aie.http.api.model.ModelUsage;
+import aie.http.api.model.PayerUsage;
 import aie.http.api.model.Problem;
 import aie.http.api.model.UsageReport;
 import java.io.IOException;
@@ -22,6 +27,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -72,7 +78,8 @@ final class EvalRunner implements AutoCloseable {
     /**
      * An api role of its own, in which one model answers: a database's roles made and migrated, the role started on it
      * with a region pack whose routes that name the model are cut down to it alone, and a tenant with an application and
-     * a key to ask with. The application's default data class is public.
+     * a key to ask with. The application's default data class is public. A model that only tenants pay for is asked with a
+     * key of the application's own, which it places first, as one that chose the model has (point 53-7-1).
      *
      * @param context the role, which {@link #close} stops
      * @param address where it serves
@@ -112,10 +119,32 @@ final class EvalRunner implements AutoCloseable {
                         TestDatabase.APP_PASSWORD));
                 String tenant = provisioning.createTenant("jp1", null);
                 String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "public")).key();
-                return new Api(context, URI.create("http://127.0.0.1:" + port + "/"), key, model);
-            } catch (RuntimeException e) {
+                Api api = new Api(context, URI.create("http://127.0.0.1:" + port + "/"), key, model);
+                ModelSpec spec = RegionPacks.read(region).models().get(model);
+                if (!spec.paidBy().contains(ModelSpec.Payer.PLATFORM)) {
+                    api.placeModelKey(spec.adapter(), RoleSettings.read(args.toArray(String[]::new)));
+                }
+                return api;
+            } catch (IOException | InterruptedException | RuntimeException e) {
                 context.close();
                 throw e;
+            }
+        }
+
+        /** Places the key of the model's deployment, which the role was started with, as the application's own. */
+        private void placeModelKey(String provider, RoleSettings settings) throws IOException, InterruptedException {
+            String deployment = RegionPack.deployment(model).replace('-', '_');
+            byte[] own = new EnvironmentSecrets(settings::optional).secret("engine.model." + deployment + ".api.key").orElseThrow();
+            HttpRequest place = HttpRequest.newBuilder(address.resolve("v1/model-keys/" + provider)).timeout(WAIT)
+                    .header("Authorization", "Bearer " + key).header("Content-Type", "application/json")
+                    .PUT(BodyPublishers.ofString(JSON.writeValueAsString(Map.of("api_key", new String(own, US_ASCII).strip(),
+                            "attestation_version", ModelKeysControllerTest.ATTESTATION_VERSION)))).build();
+            try (HttpClient http = HttpClient.newHttpClient()) {
+                HttpResponse<String> placed = http.send(place, HttpResponse.BodyHandlers.ofString());
+                if (placed.statusCode() != 200) {
+                    throw new IllegalStateException("The application's own key was not placed: " + placed.statusCode() + " "
+                            + placed.body());
+                }
             }
         }
 
@@ -144,9 +173,10 @@ final class EvalRunner implements AutoCloseable {
     }
 
     /**
-     * The rounds of a run (M3-9-5): one for each model of the routes of the cases' tasks, in the routes' order, each with
-     * the cases of the tasks whose routes name it. So every model that may answer a task answers its cases, the
-     * fallbacks too, and none of them stands in for another.
+     * The rounds of a run (M3-9-5): one for each model of the routes of the cases' tasks, in the routes' order, and then for
+     * each that an application may choose instead and that had none (point 53-7-1), each with the cases of the tasks whose
+     * routes name it. So every model that may answer a task answers its cases, the fallbacks too, and none of them stands
+     * in for another.
      *
      * @throws IllegalArgumentException when the pack routes no task of a case
      */
@@ -158,7 +188,9 @@ final class EvalRunner implements AutoCloseable {
                 throw new IllegalArgumentException("The region pack routes no task " + evalCase.task() + ", which the case "
                         + evalCase.id() + " asks for");
             }
-            for (String model : route.models()) {
+            Set<String> models = new LinkedHashSet<>(route.models());
+            models.addAll(route.choices());
+            for (String model : models) {
                 byModel.computeIfAbsent(model, any -> new ArrayList<>()).add(evalCase);
             }
         }
@@ -293,7 +325,7 @@ final class EvalRunner implements AutoCloseable {
         return new Turn(requestId, ending, "", 0, 0, millis);
     }
 
-    /** What the tenant's calls used and cost this month, by the engine's own metering (M3-6-4). */
+    /** What the tenant's calls used and cost this month, by model and by who pays, by the engine's own metering (M3-6-4). */
     String usage() throws IOException, InterruptedException {
         HttpResponse<String> response = http.send(HttpRequest.newBuilder(api.address().resolve("v1/usage")).timeout(WAIT)
                 .header("Authorization", "Bearer " + api.key()).GET().build(), HttpResponse.BodyHandlers.ofString());
@@ -308,6 +340,11 @@ final class EvalRunner implements AutoCloseable {
             used.append("; ").append(model.getModel()).append(": ").append(model.getInputTokens()).append(" in, ")
                     .append(model.getOutputTokens()).append(" out, ").append(model.getCost().getAmount()).append(' ')
                     .append(model.getCost().getCurrency());
+        }
+        for (PayerUsage payer : report.getByPayer()) {
+            used.append("; paid by ").append(payer.getPaidBy()).append(": ").append(payer.getInputTokens()).append(" in, ")
+                    .append(payer.getOutputTokens()).append(" out, ").append(payer.getCost().getAmount()).append(' ')
+                    .append(payer.getCost().getCurrency());
         }
         return used.toString();
     }
