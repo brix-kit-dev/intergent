@@ -1,6 +1,7 @@
 package aie.http;
 
 import aie.http.api.model.Problem;
+import java.time.Duration;
 import org.jspecify.annotations.Nullable;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -19,7 +20,19 @@ final class Problems {
     /** No page explains each error, so RFC 9457 says to use this type and the status phrase as the title. */
     private static final String TYPE = "about:blank";
 
+    /** How long a caller is asked to wait while the database is busy: it is so for moments, unless it is down. */
+    static final Duration BUSY_RETRY_AFTER = Duration.ofSeconds(5);
+
     private Problems() {
+    }
+
+    /**
+     * A request that found the database busy (point 82): it did nothing, so the same one may come again after Retry-After.
+     */
+    static ResponseEntity<Object> busy() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.set(HttpHeaders.RETRY_AFTER, Long.toString(BUSY_RETRY_AFTER.toSeconds()));
+        return response(HttpStatus.SERVICE_UNAVAILABLE.value(), "The engine is busy, so try again after Retry-After", headers);
     }
 
     static Problem of(int status, @Nullable String detail) {

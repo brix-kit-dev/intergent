@@ -1,5 +1,6 @@
 package aie.http;
 
+import aie.core.DatabaseBusy;
 import jakarta.servlet.http.HttpServletResponse;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -71,7 +72,15 @@ class ProblemAdvice extends ResponseEntityExceptionHandler {
         return internalError(failure);
     }
 
+    /**
+     * A busy database is no fault of the engine's, and under load many requests meet it, so each leaves one line and no
+     * stack trace (point 82).
+     */
     private static ResponseEntity<Object> internalError(Exception failure) {
+        if (DatabaseBusy.causes(failure)) {
+            LOG.warn("The request was turned away, as the database is busy: {}", failure.toString());
+            return Problems.busy();
+        }
         LOG.error("The request failed", failure);
         return Problems.response(HttpStatus.INTERNAL_SERVER_ERROR.value(), null, HttpHeaders.EMPTY);
     }

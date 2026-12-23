@@ -1,5 +1,6 @@
 package aie.http;
 
+import aie.core.DatabaseBusy;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.Applications;
 import aie.core.tenancy.api.EndUsers;
@@ -32,6 +33,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -84,6 +87,10 @@ class ConversationController implements ConversationsApi, StreamsApi {
      * next piece on another, so the ending comes well within it, unless the model has gone quiet.
      */
     static final Duration CANCEL_WAIT = Duration.ofSeconds(5);
+    /** How long an answer that was waited for is tried to be read back while the database is busy (point 82). */
+    private static final Duration READ_BACK = Duration.ofSeconds(10);
+
+    private static final Logger LOG = LoggerFactory.getLogger(ConversationController.class);
 
     private final EndUsers endUsers;
     private final Applications applications;
@@ -356,10 +363,12 @@ class ConversationController implements ConversationsApi, StreamsApi {
         String answer = messageId(messageId);
         Owner caller = caller();
         requireReachable(caller, conversation);
+        Messages.Message before = messages.find(caller, conversation, answer)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         Messages.Message now = switch (answers.cancel(caller, conversation, answer)) {
             case Messages.CancelRequest.NotFound missing -> throw new ResponseStatusException(HttpStatus.NOT_FOUND);
             case Messages.CancelRequest.AlreadyEnded ended -> found(caller, conversation, answer);
-            case Messages.CancelRequest.Recorded recorded -> awaitEnding(caller, conversation, answer);
+            case Messages.CancelRequest.Recorded recorded -> awaitEnding(caller, conversation, before);
         };
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(message(now));
     }
@@ -444,7 +453,18 @@ class ConversationController implements ConversationsApi, StreamsApi {
         if (request.getAttribute(IdempotencyFilter.STREAMING) instanceof IdempotencyFilter.Streaming streaming) {
             response = streaming.start(answer);
         }
-        send(caller, conversationId, answer, 0, eventStream(response));
+        eventStream(response);
+        try {
+            // The question is stored, so the stream starts before the log is read (point 82): a failure from here on breaks
+            // it off, and cannot tell the caller that nothing was done, who has the ID to go on by. A request with an
+            // Idempotency-Key has its answer's ID stored on the key first, for a retry to follow, which may take as long as
+            // work under way may wait for the database.
+            response.getOutputStream().write(EventStream.started(answer));
+            response.flushBuffer();
+        } catch (IOException gone) {
+            return null;
+        }
+        send(caller, conversationId, answer, 1, response);
         return null;
     }
 
@@ -576,7 +596,13 @@ class ConversationController implements ConversationsApi, StreamsApi {
         return full;
     }
 
-    /** Waits for the answer to end, for as long as the wait at most, then reads the answer as it is now. */
+    /**
+     * Waits for the answer to end, for as long as the wait at most, then reads the answer as it is now. The question is
+     * stored, so from here on no failure makes the request look as if it had done nothing (point 82): turned away with 503,
+     * the caller would come again with the same key, be answered twice and pay twice. While the database is busy the read is
+     * tried again, for {@link #READ_BACK}, and no longer than the answer itself was waited for. What cannot be read then
+     * comes back as it was stored, in progress, with the ID to read it by.
+     */
     private Message answered(Owner caller, String conversationId, Answers.Start.Started started) {
         try {
             started.ended().toCompletableFuture().get(wait.toNanos(), TimeUnit.NANOSECONDS);
@@ -588,21 +614,61 @@ class ConversationController implements ConversationsApi, StreamsApi {
             throw new IllegalStateException("The end of an answer does not fail", e);
         }
         String answerId = started.asked().answer().messageId();
-        return message(messages.find(caller, conversationId, answerId)
-                .orElseThrow(() -> new IllegalStateException("Answer " + answerId + " was started, yet it cannot be found")));
+        long trying = Math.min(READ_BACK.toNanos(), wait.toNanos());
+        long asked = System.nanoTime();
+        while (true) {
+            try {
+                return message(messages.find(caller, conversationId, answerId)
+                        .orElseThrow(() -> new IllegalStateException("Answer " + answerId + " was started, yet it cannot be found")));
+            } catch (RuntimeException failure) {
+                boolean busy = DatabaseBusy.causes(failure);
+                if (busy && System.nanoTime() - asked < trying && paused()) {
+                    continue;
+                }
+                if (busy) {
+                    LOG.warn("The answer {} cannot be read back, so its caller gets it in progress: {}", answerId, failure.getMessage());
+                } else {
+                    LOG.error("The answer {} cannot be read back, so its caller gets it in progress", answerId, failure);
+                }
+                return message(started.asked().answer());
+            }
+        }
+    }
+
+    /** Waits as long as a stream does between two looks, and says whether it could: not once the thread is interrupted. */
+    private static boolean paused() {
+        try {
+            Thread.sleep(EventStream.POLL);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     /**
      * Waits for a cancelled answer to end, for as long as the cancel wait at most, and returns it as it is then. It looks
      * every 200 milliseconds, as the event stream does, so an ending is seen as soon after as on any instance. Before each
      * look it looks at the writer's lease too: a writer whose lease has run out has gone, and its answer ends as cancelled
-     * at once, with no tokens known (M2-11-3).
+     * at once, with no tokens known (M2-11-3). The request to cancel is kept, so a look that fails finds nothing new, and
+     * does not make it seem that nothing was done (point 82).
+     *
+     * @param before the answer as it was found before the request to cancel was kept
      */
-    private Messages.Message awaitEnding(Owner caller, String conversationId, String answerId) {
+    private Messages.Message awaitEnding(Owner caller, String conversationId, Messages.Message before) {
+        String answerId = before.messageId();
+        Messages.Message now = before;
         long deadline = System.nanoTime() + CANCEL_WAIT.toNanos();
         while (true) {
-            messages.endIfExpired(caller, conversationId, answerId);
-            Messages.Message now = found(caller, conversationId, answerId);
+            try {
+                messages.endIfExpired(caller, conversationId, answerId);
+                now = found(caller, conversationId, answerId);
+            } catch (RuntimeException failure) {
+                if (!DatabaseBusy.causes(failure)) {
+                    LOG.error("The cancelled answer {} cannot be read, so its caller gets it as it was", answerId, failure);
+                    return now;
+                }
+            }
             long left = deadline - System.nanoTime();
             if (now.status() != Messages.Status.IN_PROGRESS || left <= 0) {
                 return now;
@@ -611,7 +677,7 @@ class ConversationController implements ConversationsApi, StreamsApi {
                 Thread.sleep(Duration.ofNanos(Math.min(left, EventStream.POLL.toNanos())));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return found(caller, conversationId, answerId);
+                return now;
             }
         }
     }

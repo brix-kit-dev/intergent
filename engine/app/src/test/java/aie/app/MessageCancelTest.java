@@ -9,6 +9,7 @@ import aie.http.api.model.Message;
 import aie.http.api.model.Problem;
 import aie.modules.conversation.api.Answers;
 import aie.modules.conversation.api.Messages;
+import aie.ports.DatabaseBusyException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -67,6 +68,12 @@ class MessageCancelTest {
         ANSWERS.events.clear();
         ANSWERS.requested.clear();
         ANSWERS.cancelling = Cancelling.AT_ONCE;
+        messages().findsLeft.set(-1);
+        messages().findFailure = new DatabaseBusyException("No connection came free in time", null);
+    }
+
+    private static TestApi.StandInMessages messages() {
+        return (TestApi.StandInMessages) context.getBean(Messages.class);
     }
 
     /** An answer in conv_1, made the way the outcome says. */
@@ -115,6 +122,47 @@ class MessageCancelTest {
     /** The calls that reached the answers: the ask, then each cancel. */
     private static List<String> cancels() {
         return ANSWERS.calls.stream().filter(call -> call.contains(" cancels ")).toList();
+    }
+
+    /**
+     * Point 82: once the request to cancel is kept, a busy database does not make it look as if nothing had been done: the
+     * answer comes back as it was found before, in progress, and its writer ends it.
+     */
+    @Test
+    void aCancelThatWasKeptIsNeverTurnedAway() throws Exception {
+        String answer = going();
+        messages().findsLeft.set(1);
+
+        Message kept = message(cancel(answer));
+
+        assertThat(kept.getId()).isEqualTo(answer);
+        assertThat(kept.getStatus()).isEqualTo("in_progress");
+        assertThat(cancels()).hasSize(1);
+    }
+
+    /** Nor does any other failure to read the answer then: the request to cancel is kept all the same. */
+    @Test
+    void aCancelThatWasKeptOutlivesAnyFailureToReadTheAnswer() throws Exception {
+        String answer = going();
+        messages().findFailure = new IllegalStateException("The stand-in's database broke");
+        messages().findsLeft.set(1);
+
+        Message kept = message(cancel(answer));
+
+        assertThat(kept.getId() + " " + kept.getStatus()).isEqualTo(answer + " in_progress");
+    }
+
+    /** Before the request is kept, nothing was done, and the caller may come again. */
+    @Test
+    void aBusyDatabaseTurnsACancelAwayBeforeItIsKept() throws Exception {
+        String answer = going();
+        messages().findsLeft.set(0);
+
+        HttpResponse<String> turnedAway = cancel(answer);
+
+        problem(turnedAway, 503, "internal_error");
+        assertThat(turnedAway.headers().firstValue("Retry-After")).contains("5");
+        assertThat(cancels()).isEmpty();
     }
 
     /** The writer ends the answer at once, so the call returns it cancelled, with what it had and its usage. */

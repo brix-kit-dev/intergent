@@ -194,16 +194,18 @@ public final class DatabaseModelKeys implements ModelKeys {
                 caller.applicationId()));
     }
 
+    /** The gateway reads it for an answer it has taken on, so it goes on trying a busy database (point 82). */
     @Override
     public Optional<InUse> read(String tenantId, String applicationId, String provider) {
-        return database.inTenantTx(tenantId, tx -> tx.query(FIND, row -> inUse(tenantId, applicationId, provider, row),
-                applicationId, provider)).stream().findFirst();
+        return database.inTenantTx(tenantId, DatabasePort.UNDER_WAY, tx -> tx.query(FIND,
+                row -> inUse(tenantId, applicationId, provider, row), applicationId, provider)).stream().findFirst();
     }
 
     @Override
     public boolean markRefused(String tenantId, String applicationId, String modelKeyId, int status) {
         Refusal.checkStatus(status);
-        return database.inTenantTx(tenantId, tx -> tx.update(MARK_REFUSED, status, modelKeyId, applicationId) == 1);
+        return database.inTenantTx(tenantId, DatabasePort.UNDER_WAY,
+                tx -> tx.update(MARK_REFUSED, status, modelKeyId, applicationId) == 1);
     }
 
     /** A key in use as its row keeps it: refused, which is not opened, or opened. */

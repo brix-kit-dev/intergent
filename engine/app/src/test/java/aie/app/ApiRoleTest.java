@@ -54,6 +54,8 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.time.Clock;
+import java.sql.Connection;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.YearMonth;
@@ -886,6 +888,85 @@ class ApiRoleTest {
         assertThat(output.getErr().lines().filter(line -> line.startsWith("Startup refused: ")))
                 .hasSize(5).allSatisfy(line -> assertThat(line)
                         .isEqualTo("Startup refused: ENGINE_STREAMS_MAX must be a whole number from 24 to 1000"));
+    }
+
+    /** Holds a whole table, as a migration that is stuck would: every request that reads it waits. It lets go when closed. */
+    private static Connection holdTable(String table) throws Exception {
+        Connection stuck = TestDatabase.admin(DATABASE);
+        stuck.setAutoCommit(false);
+        try (Statement lock = stuck.createStatement()) {
+            lock.execute("LOCK TABLE engine." + table + " IN ACCESS EXCLUSIVE MODE");
+        }
+        return stuck;
+    }
+
+    private static void assertTurnedAway(HttpResponse<String> response, long asked) {
+        assertThat(Duration.ofNanos(System.nanoTime() - asked)).isLessThan(Duration.ofSeconds(6));
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(503);
+        assertThat(response.headers().firstValue("Content-Type")).contains("application/problem+json");
+        assertThat(response.headers().firstValue("Retry-After")).contains("5");
+        Problem problem = JSON.readValue(response.body(), Problem.class);
+        assertThat(problem.getCode()).isEqualTo("internal_error");
+        assertThat(problem.getDetail()).isEqualTo("The engine is busy, so try again after Retry-After");
+    }
+
+    /**
+     * Point 82 on the real api: a request that waits for the database longer than 2 seconds is turned away with 503 and
+     * Retry-After, whether its key was being looked up or its operation was under way. It did nothing, so its
+     * Idempotency-Key is let go, and the same request goes through once the database is free. The log has a line of each
+     * request and no stack trace.
+     */
+    @Test
+    void aBusyDatabaseTurnsRequestsAwaySoonAndTheSameRequestGoesThroughLater(CapturedOutput output) throws Exception {
+        Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
+        String tenant = provisioning.createTenant("jp1", null);
+        String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "internal")).key();
+        String id = JSON.readValue(startConversation(key, "busy-1", "{\"external_user_id\":\"host-user-1\"}").body(),
+                Conversation.class).getId();
+
+        try (Connection stuck = holdTable("tenancy_api_keys")) {
+            long asked = System.nanoTime();
+            assertTurnedAway(readConversation(key, id), asked);
+            stuck.rollback();
+        }
+        try (Connection stuck = holdTable("conversation_conversations")) {
+            long asked = System.nanoTime();
+            assertTurnedAway(startConversation(key, "busy-2", "{\"external_user_id\":\"host-user-1\"}"), asked);
+            stuck.rollback();
+        }
+
+        assertThat(readConversation(key, id).statusCode()).isEqualTo(200);
+        HttpResponse<String> again = startConversation(key, "busy-2", "{\"external_user_id\":\"host-user-1\"}");
+        assertThat(again.statusCode()).isEqualTo(201);
+        assertThat(output.getAll().lines().filter(line -> line.contains("The request was turned away, as the database is busy")))
+                .hasSize(2);
+        assertThat(output.getAll()).doesNotContain("The request failed");
+    }
+
+    /**
+     * Point 82 on the real api: a restart of the database breaks the connections just in use, which are given out as they
+     * are. A request that gets one is turned away as by a busy database, and each such request leaves one line of the
+     * engine's that says why, and none of an error, not even of the rollback that failed too.
+     */
+    @Test
+    void connectionsThatTheDatabaseDroppedLeaveOneLineEach(CapturedOutput output) throws Exception {
+        Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
+        String tenant = provisioning.createTenant("jp1", null);
+        String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "internal")).key();
+        String id = JSON.readValue(startConversation(key, "dropped-1", "{\"external_user_id\":\"host-user-1\"}").body(),
+                Conversation.class).getId();
+        List<Integer> statuses = new ArrayList<>();
+        for (int round = 0; round < 5; round++) {
+            statuses.add(readConversation(key, id).statusCode());
+            TestDatabase.firstColumn(DATABASE, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'engine_app'");
+            statuses.add(readConversation(key, id).statusCode());
+        }
+
+        assertThat(statuses).as("a broken connection was given out at least once, and none is an error of the engine's")
+                .contains(503).containsOnly(200, 503);
+        assertThat(output.getAll().lines().filter(line -> line.contains("The request was turned away, as the database is busy")))
+                .isNotEmpty().allMatch(line -> line.contains("The connection broke off (57P01)"));
+        assertThat(output.getAll()).doesNotContain("rollback exception", "The request failed");
     }
 
     /** GET /v1/usage with this query and this server key. */

@@ -11,6 +11,10 @@ info:
 
     Errors: any request can also fail with `internal_error` (500) or, for a wrong method, media
     type or size, with `invalid_request` and the HTTP status that says so (405, 406, 413, 415).
+    While the engine's database is busy, a request fails with `internal_error` (503) and
+    `Retry-After`. It has done nothing then, so the same request may come again, with the same
+    `Idempotency-Key` if it had one. Should the database stay busy for long, that key can stay
+    `idempotency_key_in_use` for up to 5 minutes.
     A request body may be at most 1 MiB, or 64 KiB to create an anonymous session, or the
     request fails with `invalid_request` (413). A body must arrive within 10 seconds of when
     the engine starts to read it, without a pause of 5 seconds, or the request fails with 408.
@@ -899,7 +903,9 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
     ModelKeyUnchecked:
-      description: "`model_unavailable`: the provider could not check the key now, so it was not placed."
+      description: |
+        `model_unavailable`: the provider could not check the key now, so it was not placed. Or `internal_error` while the
+        engine's database is busy.
       headers:
         Request-Id:
           $ref: "#/components/headers/RequestId"
@@ -921,10 +927,12 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
     Unavailable:
-      description: "`model_unavailable`"
+      description: "`model_unavailable`, or `internal_error` while the engine's database is busy"
       headers:
         Request-Id:
           $ref: "#/components/headers/RequestId"
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
       content:
         application/problem+json:
           schema:

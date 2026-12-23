@@ -38,7 +38,7 @@ public final class DatabaseAudit implements Audit {
     @Override
     public void add(Entry entry, Content content) {
         Objects.requireNonNull(content, "An entry's content is Content.NONE when it has none");
-        database.inTenantTx(entry.tenantId(), tx -> {
+        database.inTenantTx(entry.tenantId(), DatabasePort.UNDER_WAY, tx -> {
             String questionHmac = null;
             String answerHmac = null;
             String keyId = null;

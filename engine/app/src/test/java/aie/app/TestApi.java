@@ -34,6 +34,7 @@ import aie.modules.conversation.api.Answers;
 import aie.modules.conversation.api.Conversations;
 import aie.modules.conversation.api.EventSignals;
 import aie.modules.conversation.api.Messages;
+import aie.ports.DatabaseBusyException;
 import aie.ports.DatabasePort;
 import aie.ports.SecretPort;
 import aie.ports.TelemetryPort;
@@ -820,6 +821,10 @@ final class TestApi {
         private final StandInAnswers answers;
         /** Reads of the log that still work; below 0, all of them do. */
         final AtomicInteger readsLeft = new AtomicInteger(-1);
+        /** Reads of a message that still work before they fail (point 82); below 0, all of them do. */
+        final AtomicInteger findsLeft = new AtomicInteger(-1);
+        /** How they fail then: as on a busy database, unless a test says otherwise. */
+        volatile RuntimeException findFailure = new DatabaseBusyException("No connection came free in time", null);
         /** The messages whose writer's lease a reader looked at, once for each look. */
         final List<String> leaseLooks = new CopyOnWriteArrayList<>();
         /** What a test does as a reader looks at a lease, which may wait for the database (point 101). */
@@ -841,6 +846,9 @@ final class TestApi {
 
         @Override
         public Optional<Message> find(Owner caller, String conversationId, String messageId) {
+            if (findsLeft.get() >= 0 && findsLeft.getAndUpdate(left -> Math.max(0, left - 1)) == 0) {
+                throw findFailure;
+            }
             return Optional.ofNullable(answers.answers.getOrDefault(messageId, answers.questions.get(messageId)))
                     .filter(message -> message.conversationId().equals(conversationId));
         }
@@ -903,6 +911,10 @@ final class TestApi {
         public Expiry endIfExpired(Owner caller, String conversationId, String messageId) {
             leaseLooks.add(messageId);
             atLeaseLook.run();
+            if (findsLeft.get() == 0) {
+                // A look at a busy database tells nothing (point 82).
+                return new Expiry.Running();
+            }
             Message answer = answers.answers.get(messageId);
             if (answer == null || !answer.conversationId().equals(conversationId)) {
                 return new Expiry.NotFound();

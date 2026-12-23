@@ -33,7 +33,7 @@ class SiteKeyFilter extends OncePerRequestFilter {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     /** What the page may read of an answer besides the body. */
-    private static final String EXPOSED = "Request-Id";
+    private static final String EXPOSED = ApiKeyFilter.EXPOSED;
 
     private final SiteKeyLookup siteKeys;
 

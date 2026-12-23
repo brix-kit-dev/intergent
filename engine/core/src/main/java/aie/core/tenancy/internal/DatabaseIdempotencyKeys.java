@@ -4,6 +4,7 @@ import aie.core.tenancy.api.IdempotencyKeys;
 import aie.ports.DatabasePort;
 import aie.ports.Row;
 import aie.ports.Tx;
+import java.util.List;
 
 /** {@link IdempotencyKeys} on the database. A unique key decides which of two requests at the same moment wins. */
 public final class DatabaseIdempotencyKeys implements IdempotencyKeys {
@@ -61,14 +62,19 @@ public final class DatabaseIdempotencyKeys implements IdempotencyKeys {
     @Override
     public Claim claim(Key key, String fingerprint) {
         return database.inTenantTx(key.tenantId(), tx -> {
-            int taken = tx.update(TAKE, key.tenantId(), key.applicationId(), key.value(), fingerprint);
-            return taken == 1 ? new Claim.Acquired() : decide(tx, key, fingerprint);
+            while (tx.update(TAKE, key.tenantId(), key.applicationId(), key.value(), fingerprint) == 0) {
+                // The row is locked here, so two retries cannot both take over an abandoned key.
+                List<Held> held = tx.query(READ, Held::of, key.tenantId(), key.applicationId(), key.value());
+                if (!held.isEmpty()) {
+                    return decide(tx, key, fingerprint, held.getFirst());
+                }
+                // The request that held the key let it go between the two statements, so it is there to take.
+            }
+            return new Claim.Acquired();
         });
     }
 
-    /** The row is locked here, so two retries cannot both take over an abandoned key. */
-    private static Claim decide(Tx tx, Key key, String fingerprint) {
-        Held held = tx.query(READ, Held::of, key.tenantId(), key.applicationId(), key.value()).get(0);
+    private static Claim decide(Tx tx, Key key, String fingerprint, Held held) {
         if (held.expired()) {
             return takeOver(tx, key, fingerprint);
         }
@@ -88,7 +94,8 @@ public final class DatabaseIdempotencyKeys implements IdempotencyKeys {
 
     @Override
     public void finish(Key key, int status, String body) {
-        database.inTenantTx(key.tenantId(), tx -> tx.update(FINISH, status, body, key.tenantId(), key.applicationId(), key.value()));
+        database.inTenantTx(key.tenantId(), DatabasePort.UNDER_WAY,
+                tx -> tx.update(FINISH, status, body, key.tenantId(), key.applicationId(), key.value()));
     }
 
     @Override
@@ -96,13 +103,14 @@ public final class DatabaseIdempotencyKeys implements IdempotencyKeys {
         if (messageId == null || messageId.isEmpty()) {
             throw new IllegalArgumentException("A streamed answer needs the ID of its message");
         }
-        database.inTenantTx(key.tenantId(), tx -> tx.update(
+        database.inTenantTx(key.tenantId(), DatabasePort.UNDER_WAY, tx -> tx.update(
                 FINISH_STREAMED, messageId, key.tenantId(), key.applicationId(), key.value()));
     }
 
     @Override
     public void release(Key key) {
-        database.inTenantTx(key.tenantId(), tx -> tx.update(RELEASE, key.tenantId(), key.applicationId(), key.value()));
+        database.inTenantTx(key.tenantId(), DatabasePort.UNDER_WAY,
+                tx -> tx.update(RELEASE, key.tenantId(), key.applicationId(), key.value()));
     }
 
     /** What a key holds. A streamed answer has the ID of its message, and no body. */

@@ -191,6 +191,11 @@ class ApiKeyLookupTest {
             }
 
             @Override
+            public <T> T inTenantTx(String tenantId, Duration trying, Function<Tx, T> work) {
+                throw new AssertionError("A malformed key reached the database");
+            }
+
+            @Override
             public <T> T inSystemTx(Function<Tx, T> work) {
                 throw new AssertionError("A malformed key reached the database");
             }

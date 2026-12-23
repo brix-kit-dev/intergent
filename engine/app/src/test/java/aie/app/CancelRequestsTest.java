@@ -11,22 +11,27 @@ import aie.core.tenancy.api.Provisioning;
 import aie.core.tenancy.internal.DatabaseEndUsers;
 import aie.core.tenancy.internal.DatabaseProvisioning;
 import aie.modules.conversation.api.Conversations;
-import aie.modules.conversation.api.Messages;
-import aie.modules.conversation.api.Messages.CancelRequest;
 import aie.modules.conversation.api.Messages.CancelRequest.Recorded;
+import aie.modules.conversation.api.Messages.CancelRequest;
 import aie.modules.conversation.api.Messages.ErrorCode;
 import aie.modules.conversation.api.Messages.Event;
 import aie.modules.conversation.api.Messages.EventType;
 import aie.modules.conversation.api.Messages.Message;
 import aie.modules.conversation.api.Messages.Status;
 import aie.modules.conversation.api.Messages.Usage;
-import aie.modules.conversation.api.Messages.Written;
 import aie.modules.conversation.api.Messages.Written.Added;
 import aie.modules.conversation.api.Messages.Written.CancelRequested;
+import aie.modules.conversation.api.Messages.Written;
+import aie.modules.conversation.api.Messages;
 import aie.modules.conversation.internal.DatabaseConversations;
 import aie.modules.conversation.internal.DatabaseMessages;
+import aie.ports.DatabaseBusyException;
 import aie.ports.DatabaseException;
+import aie.ports.DatabasePort;
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
@@ -35,6 +40,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -104,6 +110,67 @@ class CancelRequestsTest {
 
     private static String newConversation(Owner caller) {
         return conversations.start(caller, endUsers.resolve(caller, "user-1"), null).conversationId();
+    }
+
+    /** The messages on a database that is busy for whoever waits only a moment, and free for work under way (point 82). */
+    private static Messages busyForRequests() {
+        return through((method, arguments) -> {
+            if (method.getName().equals("inTenantTx") && arguments.length == 2) {
+                throw new DatabaseBusyException("No connection came free in time", null);
+            }
+            return method.invoke(database, arguments);
+        });
+    }
+
+    private interface Call {
+
+        Object of(Method method, Object[] arguments) throws Throwable;
+    }
+
+    /** The messages on the test's database, each call of which goes through this. */
+    private static Messages through(Call call) {
+        return new DatabaseMessages((DatabasePort) Proxy.newProxyInstance(DatabasePort.class.getClassLoader(),
+                new Class<?>[] {DatabasePort.class}, (proxy, method, arguments) -> {
+                    try {
+                        return call.of(method, arguments);
+                    } catch (InvocationTargetException failed) {
+                        throw failed.getCause();
+                    }
+                }));
+    }
+
+    /**
+     * Point 82: a write that the answer refuses asks why, and is as patient about that as about the write itself. A writer
+     * that gave up there would not learn of the cancel, and would record nothing of what its model used.
+     */
+    @Test
+    void aWriteLearnsOfACancelHoweverBusyTheDatabaseIs() {
+        Owner caller = newApplication();
+        String conversation = newConversation(caller);
+        String answer = newAnswer(caller, conversation);
+        assertThat(messages.requestCancel(caller, conversation, answer)).isEqualTo(new Recorded());
+
+        assertThat(busyForRequests().addDelta(caller, conversation, answer, "f")).isEqualTo(new CancelRequested());
+        assertThat(busyForRequests().cancel(caller, conversation, answer, USAGE)).isInstanceOf(Added.class);
+    }
+
+    /** A request to cancel whose commit went through, and only its answer was lost, is kept: its caller learns that it is. */
+    @Test
+    void aRequestThatWasKeptIsRecordedThoughItsCommitGotNoAnswer() {
+        Owner caller = newApplication();
+        String conversation = newConversation(caller);
+        String answer = newAnswer(caller, conversation);
+        AtomicInteger transactions = new AtomicInteger();
+        Messages losingTheFirstAnswer = through((method, arguments) -> {
+            Object result = method.invoke(database, arguments);
+            if (method.getName().equals("inTenantTx") && transactions.incrementAndGet() == 1) {
+                throw new DatabaseException("The transaction failed", null);
+            }
+            return result;
+        });
+
+        assertThat(losingTheFirstAnswer.requestCancel(caller, conversation, answer)).isEqualTo(new Recorded());
+        assertThat(messages.addDelta(caller, conversation, answer, "f")).isEqualTo(new CancelRequested());
     }
 
     /** An answer in progress with one delta, "Hal", as number 2. */

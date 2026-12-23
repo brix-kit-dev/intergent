@@ -112,7 +112,8 @@ class AnonymousSessionsTest {
 
         assertThat(response.statusCode()).isEqualTo(201);
         assertThat(response.headers().firstValue("Access-Control-Allow-Origin")).contains("http://localhost:3000");
-        assertThat(response.headers().firstValue("Access-Control-Expose-Headers")).contains("Request-Id");
+        assertThat(response.headers().firstValue("Access-Control-Expose-Headers")).as("a page turned away learns when to come again")
+                .contains("Request-Id, Retry-After");
         assertThat(response.headers().firstValue("Vary")).contains("Origin");
         assertThat(response.headers().firstValue("Access-Control-Allow-Credentials")).isEmpty();
         assertThat(response.headers().firstValue("Request-Id")).isPresent();

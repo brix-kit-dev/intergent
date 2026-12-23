@@ -1,9 +1,9 @@
 package aie.http;
 
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
-import aie.core.tenancy.api.IdempotencyKeys;
 import aie.core.tenancy.api.IdempotencyKeys.Claim;
 import aie.core.tenancy.api.IdempotencyKeys.Key;
+import aie.core.tenancy.api.IdempotencyKeys;
 import aie.core.tenancy.api.SessionTokens;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -13,15 +13,18 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpMethod;
@@ -40,8 +43,8 @@ import tools.jackson.databind.node.ObjectNode;
  * application, and a request those checks refuse leaves the key free. A browser's request is told apart by its end user
  * too, so one end user's key never brings back another's answer.
  *
- * <p>A 429 says that nothing ran and that the caller should come back after Retry-After, so it is not stored and the key
- * is let go: a retry with the same key runs the request.
+ * <p>A 429 says that nothing ran and that the caller should come back after Retry-After, and so does a 503, when the
+ * database is busy (point 82). So neither is stored, and the key is let go: a retry with the same key runs the request.
  *
  * <p>The answer is stored after the controller has given it. A process that dies in between, or a request that ends
  * in an exception no controller turned into an answer, leaves the key claimed until its lease runs out; then a retry
@@ -60,8 +63,8 @@ class IdempotencyFilter extends OncePerRequestFilter {
     static final String HEADER = "Idempotency-Key";
     /** The contract allows 1 to 255 characters. */
     static final int MAX_KEY = 255;
-    /** rate_limited: nothing ran, so the answer is not one to replay. */
-    static final int TOO_MANY_REQUESTS = 429;
+    /** The answers of a request that did nothing and may come again after Retry-After, so they are not to be replayed. */
+    static final Set<Integer> COME_AGAIN = Set.of(429, 503);
     /**
      * A request attribute a controller sets to the top-level fields of its JSON answer that must not be stored, such as
      * a new key's secret. A replay then leaves them out, so no secret is kept for the 24 hours of a key.
@@ -77,6 +80,9 @@ class IdempotencyFilter extends OncePerRequestFilter {
      * events the controller sends again, from the first, instead of running the request.
      */
     static final String RESEND = "aie.http.idempotency.resend";
+
+    /** How long a caller who is turned away waits for its key to be let go: a few milliseconds do, unless the database is busy. */
+    private static final Duration A_MOMENT = Duration.ofMillis(200);
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
@@ -118,8 +124,10 @@ class IdempotencyFilter extends OncePerRequestFilter {
     }
 
     /**
-     * What the rest of the chain answers is stored first, then sent; a 429 lets the key go instead. A failure to store
-     * still sends it. An answer that streams is kept as its message instead, and goes out as it is written.
+     * What the rest of the chain answers is stored first, then sent. A failure to store still sends it. A 429 or a 503 lets
+     * the key go first, for a caller who comes again at once. That may wait for the very database that turned the caller
+     * away, so it has a thread of its own, and the caller is told after a moment all the same (point 82). An answer that
+     * streams is kept as its message instead, and goes out as it is written.
      */
     private void run(HttpServletRequest request, HttpServletResponse response, FilterChain chain, Key key)
             throws ServletException, IOException {
@@ -139,17 +147,39 @@ class IdempotencyFilter extends OncePerRequestFilter {
         if (streamed.get()) {
             return;
         }
-        try {
-            if (answer.getStatus() == TOO_MANY_REQUESTS) {
-                keys.release(key);
-            } else {
-                keys.finish(key, answer.getStatus(), storable(request, answer.getContentAsByteArray()));
+        if (COME_AGAIN.contains(answer.getStatus())) {
+            Map<String, String> logContext = MDC.getCopyOfContextMap();
+            try {
+                Thread.startVirtualThread(() -> letGo(key, logContext)).join(A_MOMENT);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (RuntimeException | Error e) {
+                // With no thread to be had, the caller is told all the same, and the key's lease lets it go later.
+                LOG.error("An {} could not be let go, so a retry gets 409 until its lease runs out, and then runs the request",
+                        HEADER, e);
             }
+            answer.copyBodyToResponse();
+            return;
+        }
+        try {
+            keys.finish(key, answer.getStatus(), storable(request, answer.getContentAsByteArray()));
         } catch (RuntimeException e) {
-            LOG.error("The answer to an {} could not be stored or let go, so a retry after the lease runs the request again",
-                    HEADER, e);
+            LOG.error("The answer to an {} could not be stored, so a retry after the lease runs the request again", HEADER, e);
         }
         answer.copyBodyToResponse();
+    }
+
+    /** @param logContext the request's, whose ID a failure's line then has */
+    private void letGo(Key key, @Nullable Map<String, String> logContext) {
+        if (logContext != null) {
+            MDC.setContextMap(logContext);
+        }
+        try {
+            keys.release(key);
+        } catch (RuntimeException e) {
+            LOG.error("An {} could not be let go, so a retry gets 409 until its lease runs out, and then runs the request",
+                    HEADER, e);
+        }
     }
 
     /** The answer as it may be kept. When fields must go and they cannot be taken out, nothing of the body is kept. */

@@ -2,6 +2,7 @@ package aie.http;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
+import aie.core.DatabaseBusy;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.http.api.model.MessageBlockedEvent;
 import aie.http.api.model.MessageCancelledEvent;
@@ -51,6 +52,11 @@ final class EventStream {
      * lease every 5 seconds, so one whose lease has run out has gone, and the stream ends the answer for it.
      */
     static final Duration LEASE_LOOK = Duration.ofSeconds(5);
+    /**
+     * How long a stream goes on looking while the database is busy (point 82). Its caller has the start of the answer
+     * already, so it is not turned away at once, as a new request is: the next look may find the log again.
+     */
+    static final Duration BUSY = Duration.ofSeconds(30);
     /** How many events one read takes at most. A full read is followed by the next one at once. */
     static final int BATCH = 100;
 
@@ -125,7 +131,8 @@ final class EventStream {
     /**
      * Sends the answer's events after number {@code after}, until its ending event, the limit, or the caller going away.
      * Each read that found events is flushed at once, and so is each heartbeat. A failure to read the log is thrown on,
-     * to a caller whose response has started by then.
+     * to a caller whose response has started by then. A look at a busy database finds nothing, as if nothing were new,
+     * until it has been busy for {@link #BUSY}.
      *
      * <p>A stream that has seen no new event for {@link #LEASE_LOOK} looks at the writer's lease. Once the lease has run
      * out, the writer has gone, so the stream ends the answer for it (blueprint 6.4), reads again at once, and sends that
@@ -137,11 +144,23 @@ final class EventStream {
         Instant beat = start.plus(heartbeat);
         Instant look = start.plus(leaseLook);
         long last = after;
+        Instant busySince = null;
         CompletableFuture<Void> signal = null;
         try {
             while (true) {
                 signal = signals.next(messageId);
-                List<Event> events = messages.eventsAfter(caller, conversationId, messageId, last, BATCH);
+                List<Event> events;
+                try {
+                    events = messages.eventsAfter(caller, conversationId, messageId, last, BATCH);
+                    busySince = null;
+                } catch (RuntimeException failure) {
+                    Instant now = clock.instant();
+                    if (!DatabaseBusy.causes(failure) || busySince != null && !now.isBefore(busySince.plus(BUSY))) {
+                        throw failure;
+                    }
+                    busySince = busySince == null ? now : busySince;
+                    events = List.of();
+                }
                 for (Event event : events) {
                     if (!clock.instant().isBefore(deadline)) {
                         return Ended.TIMED_OUT;
@@ -188,6 +207,14 @@ final class EventStream {
                 signals.forget(messageId, signal);
             }
         }
+    }
+
+    /**
+     * The first event of an answer that was just stored, as its log has it: every log starts with message.started, as number
+     * 1, which holds the message's ID alone. So a new answer's stream need not wait for its log to say so (point 82).
+     */
+    static byte[] started(String messageId) {
+        return sse(new Event(messageId, 1, EventType.MESSAGE_STARTED, null, null, null, Instant.EPOCH));
     }
 
     /** One event as SSE: its number as the id, its type as the event, its JSON on one line as the data. */

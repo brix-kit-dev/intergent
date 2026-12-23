@@ -1,5 +1,6 @@
 package aie.modules.conversation.internal;
 
+import aie.core.DatabaseBusy;
 import aie.core.LogContext;
 import aie.core.gateway.api.Gateway;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
@@ -52,13 +53,15 @@ import org.slf4j.MDC;
  *   <li>The model failed or ran out of time: error with model_failed.
  *   <li>The writer itself went wrong, for instance a write did not go through, or the instance stopped it while
  *       stopping: the model is stopped, then error with stream_interrupted is written. When even that cannot be
- *       written, the answer stays in progress until a reader ends it once the writer's lease has run out (M2-11).
+ *       written, the answer stays in progress until a reader ends it once the writer's lease has run out (M2-11). A write
+ *       that did not go through is not thrown into the model's call, which ends as one that is stopped does: only so does
+ *       the gateway learn what the model used by then, and meter it (point 82).
  *   <li>Someone asked to cancel it: on this instance the model is told to stop at once, and an instance that writes it
  *       elsewhere learns at its next write. Then message.cancelled is written, with what the log holds and the usage the
  *       model reports, which counts the pieces the log refused too. A request that came after the model ended still
  *       wins, because the database takes no other ending then; so does one that came while the instance stopped. When
- *       the writer itself went wrong, the model's usage went with the failure, so nothing is written, and a reader ends
- *       the answer once the writer's lease has run out (M2-11).
+ *       the model's call itself went wrong, its usage went with the failure, so nothing is written, and a reader ends the
+ *       answer once the writer's lease has run out (M2-11).
  *   <li>Someone else ended the answer first: the model is stopped, and nothing more is written.
  * </ul>
  */
@@ -80,15 +83,18 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
      */
     static final Duration LONGEST = Duration.ofMinutes(5);
     /**
-     * How many renewals use the database at once: half of the connections an api has, so that the renewals of a full
-     * instance leave the other half to the requests when the database is slow.
+     * How many renewals wait for the database at once: as many as an api has connections, which they take in turn with
+     * everything else (point 82). With fewer, a slow database would not see the 64 of a full instance within a lease. One
+     * whose answer is locked holds a connection for a moment at a time only, so all of them together leave most of these.
      */
-    private static final int RENEWING = 5;
+    private static final int RENEWING = 10;
     /**
      * How long an answer's last renewal may take before the next one starts all the same. One that waits for a lock is over
      * sooner; one that takes longer waits on a connection that went silent, and the next gets another.
      */
     private static final Duration RENEWAL_LOST = Duration.ofSeconds(10);
+
+    private static final String WENT_WRONG = "Answer {} went wrong before its end, so it ends as interrupted";
 
     private static final Logger LOG = LoggerFactory.getLogger(GeneratingAnswers.class);
 
@@ -261,12 +267,15 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
             answer.logAs();
             Gateway.Result result = gateway.answer(new Gateway.Request(TASK, turns(answer), answer::stopRequested,
                     answer.asked.dataClass(), answer.question, answer.id()), answer::write);
-            if (!answer.endedElsewhere) {
+            if (answer.unwritten != null) {
+                LOG.error(WENT_WRONG, answer.id(), answer.unwritten);
+                answer.interrupt(result);
+            } else if (!answer.endedElsewhere) {
                 answer.end(result);
             }
         } catch (RuntimeException | Error e) {
-            LOG.error("Answer {} went wrong before its end, so it ends as interrupted", answer.id(), e);
-            answer.interrupt();
+            LOG.error(WENT_WRONG, answer.id(), e);
+            answer.interrupt(null);
         } finally {
             running.remove(answer.id());
             answer.question.release();
@@ -344,7 +353,10 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
             // The instance has stopped, and renews no more.
             Thread.currentThread().interrupt();
         } catch (RuntimeException | Error e) {
-            notRenewed(answer, e);
+            // A renewal that the stopping instance broke off in the middle failed of that, and is no failure to tell of.
+            if (!closing.get() || !Thread.currentThread().isInterrupted()) {
+                notRenewed(answer, e);
+            }
         } finally {
             if (permitted) {
                 renewing.release();
@@ -354,8 +366,14 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
         }
     }
 
+    /** While the database is busy every answer's renewals fail, so each leaves one line that says why (point 82). */
     private static void notRenewed(Answer answer, Throwable why) {
-        LOG.warn("The lease of answer {} could not be renewed this time, so the next renewal tries again", answer.id(), why);
+        String line = "The lease of answer {} could not be renewed this time, so the next renewal tries again";
+        if (DatabaseBusy.causes(why)) {
+            LOG.warn(line + ": {}", answer.id(), why.getMessage());
+        } else {
+            LOG.warn(line, answer.id(), why);
+        }
     }
 
     /** Runs what only tells of a failure, and lets nothing it throws in turn take the failure's place. */
@@ -425,6 +443,12 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
         private volatile boolean endedElsewhere;
         /** Set once someone asked to cancel the answer, here or on another instance, so that the model stops too. */
         private volatile boolean cancelRequested;
+        /**
+         * Why a piece could not be written, once one could not. The model is not stopped for it: its provider, which nothing
+         * holds back, goes on writing and charging for the answer all the same while a write hangs, and only its end says
+         * what it used, which a model stopped would not (point 82).
+         */
+        private volatile RuntimeException unwritten;
 
         Answer(Owner caller, String conversationId, Asked asked, Gateway.Checked question, Map<String, String> logContext) {
             this.caller = caller;
@@ -489,17 +513,24 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
 
         /**
          * The next piece, as a delta. An empty piece adds nothing, and the database takes no empty delta. A delta refused
-         * for a cancel request tells this writer of the request.
+         * for a cancel request tells this writer of the request. After one that could not be written, the answer has a gap,
+         * so no other follows.
          */
         void write(String piece) {
-            if (piece.isEmpty() || endedElsewhere) {
+            if (piece.isEmpty() || endedElsewhere || unwritten != null) {
                 return;
             }
-            switch (messages.addDelta(caller, conversationId, id(), piece)) {
-                case Written.Added added -> {
+            try {
+                switch (messages.addDelta(caller, conversationId, id(), piece)) {
+                    case Written.Added added -> {
+                    }
+                    case Written.CancelRequested refused -> cancelRequested = true;
+                    default -> endedElsewhere = true;
                 }
-                case Written.CancelRequested refused -> cancelRequested = true;
-                default -> endedElsewhere = true;
+            } catch (RuntimeException failure) {
+                unwritten = failure;
+                // An interrupt that ended a hung write has done its work, and an interrupted thread meters nothing.
+                Thread.interrupted();
             }
         }
 
@@ -523,17 +554,28 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
         }
 
         /**
-         * The writer went wrong: the model stops if it still runs, and the answer ends as interrupted if it can. An answer
-         * to be cancelled takes no such ending, and the model's usage went with the failure, so it is left to a reader.
+         * The writer went wrong: the model stops if it still runs, and the answer ends as interrupted if it can. What the
+         * output check stopped is void all the same. An answer to be cancelled takes no such ending: it ends as cancelled
+         * with what its model used, or, when that went with the failure, is left to a reader.
+         *
+         * @param result how the model's call ended, or null when the call itself went wrong
          */
-        void interrupt() {
+        void interrupt(Gateway.Result result) {
             stopped = true;
             // An interrupt that ended a hung wait has done its work, and an interrupted thread reaches no database.
             Thread.interrupted();
             try {
-                if (messages.fail(caller, conversationId, id(), ErrorCode.STREAM_INTERRUPTED) instanceof Written.CancelRequested) {
+                Written ending = result instanceof Gateway.OutputBlocked blocked
+                        ? messages.block(caller, conversationId, id(), usage(blocked.usage()))
+                        : messages.fail(caller, conversationId, id(), ErrorCode.STREAM_INTERRUPTED);
+                if (!(ending instanceof Written.CancelRequested)) {
+                    return;
+                }
+                if (result == null) {
                     LOG.error("Answer {} was to be cancelled, but its writer went wrong and lost the model's usage, so it stays"
                             + " in progress until a reader ends it", id());
+                } else {
+                    messages.cancel(caller, conversationId, id(), usage(result.usage()));
                 }
             } catch (RuntimeException | Error e) {
                 LOG.error("Answer {} could not be ended either, so it stays in progress until a reader ends it", id(), e);

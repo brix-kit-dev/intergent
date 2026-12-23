@@ -1,5 +1,6 @@
 package aie.http;
 
+import aie.core.DatabaseBusy;
 import aie.core.LogContext;
 import jakarta.servlet.RequestDispatcher;
 import jakarta.servlet.http.HttpServletRequest;
@@ -37,17 +38,25 @@ class ProblemErrorController implements ErrorController {
         if (refused != null) {
             return refused.problem(HttpHeaders.EMPTY);
         }
+        boolean busy = DatabaseBusy.causes(failure);
         if (failure != null) {
             MDC.put(RequestIdFilter.LOG_KEY, response.getHeader(RequestIdFilter.HEADER));
             if (request.getAttribute(RequestIdFilter.DATA_CLASS) instanceof String dataClass) {
                 MDC.put(LogContext.DATA_CLASS, dataClass);
             }
             try {
-                LOG.error("The request failed", failure);
+                if (busy) {
+                    LOG.warn("The request was turned away, as the database is busy: {}", failure.toString());
+                } else {
+                    LOG.error("The request failed", failure);
+                }
             } finally {
                 MDC.remove(RequestIdFilter.LOG_KEY);
                 MDC.remove(LogContext.DATA_CLASS);
             }
+        }
+        if (busy) {
+            return Problems.busy();
         }
         String code = request.getAttribute(Problems.CODE) instanceof String given ? given : null;
         return Problems.response(status, code, detail(request, status), HttpHeaders.EMPTY);

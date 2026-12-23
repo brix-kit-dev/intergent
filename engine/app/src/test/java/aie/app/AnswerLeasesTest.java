@@ -13,7 +13,6 @@ import aie.core.tenancy.internal.DatabaseProvisioning;
 import aie.core.trust.api.DataClass;
 import aie.modules.conversation.api.Conversations;
 import aie.modules.conversation.api.EventSignals;
-import aie.modules.conversation.api.Messages;
 import aie.modules.conversation.api.Messages.ErrorCode;
 import aie.modules.conversation.api.Messages.EventType;
 import aie.modules.conversation.api.Messages.Expiry;
@@ -22,11 +21,18 @@ import aie.modules.conversation.api.Messages.Renewal;
 import aie.modules.conversation.api.Messages.Status;
 import aie.modules.conversation.api.Messages.Usage;
 import aie.modules.conversation.api.Messages.Written;
+import aie.modules.conversation.api.Messages;
 import aie.modules.conversation.internal.DatabaseConversations;
 import aie.modules.conversation.internal.DatabaseMessages;
+import aie.ports.DatabaseBusyException;
 import aie.ports.DatabaseException;
+import aie.ports.DatabasePort;
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
+import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -35,10 +41,13 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -461,40 +470,66 @@ class AnswerLeasesTest {
     }
 
     /**
-     * A renewal holds the lease. A reader that found it run out waits for the lease; once the renewal commits, the reader
-     * finds the lease running again and leaves the answer to its writer.
+     * Another transaction holds the answer or its lease, as a renewal, an event or another reader does for a moment, or one
+     * that is stuck for long. A reader waits for none of them, though the lease has run out: it leaves the answer as it is
+     * and reads it (point 82). Once the row is free, a reader ends the answer.
      */
-    @Test
+    @ParameterizedTest
+    @ValueSource(strings = {"conversation_answer_leases", "conversation_messages"})
     @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-    void aReaderThatWaitedForARenewalLeavesTheAnswer() throws Exception {
+    void aReaderWaitsForNoOneWhoHoldsTheAnswer(String table) throws Exception {
         Owner caller = newApplication();
         String conversation = newConversation(caller);
         String answer = newAnswer(caller, conversation);
         runOut(answer);
-        CountDownLatch holding = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
-        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try (Connection stuck = TestDatabase.admin(DATABASE); Statement lock = stuck.createStatement()) {
+            stuck.setAutoCommit(false);
+            assertThat(lock.executeQuery("SELECT 1 FROM engine." + table + " WHERE message_id = '" + answer + "' FOR UPDATE").next())
+                    .isTrue();
 
-        CompletableFuture<Integer> renewal = CompletableFuture.supplyAsync(() -> database.inTenantTx(caller.tenantId(), tx -> {
-            int renewed = tx.update("UPDATE conversation_answer_leases SET expires_at = now() + interval '30 seconds'"
-                    + " WHERE message_id = ?", answer);
-            holding.countDown();
-            await(release);
-            return renewed;
-        }), threads);
-        assertThat(holding.await(30, TimeUnit.SECONDS)).isTrue();
+            long asked = System.nanoTime();
+            assertThat(messages.endIfExpired(caller, conversation, answer)).isEqualTo(new Expiry.Running());
+            assertThat(found(caller, conversation, answer).status()).isEqualTo(Status.IN_PROGRESS);
+            assertThat(Duration.ofNanos(System.nanoTime() - asked)).isLessThan(Duration.ofSeconds(1));
+            stuck.rollback();
+        }
+        assertThat(messages.endIfExpired(caller, conversation, answer)).isEqualTo(new Expiry.Ended(EventType.ERROR));
+    }
 
-        CompletableFuture<Expiry> reader = CompletableFuture.supplyAsync(
-                () -> messages.endIfExpired(caller, conversation, answer), threads);
-        waitForAWriterOnALock();
-        assertThat(reader).isNotDone();
+    /**
+     * Point 82: a look at a busy database tells nothing either, whichever of its transactions meets it: the first, or the
+     * one after it that asks how the answer stands, as when the first found the answer held.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void aLookAtABusyDatabaseTellsNothing(int busyAt) throws Exception {
+        Owner caller = newApplication();
+        String conversation = newConversation(caller);
+        String answer = newAnswer(caller, conversation);
+        runOut(answer);
+        AtomicInteger transactions = new AtomicInteger();
+        DatabasePort busy = (DatabasePort) Proxy.newProxyInstance(DatabasePort.class.getClassLoader(), new Class<?>[] {DatabasePort.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("inTenantTx") && transactions.incrementAndGet() == busyAt) {
+                        throw new DatabaseBusyException("No connection came free in time", null);
+                    }
+                    try {
+                        return method.invoke(database, arguments);
+                    } catch (InvocationTargetException failed) {
+                        throw failed.getCause();
+                    }
+                });
+        try (Connection holder = TestDatabase.admin(DATABASE); Statement lock = holder.createStatement()) {
+            holder.setAutoCommit(false);
+            assertThat(lock.executeQuery("SELECT 1 FROM engine.conversation_answer_leases WHERE message_id = '" + answer
+                    + "' FOR UPDATE").next()).isTrue();
 
-        release.countDown();
+            assertThat(new DatabaseMessages(busy, EventSignals.NONE).endIfExpired(caller, conversation, answer))
+                    .isEqualTo(new Expiry.Running());
 
-        assertThat(renewal.get(30, TimeUnit.SECONDS)).isEqualTo(1);
-        assertThat(reader.get(30, TimeUnit.SECONDS)).isEqualTo(new Expiry.Running());
-        assertThat(found(caller, conversation, answer).status()).isEqualTo(Status.IN_PROGRESS);
-        threads.shutdown();
+            assertThat(transactions).hasValue(busyAt);
+            holder.rollback();
+        }
     }
 
     private static void waitForAWriterOnALock() throws SQLException, InterruptedException {

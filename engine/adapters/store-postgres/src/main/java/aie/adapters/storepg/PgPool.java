@@ -16,14 +16,19 @@ public final class PgPool implements DatabasePort, AutoCloseable {
     private final HikariDataSource pool;
     private final PgDatabase database;
 
-    PgPool(HikariDataSource pool, Duration transactionTimeout) {
+    PgPool(HikariDataSource pool, PgTimes times) {
         this.pool = pool;
-        this.database = new PgDatabase(pool, transactionTimeout);
+        this.database = new PgDatabase(pool, times.stuck(), pool.getMaximumPoolSize(), times.connection());
     }
 
     @Override
     public <T> T inTenantTx(String tenantId, Function<Tx, T> work) {
         return database.inTenantTx(tenantId, work);
+    }
+
+    @Override
+    public <T> T inTenantTx(String tenantId, Duration trying, Function<Tx, T> work) {
+        return database.inTenantTx(tenantId, trying, work);
     }
 
     @Override

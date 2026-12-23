@@ -26,7 +26,7 @@ public final class DatabaseMetering implements Metering {
 
     @Override
     public void record(Use use) {
-        database.inTenantTx(use.tenantId(), tx -> tx.update(RECORD, Ids.next("use"), use.tenantId(), use.requestId(),
+        database.inTenantTx(use.tenantId(), DatabasePort.UNDER_WAY, tx -> tx.update(RECORD, Ids.next("use"), use.tenantId(), use.requestId(),
                 use.applicationId(), use.messageId(), use.task(), use.model(), use.inputTokens(), use.outputTokens(), use.cost(),
                 use.paidBy().wireName()));
     }

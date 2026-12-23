@@ -6,9 +6,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import aie.adapters.storepg.PgPool;
 import aie.adapters.storepg.PgRuntime;
 import aie.adapters.storepg.TestDatabase;
-import ch.qos.logback.classic.Logger;
-import ch.qos.logback.classic.spi.ILoggingEvent;
-import ch.qos.logback.core.read.ListAppender;
 import aie.core.LogContext;
 import aie.core.gateway.api.Gateway;
 import aie.core.gateway.api.ModelSpec;
@@ -23,22 +20,27 @@ import aie.core.tenancy.internal.DatabaseProvisioning;
 import aie.core.trust.api.CheckMode;
 import aie.core.trust.api.DataClass;
 import aie.core.trust.internal.DatabaseAudit;
-import aie.modules.conversation.api.Answers;
-import aie.modules.conversation.api.Answers.Start;
 import aie.modules.conversation.api.Answers.Start.Started;
+import aie.modules.conversation.api.Answers.Start;
+import aie.modules.conversation.api.Answers;
 import aie.modules.conversation.api.Conversations;
-import aie.modules.conversation.api.Messages;
 import aie.modules.conversation.api.Messages.ErrorCode;
 import aie.modules.conversation.api.Messages.Event;
 import aie.modules.conversation.api.Messages.Message;
 import aie.modules.conversation.api.Messages.Status;
 import aie.modules.conversation.api.Messages.Usage;
 import aie.modules.conversation.api.Messages.Written;
+import aie.modules.conversation.api.Messages;
 import aie.modules.conversation.internal.DatabaseConversations;
 import aie.modules.conversation.internal.DatabaseMessages;
 import aie.modules.conversation.internal.GeneratingAnswers;
+import aie.ports.DatabaseBusyException;
 import aie.ports.DatabaseException;
+import aie.ports.DatabasePort;
 import aie.ports.ModelPort;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -46,20 +48,28 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -318,9 +328,47 @@ class LeaseRenewalsTest {
         }
     }
 
-    /** Point 83: a renewal waits 2 seconds for its answer's lock at most, then fails, and gives its connection back. */
+    /**
+     * Point 82: renewals that wait for locks, as many as there are connections, leave most of them to everything else: each
+     * waits with a connection in hand for a moment only, and tries again. Else a lock on the leases, as a change of the table
+     * takes, would turn every request away.
+     */
     @Test
-    void aRenewalWaitsForItsAnswerTwoSecondsAtMost() throws Exception {
+    void renewalsThatWaitLeaveTheConnectionsToOthers() throws Exception {
+        List<String> locked = new ArrayList<>();
+        for (int user = 0; user < 6; user++) {
+            String of = conversations.start(caller, endUsers.resolve(caller, "locked-" + user), null).conversationId();
+            locked.add(of + " " + messages.startAssistantMessage(caller, of).orElseThrow().messageId());
+        }
+        try (Connection stuck = TestDatabase.admin(DATABASE); Statement lock = stuck.createStatement();
+                ExecutorService renewing = Executors.newVirtualThreadPerTaskExecutor()) {
+            stuck.setAutoCommit(false);
+            lock.execute("LOCK TABLE engine.conversation_answer_leases IN SHARE MODE");
+            List<Future<?>> waiting = new ArrayList<>();
+            for (String answer : locked) {
+                waiting.add(renewing.submit(() -> messages.renew(caller, answer.split(" ")[0], answer.split(" ")[1])));
+            }
+            Thread.sleep(500);
+            for (int request = 0; request < 20; request++) {
+                long asked = System.nanoTime();
+                assertThat(messages.find(caller, locked.getFirst().split(" ")[0], locked.getFirst().split(" ")[1])).isPresent();
+                assertThat(Duration.ofNanos(System.nanoTime() - asked)).isLessThan(Duration.ofSeconds(1));
+                Thread.sleep(100);
+            }
+            assertThat(waiting).as("they still try").noneMatch(Future::isDone);
+            stuck.rollback();
+            for (Future<?> renewed : waiting) {
+                assertThat(renewed.get(WAIT_SECONDS, TimeUnit.SECONDS)).isEqualTo(new Messages.Renewal.Renewed(false));
+            }
+        }
+    }
+
+    /**
+     * Points 82 and 83: a renewal goes on trying until the next one is due, 5 seconds later, though its answer is locked, and
+     * then fails, and gives its connection back.
+     */
+    @Test
+    void aRenewalGoesOnTryingUntilTheNextIsDue() throws Exception {
         CountDownLatch writing = new CountDownLatch(1);
         try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, stub(silent(writing)), 1,
                 Duration.ofSeconds(5), Duration.ofSeconds(15))) {
@@ -331,10 +379,45 @@ class LeaseRenewalsTest {
                 assertThatThrownBy(() -> messages.renew(caller, conversation, locked)).isInstanceOf(DatabaseException.class);
                 Duration took = Duration.ofNanos(System.nanoTime() - asked);
 
-                assertThat(took).isBetween(Duration.ofMillis(1900), Duration.ofSeconds(4));
+                assertThat(took).isBetween(Duration.ofSeconds(5), Duration.ofSeconds(10));
                 stuck.rollback();
             }
             assertThat(messages.renew(caller, conversation, locked)).isEqualTo(new Messages.Renewal.Renewed(false));
+        }
+    }
+
+    /**
+     * Point 82: a write of an answer under way goes on trying while the answer is locked for longer than a request would
+     * wait, so the answer is written whole.
+     */
+    @Test
+    void anAnswerUnderWayOutlastsALockThatARequestWouldNotWaitFor() throws Exception {
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch locked = new CountDownLatch(1);
+        ModelPort twoPieces = (request, output) -> {
+            output.text("half ");
+            writing.countDown();
+            try {
+                locked.await(WAIT_SECONDS, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            output.text("and half");
+            return new ModelPort.Completed(new ModelPort.Usage(2, 5));
+        };
+        try (GeneratingAnswers answers = renewingOften(messages, twoPieces)) {
+            Started started = started(answers.ask(caller, conversation, "Whole?", DataClass.PUBLIC));
+            assertThat(writing.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
+            try (Connection stuck = holding(idOf(started))) {
+                locked.countDown();
+                Thread.sleep(3500);
+                assertThat(started.ended().toCompletableFuture()).isNotDone();
+                stuck.rollback();
+            }
+            started.ended().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+
+            assertThat(answerOf(started).status()).isEqualTo(Status.COMPLETED);
+            assertThat(answerOf(started).text()).isEqualTo("half and half");
         }
     }
 
@@ -567,6 +650,37 @@ class LeaseRenewalsTest {
     }
 
     /**
+     * Point 82: while the database is busy every answer's renewals fail, so each leaves one line that says why, and no stack
+     * trace; any other failure still leaves its trace.
+     */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void aRenewalThatABusyDatabaseTurnsAwayLeavesOneLine(CapturedOutput output) throws Exception {
+        CountDownLatch writing = new CountDownLatch(1);
+        AtomicInteger renewals = new AtomicInteger();
+        Messages busyOnce = through((method, arguments) -> {
+            if (method.equals("renew") && renewals.incrementAndGet() <= 2) {
+                throw renewals.get() == 1 ? new DatabaseBusyException("No connection came free in time", null)
+                        : new IllegalStateException("The test's database broke");
+            }
+        });
+        try (GeneratingAnswers answers = renewingOften(busyOnce, silent(writing))) {
+            started(answers.ask(caller, conversation, "Busy?", DataClass.PUBLIC));
+            for (int look = 0; look < 200 && renewals.get() < 3; look++) {
+                Thread.sleep(50);
+            }
+        }
+
+        List<String> lines = output.getAll().lines().toList();
+        List<Integer> told = IntStream.range(0, lines.size()).filter(line -> lines.get(line).contains("could not be renewed this time"))
+                .boxed().toList();
+        assertThat(told).hasSize(2);
+        assertThat(lines.get(told.get(0))).endsWith("No connection came free in time");
+        assertThat(lines.get(told.get(0) + 1)).as("the line after it").doesNotContain("DatabaseBusyException").doesNotStartWith("\tat ");
+        assertThat(String.join("\n", lines.subList(told.get(1), told.get(1) + 4))).contains("The test's database broke", "\tat ");
+    }
+
+    /**
      * Once the instance has stopped, no lease is renewed any more, not even that of an answer whose model ignored the stop
      * and is still under way: a reader may end that one once its lease runs out.
      */
@@ -605,6 +719,8 @@ class LeaseRenewalsTest {
     @Test
     void theRenewalIsFiveSecondsAndFarInsideTheLease() {
         assertThat(GeneratingAnswers.RENEWAL).isEqualTo(Duration.ofSeconds(5));
+        assertThat(DatabasePort.UNDER_WAY.plus(GeneratingAnswers.RENEWAL)).as("work under way gives up a busy database before the"
+                + " answer's lease can run out (point 82)").isLessThanOrEqualTo(Messages.LEASE);
         Gateway any = stub(silent(new CountDownLatch(1)));
         for (Duration wrong : new Duration[] {null, Duration.ZERO, Duration.ofSeconds(-1), Duration.ofSeconds(16)}) {
             assertThatThrownBy(() -> new GeneratingAnswers(messages, conversations, any, 1, Duration.ZERO, wrong))

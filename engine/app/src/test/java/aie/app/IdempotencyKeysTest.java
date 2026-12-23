@@ -470,6 +470,29 @@ class IdempotencyKeysTest {
         }
     }
 
+    /**
+     * Point 82: a caller turned away is told before its key is let go, so its retry may come just then: it finds the key
+     * taken, waits for the request that lets it go, and then finds no key at all. It takes the key as a first request does.
+     */
+    @Test
+    void aKeyThatIsLetGoAsARetryLooksAtItIsTheRetrys() throws Exception {
+        keys.claim(KEY, REQUEST);
+        try (Connection other = TestDatabase.admin(DATABASE); Statement statement = other.createStatement();
+                ExecutorService thread = Executors.newSingleThreadExecutor()) {
+            other.setAutoCommit(false);
+            statement.execute("SELECT 1 FROM engine.tenancy_idempotency_keys FOR UPDATE");
+            Future<Claim> claim = thread.submit(() -> keys.claim(KEY, REQUEST));
+            await().atMost(Duration.ofSeconds(10)).until(() -> TestDatabase.firstColumn(DATABASE,
+                    "SELECT count(*) FROM pg_stat_activity WHERE usename = 'engine_app' AND wait_event_type = 'Lock'")
+                    .equals(List.of("1")));
+            statement.execute("DELETE FROM engine.tenancy_idempotency_keys");
+            other.commit();
+
+            assertThat(claim.get(10, TimeUnit.SECONDS)).isEqualTo(ACQUIRED);
+        }
+        assertThat(keys.claim(KEY, REQUEST)).as("the retry holds it now").isEqualTo(IN_USE);
+    }
+
     @Test
     void aKeyNeedsAnExistingApplication() {
         assertThatThrownBy(() -> keys.claim(new Key(TENANT_A, "app_unknown", "key_1"), REQUEST))

@@ -5,14 +5,17 @@ import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.trust.api.DataClass;
 import aie.modules.conversation.api.EventSignals;
 import aie.modules.conversation.api.Messages;
+import aie.ports.DatabaseBusyException;
 import aie.ports.DatabaseException;
 import aie.ports.DatabasePort;
 import aie.ports.Row;
 import aie.ports.Tx;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.function.Function;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -68,10 +71,11 @@ public final class DatabaseMessages implements Messages {
             INSERT INTO conversation_answer_leases (tenant_id, message_id, expires_at) VALUES (?, ?, now() + ?::interval)
             """;
     /**
-     * For the rest of a renewal's transaction: a renewal waits this long for each of its answer's locks, and then fails.
-     * The next one comes soon and may find them free, and meanwhile this one's connection is there for others (point 83).
+     * How long each try of a renewal waits for its answer's lock, far less than other statements, as it holds a connection
+     * meanwhile. A sound transaction holds the lock for a few milliseconds, and a renewal tries for 5 seconds: the ten that
+     * an instance has under way would else hold all of its ten connections while a lock lasts (point 82).
      */
-    private static final String WAIT_TWO_SECONDS = "SET LOCAL lock_timeout = '2s'";
+    private static final String HARDLY_WAIT = "SET LOCAL lock_timeout = '50ms'";
     /**
      * An answer that has ended is left out here; the database would refuse the renewal anyway. A request to cancel comes
      * back with the renewal, as the statement saw it.
@@ -89,8 +93,10 @@ public final class DatabaseMessages implements Messages {
                 AS cancel_requested
             """;
     /**
-     * The lease of an answer, locked, so that a renewal waits until this transaction ends, and one that came first is seen
-     * here. Whether it has run out is read after the lock.
+     * The lease of an answer and the answer itself, locked, so that a renewal or an event waits until this transaction
+     * ends, and one that came first is seen here. Whether the lease has run out is read after the lock. When another
+     * transaction holds either, there is no row: someone is at the answer right now, and no reader waits for that, not even
+     * for one that is stuck (point 82).
      */
     private static final String HOLD_LEASE = """
             SELECT m.status, l.expires_at <= now() AS expired, EXISTS (
@@ -100,7 +106,7 @@ public final class DatabaseMessages implements Messages {
             JOIN conversation_messages m ON m.tenant_id = l.tenant_id AND m.message_id = l.message_id
             JOIN conversation_conversations c ON c.tenant_id = m.tenant_id AND c.conversation_id = m.conversation_id
             WHERE c.application_id = ? AND c.conversation_id = ? AND l.message_id = ? AND m.role = 'assistant'
-            FOR UPDATE OF l
+            FOR UPDATE OF l, m SKIP LOCKED
             """;
     /**
      * An answer that has ended is left out here, and so is one with a cancel request, for any event but
@@ -357,18 +363,18 @@ public final class DatabaseMessages implements Messages {
      * Adds an event, or says why it could not. An answer that ended, or had a cancel request that refuses this event,
      * before this write began is left out by the statement. One that ends or gets a request while this write waits for
      * its lock makes the database refuse the event; a fresh look at the answer then tells that refusal from any other
-     * failure.
+     * failure. While the database is busy it goes on trying, since the answer was taken on (point 82).
      */
     private Written write(Owner caller, String conversationId, String messageId, EventType type, String text, Usage usage,
             ErrorCode code) {
         List<Long> numbers;
         try {
-            numbers = database.inTenantTx(caller.tenantId(), tx -> tx.query(ADD_EVENT, row -> row.number("seq"),
+            numbers = database.inTenantTx(caller.tenantId(), DatabasePort.UNDER_WAY, tx -> tx.query(ADD_EVENT, row -> row.number("seq"),
                     type.wireName(), text, usage == null ? null : usage.inputTokens(),
                     usage == null ? null : usage.outputTokens(), code == null ? null : code.wireName(),
                     caller.applicationId(), conversationId, messageId, type.wireName()));
         } catch (DatabaseException refused) {
-            Optional<Written> why = stateOf(caller, conversationId, messageId).flatMap(state -> state.refusal(type));
+            Optional<Written> why = stateOf(caller, conversationId, messageId, DatabasePort.UNDER_WAY).flatMap(state -> state.refusal(type));
             if (why.isPresent()) {
                 return why.get();
             }
@@ -378,7 +384,8 @@ public final class DatabaseMessages implements Messages {
             signals.ring(messageId);
             return new Written.Added(numbers.getFirst());
         }
-        Optional<AnswerState> state = stateOf(caller, conversationId, messageId);
+        // As patient as the write: a writer that gave up here would learn of no cancel, and what its model used would be lost.
+        Optional<AnswerState> state = stateOf(caller, conversationId, messageId, DatabasePort.UNDER_WAY);
         if (state.isEmpty()) {
             return new Written.NotFound();
         }
@@ -401,6 +408,10 @@ public final class DatabaseMessages implements Messages {
             Optional<AnswerState> state = stateOf(caller, conversationId, messageId);
             if (state.isPresent() && state.get().status() != Status.IN_PROGRESS) {
                 return new CancelRequest.AlreadyEnded(state.get().status());
+            }
+            if (state.isPresent() && state.get().cancelRequested()) {
+                // It is kept, by this request, whose commit got no answer, or by another: either way the answer stops.
+                return new CancelRequest.Recorded();
             }
             throw refused;
         }
@@ -429,11 +440,14 @@ public final class DatabaseMessages implements Messages {
     public Renewal renew(Owner caller, String conversationId, String messageId) {
         List<Boolean> renewed;
         try {
-            renewed = database.inTenantTx(caller.tenantId(), tx -> {
-                tx.update(WAIT_TWO_SECONDS);
-                return tx.query(RENEW, row -> row.flag("cancel_requested"),
-                        LEASE_INTERVAL, caller.applicationId(), conversationId, messageId);
+            renewed = database.inTenantTx(caller.tenantId(), GeneratingAnswers.RENEWAL, tx -> {
+                tx.update(HARDLY_WAIT);
+                return tx.query(RENEW, row -> row.flag("cancel_requested"), LEASE_INTERVAL, caller.applicationId(), conversationId,
+                        messageId);
             });
+        } catch (DatabaseBusyException busy) {
+            // Nothing was refused, so there is nothing to look for, and a second wait would only take the next one's turn.
+            throw busy;
         } catch (DatabaseException refused) {
             Optional<AnswerState> state = stateOf(caller, conversationId, messageId);
             if (state.isPresent() && state.get().status() != Status.IN_PROGRESS) {
@@ -458,13 +472,24 @@ public final class DatabaseMessages implements Messages {
      * Looks at the lease and writes the ending in one transaction, with the lease locked: a renewal that came first is
      * seen, and one that comes now waits, then finds the answer ended. A request to cancel that comes while this call
      * writes leaves message.cancelled as the only ending; when it comes too late for even that, the answer goes on, and a
-     * later look ends it.
+     * later look ends it. So it does when another transaction holds the answer, or the database is busy: this look tells
+     * nothing then, and waits for no one (point 82).
      */
     @Override
     public Expiry endIfExpired(Owner caller, String conversationId, String messageId) {
+        try {
+            return lookAtTheLease(caller, conversationId, messageId);
+        } catch (DatabaseBusyException held) {
+            return new Expiry.Running();
+        }
+    }
+
+    private Expiry lookAtTheLease(Owner caller, String conversationId, String messageId) {
         Optional<Expiry> outcome;
         try {
             outcome = database.inTenantTx(caller.tenantId(), tx -> endExpired(tx, caller, conversationId, messageId));
+        } catch (DatabaseBusyException held) {
+            throw held;
         } catch (DatabaseException refused) {
             Optional<AnswerState> state = stateOf(caller, conversationId, messageId);
             if (state.isPresent() && state.get().status() != Status.IN_PROGRESS) {
@@ -489,13 +514,10 @@ public final class DatabaseMessages implements Messages {
         if (state.isEmpty()) {
             return new Expiry.NotFound();
         }
-        if (state.get().status() == Status.IN_PROGRESS) {
-            throw new IllegalStateException("Answer " + messageId + " is in progress, yet it has no lease");
-        }
-        return new Expiry.AlreadyEnded(state.get().status());
+        return state.get().status() == Status.IN_PROGRESS ? new Expiry.Running() : new Expiry.AlreadyEnded(state.get().status());
     }
 
-    /** Empty when the answer has no lease, or ended while this transaction wrote; a fresh look tells which. */
+    /** Empty when another transaction holds the answer or its lease, or it ended meanwhile; a fresh look tells which. */
     private static Optional<Expiry> endExpired(Tx tx, Owner caller, String conversationId, String messageId) {
         List<Lease> held = tx.query(HOLD_LEASE, Lease::of, caller.applicationId(), conversationId, messageId);
         if (held.isEmpty()) {
@@ -537,9 +559,16 @@ public final class DatabaseMessages implements Messages {
     }
 
     private Optional<AnswerState> stateOf(Owner caller, String conversationId, String messageId) {
-        return database.inTenantTx(caller.tenantId(), tx -> tx.query(ANSWER_STATE,
+        return stateOf(caller, conversationId, messageId, Duration.ZERO);
+    }
+
+    /** @param trying how long it goes on trying a busy database after its first try */
+    private Optional<AnswerState> stateOf(Owner caller, String conversationId, String messageId, Duration trying) {
+        Function<Tx, List<AnswerState>> look = tx -> tx.query(ANSWER_STATE,
                 row -> new AnswerState(status(row.string("status")), row.flag("cancel_requested")),
-                caller.applicationId(), conversationId, messageId)).stream().findFirst();
+                caller.applicationId(), conversationId, messageId);
+        return (trying.isZero() ? database.inTenantTx(caller.tenantId(), look)
+                : database.inTenantTx(caller.tenantId(), trying, look)).stream().findFirst();
     }
 
     /** Where an answer stands, as a fresh look finds it. */
@@ -616,7 +645,7 @@ public final class DatabaseMessages implements Messages {
     /** The database picks the last messages that count; the answers before the first user message among them go here. */
     @Override
     public List<Message> historyFor(Owner caller, String conversationId, String answerId) {
-        List<Message> history = new ArrayList<>(database.inTenantTx(caller.tenantId(), tx -> tx.query(
+        List<Message> history = new ArrayList<>(database.inTenantTx(caller.tenantId(), DatabasePort.UNDER_WAY, tx -> tx.query(
                 HISTORY, DatabaseMessages::message, caller.applicationId(), conversationId, answerId, MAX_HISTORY,
                 MAX_HISTORY_TEXT)));
         while (!history.isEmpty() && history.getFirst().role() != Role.USER) {

@@ -3,13 +3,10 @@ package aie.adapters.storepg;
 import aie.ports.DatabasePort;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
-import java.time.Duration;
 import org.postgresql.ds.PGSimpleDataSource;
 
 /** The database of the roles that serve traffic or change data: api, worker and admin. */
 public final class PgRuntime {
-
-    private static final Duration TRANSACTION_TIMEOUT = Duration.ofSeconds(30);
 
     private PgRuntime() {
     }
@@ -20,29 +17,41 @@ public final class PgRuntime {
      */
     public static DatabasePort connect(String url, String appPassword) {
         PgSelfCheck.run(url, appPassword);
-        return new PgDatabase(runtimeConnections(url, appPassword), TRANSACTION_TIMEOUT);
+        return new PgDatabase(runtimeConnections(url, appPassword, PgTimes.RUNTIME), PgTimes.RUNTIME.stuck());
     }
 
     /**
      * A pool of at most {@code size} connections for a role that serves traffic. The rules of {@link #connect} hold
-     * here too: the self-check comes first, and every connection is engine_app without session options.
+     * here too: the self-check comes first, and every connection is engine_app with no session options but the engine's.
      */
     public static PgPool pool(String url, String appPassword, int size) {
+        return pool(url, appPassword, size, PgTimes.RUNTIME);
+    }
+
+    /** With other times, so that a test need not wait as long. */
+    static PgPool pool(String url, String appPassword, int size, PgTimes times) {
         PgSelfCheck.run(url, appPassword);
         HikariConfig config = new HikariConfig();
-        config.setDataSource(runtimeConnections(url, appPassword));
+        config.setDataSource(runtimeConnections(url, appPassword, times));
         config.setMaximumPoolSize(size);
         config.setPoolName(PgConnections.RUNTIME_ROLE);
-        return new PgPool(new HikariDataSource(config), TRANSACTION_TIMEOUT);
+        config.setConnectionTimeout(times.connection().toMillis());
+        // A connection that lay idle is asked whether it is alive before it is given out: half the wait is for that, so
+        // that a dead one leaves time to give out another.
+        config.setValidationTimeout(times.connection().toMillis() / 2);
+        return new PgPool(new HikariDataSource(config), times);
     }
 
     /**
      * The address picks the server and nothing else. Session options would be the worst leak: a default for
-     * app.tenant_id there would give every transaction without a tenant one after all.
+     * app.tenant_id there would give every transaction without a tenant one after all. The engine's own say how long the
+     * database lets a statement or a transaction be ({@link PgTimes}, point 82).
      */
-    private static PGSimpleDataSource runtimeConnections(String url, String appPassword) {
+    private static PGSimpleDataSource runtimeConnections(String url, String appPassword, PgTimes times) {
         PGSimpleDataSource dataSource = PgConnections.as(PgConnections.RUNTIME_ROLE, url, appPassword);
-        dataSource.setOptions(null);
+        dataSource.setOptions(times.sessionOptions());
+        dataSource.setSocketTimeout(Math.toIntExact(times.silence().toSeconds()));
+        dataSource.setTcpKeepAlive(true);
         return dataSource;
     }
 }

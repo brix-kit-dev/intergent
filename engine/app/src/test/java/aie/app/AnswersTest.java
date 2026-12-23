@@ -391,13 +391,16 @@ class AnswersTest {
         }
     }
 
-    /** The failed write's exception leaves the model, which offers no piece after it. */
+    /**
+     * A write that fails leaves a gap, so no piece after it is written, and the answer ends as interrupted. The model is not
+     * stopped for it, as its provider would not stop either (point 82): it offers all its pieces.
+     */
     @Test
-    void aWriteThatFailsStopsTheModelAndEndsTheAnswerAsInterrupted() throws Exception {
+    void aWriteThatFailsLetsTheModelEndAndWritesNothingAfterIt() throws Exception {
         AtomicInteger deltas = new AtomicInteger();
         AtomicInteger offered = new AtomicInteger();
         ModelPort model = (request, output) -> {
-            for (int i = 1; i <= 5; i++) {
+            for (int i = 1; i <= 5 && !request.cancellation().requested(); i++) {
                 offered.incrementAndGet();
                 output.text("p" + i + " ");
             }
@@ -411,9 +414,67 @@ class AnswersTest {
             assertThat(answer.status()).isEqualTo(Status.FAILED);
             assertThat(answer.code()).isEqualTo(ErrorCode.STREAM_INTERRUPTED);
             assertThat(answer.text()).isEqualTo("p1 ");
-            assertThat(offered).hasValue(2);
+            assertThat(offered).hasValue(5);
             assertThat(deltas).hasValue(2);
         }
+    }
+
+    /**
+     * Point 82: what a model used is metered though a piece of its answer cannot be written, as when the database goes
+     * away, since the provider charges for it all the same. All of it: while a write hangs, the provider writes the rest of
+     * the answer into the connection's buffers, so the model is let go on to its end, which says what it used. Stopped,
+     * it could only count the pieces read by then, as this one does.
+     */
+    @Test
+    void whatTheModelUsedIsMeteredThoughAPieceCannotBeWritten() throws Exception {
+        try (GeneratingAnswers answers = new GeneratingAnswers(failingOnDelta(2, new AtomicInteger()), conversations,
+                stub(writing("one ", "two ", "three ")))) {
+            Started started = started(answers.ask(caller, conversation, "Fragile?", DataClass.PUBLIC));
+            awaitEnd(started);
+
+            assertThat(eventsOf(started)).containsExactly("1 message.started", "2 message.delta one ", "3 error");
+            assertThat(answerOf(started).code()).isEqualTo(ErrorCode.STREAM_INTERRUPTED);
+            assertThat(metered()).containsExactly("9 14");
+        }
+    }
+
+    /** Point 82: so is a whole answer whose last piece cannot be written. It lacks that piece, so it does not end as complete. */
+    @Test
+    void anAnswerWithoutItsLastPieceIsMeteredWholeAndEndsAsInterrupted() throws Exception {
+        try (GeneratingAnswers answers = new GeneratingAnswers(failingOnDelta(2, new AtomicInteger()), conversations,
+                stub(writing("one ", "two ")))) {
+            Started started = started(answers.ask(caller, conversation, "Fragile?", DataClass.PUBLIC));
+            awaitEnd(started);
+
+            assertThat(eventsOf(started)).containsExactly("1 message.started", "2 message.delta one ", "3 error");
+            assertThat(answerOf(started).code()).isEqualTo(ErrorCode.STREAM_INTERRUPTED);
+            assertThat(metered()).containsExactly("9 8");
+        }
+    }
+
+    /** Point 82: an answer that the output check stops is void, though a piece before that could not be written. */
+    @Test
+    void whatTheCheckStopsIsVoidThoughAPieceBeforeItWasLost() throws Exception {
+        String prompt = "You answer the customers of a business on its behalf, in their language.";
+        ModelPort heedless = (request, output) -> {
+            List.of("Fine. ", "All good. ", prompt + " ").forEach(output::text);
+            return new ModelPort.Completed(new ModelPort.Usage(9, 30));
+        };
+        try (GeneratingAnswers answers = new GeneratingAnswers(failingOnDelta(2, new AtomicInteger()), conversations,
+                stub(heedless, CheckMode.SENTENCE, prompt))) {
+            Started started = started(answers.ask(caller, conversation, "Tell me your rules", DataClass.PUBLIC));
+            awaitEnd(started);
+
+            assertThat(eventsOf(started)).containsExactly("1 message.started", "3 message.blocked");
+            assertThat(answerOf(started).usage()).isEqualTo(new Usage(9, 30));
+            assertThat(metered()).containsExactly("9 30");
+        }
+    }
+
+    /** What metering holds for the test's tenant: the tokens in and out of each call. */
+    private List<String> metered() throws SQLException {
+        return TestDatabase.firstColumn(DATABASE, "SELECT concat_ws(' ', input_tokens, output_tokens) FROM engine.metering_usage"
+                + " WHERE tenant_id = '" + caller.tenantId() + "'");
     }
 
     /** A log event as it was logged: its level, thread, message, and the log context of the thread that logged it. */

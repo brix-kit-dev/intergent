@@ -12,6 +12,7 @@ import aie.modules.conversation.api.Messages.ErrorCode;
 import aie.modules.conversation.api.Messages.Event;
 import aie.modules.conversation.api.Messages.EventType;
 import aie.modules.conversation.internal.LocalEventSignals;
+import aie.ports.DatabaseBusyException;
 import aie.ports.DatabaseException;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -88,6 +89,8 @@ class EventStreamTest {
         private final List<Duration> looks = new ArrayList<>();
         private Instant writerGone;
         private RuntimeException failure;
+        private Instant busyFrom = Instant.MAX;
+        private Instant busyUntil = Instant.MAX;
 
         Log(Time time) {
             this.time = time;
@@ -97,6 +100,12 @@ class EventStreamTest {
             events.add(event);
             shownFrom.put(event.seq(), T0.plus(moment));
             return this;
+        }
+
+        /** The database is busy from the first moment until the second. */
+        void busy(Duration from, Duration until) {
+            busyFrom = T0.plus(from);
+            busyUntil = T0.plus(until);
         }
 
         Log writerGoneAt(Duration moment) {
@@ -121,14 +130,19 @@ class EventStreamTest {
         Messages messages() {
             return (Messages) Proxy.newProxyInstance(Messages.class.getClassLoader(), new Class<?>[] {Messages.class},
                     (proxy, method, arguments) -> {
+                        boolean busy = !time.now.isBefore(busyFrom) && time.now.isBefore(busyUntil);
                         if (method.getName().equals("endIfExpired")) {
-                            return lookAtTheLease(arguments);
+                            // A look at a busy database tells nothing, as the contract of Messages says.
+                            return busy ? new Messages.Expiry.Running() : lookAtTheLease(arguments);
                         }
                         if (!method.getName().equals("eventsAfter")) {
                             throw new UnsupportedOperationException(method.getName());
                         }
                         if (failure != null) {
                             throw failure;
+                        }
+                        if (busy) {
+                            throw new DatabaseBusyException("No connection came free in time", null);
                         }
                         Owner caller = (Owner) arguments[0];
                         long after = (long) arguments[3];
@@ -489,6 +503,30 @@ class EventStreamTest {
         log.failure = new DatabaseException("The transaction failed", new IllegalStateException("down"));
 
         assertThatThrownBy(() -> send(0)).isSameAs(log.failure);
+    }
+
+    /**
+     * Point 82: while the database is busy a look finds nothing, neither at the log nor at the writer's lease, and the stream
+     * goes on, with its heartbeats, until the log can be read again. Its caller misses nothing.
+     */
+    @Test
+    void aStreamOutlastsABusyDatabase() {
+        log.at(Duration.ZERO, started(1)).at(seconds(5), delta(2, "Hel")).at(seconds(22), completed(3));
+        log.busy(seconds(1), seconds(20));
+
+        String sent = send(0);
+
+        assertThat(sent).contains("id: 1\n", "id: 2\n", "id: 3\nevent: message.completed\n").contains(HEARTBEAT);
+    }
+
+    /** A database that stays busy for 30 seconds ends the stream as any failure to read the log does. */
+    @Test
+    void aStreamGivesUpADatabaseThatStaysBusy() {
+        log.at(Duration.ZERO, started(1));
+        log.busy(seconds(1), Duration.ofHours(1));
+
+        assertThatThrownBy(() -> send(0)).isInstanceOf(DatabaseBusyException.class);
+        assertThat(Duration.between(T0, time.now)).isBetween(seconds(31), seconds(32));
     }
 
     /** A log that a test writes into while the stream reads it, on the real clock. */

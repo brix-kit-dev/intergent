@@ -208,7 +208,7 @@ class IdempotencyTest {
         HttpResponse<String> turnedAway = post(WHEN_FREE, key, once, "{}");
         problem(turnedAway, 429, "rate_limited");
         assertThat(turnedAway.headers().firstValue("Retry-After")).contains("5");
-        assertThat(rowsFor(once)).isEmpty();
+        awaitLetGo(once);
 
         HttpResponse<String> retry = post(WHEN_FREE, key, once, "{}");
         HttpResponse<String> again = post(WHEN_FREE, key, once, "{}");
@@ -221,6 +221,14 @@ class IdempotencyTest {
         assertThat(rowsFor(once)).singleElement().asString().contains(" 201 ");
     }
 
+    /** Waits until the key is let go, which may come a moment after the caller is turned away (point 82). */
+    private void awaitLetGo(String once) throws Exception {
+        for (int look = 0; look < 100 && !rowsFor(once).isEmpty(); look++) {
+            Thread.sleep(50);
+        }
+        assertThat(rowsFor(once)).as("the key is let go").isEmpty();
+    }
+
     /** Each 429 is a fresh try, never a replay of the last one. */
     @Test
     void a429IsNeverReplayed() throws Exception {
@@ -228,7 +236,9 @@ class IdempotencyTest {
         String once = newKey();
 
         problem(post(WHEN_FREE, key, once, "{}"), 429, "rate_limited");
+        awaitLetGo(once);
         problem(post(WHEN_FREE, key, once, "{}"), 429, "rate_limited");
+        awaitLetGo(once);
         HttpResponse<String> third = post(WHEN_FREE, key, once, "{}");
 
         assertThat(third.statusCode()).isEqualTo(201);

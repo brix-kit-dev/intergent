@@ -388,6 +388,11 @@ class MessagePagesTest {
         }
 
         @Override
+        public <T> T inTenantTx(String tenantId, Duration trying, Function<Tx, T> work) {
+            return database.inTenantTx(tenantId, trying, tx -> work.apply(recorded(tx)));
+        }
+
+        @Override
         public <T> T inSystemTx(Function<Tx, T> work) {
             return database.inSystemTx(tx -> work.apply(recorded(tx)));
         }

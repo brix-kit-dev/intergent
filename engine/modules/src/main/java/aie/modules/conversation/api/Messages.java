@@ -121,8 +121,8 @@ public interface Messages {
     /**
      * Renews the lease of an answer in progress for {@link #LEASE} from now, as its writer does while it writes (blueprint
      * 6.4). An answer that has ended has no lease to renew. The renewal tells the writer whether someone asked to cancel the
-     * answer, so that a writer whose model writes nothing for a while still learns of it. It waits at most 2 seconds for each
-     * thing another transaction holds, the lease or the answer, and fails then (point 83).
+     * answer, so that a writer whose model writes nothing for a while still learns of it. It goes on trying while the
+     * database is busy or another transaction holds the lease or the answer, until the next renewal is due (points 82, 83).
      */
     Renewal renew(Owner caller, String conversationId, String messageId);
 
@@ -131,7 +131,8 @@ public interface Messages {
      * with an error event and stream_interrupted, or with message.cancelled when someone asked to cancel it. No one knows
      * then what the model used, so that ending counts no tokens (M2-11 decision 2). While the lease still runs, or once
      * the answer has ended, nothing happens. A renewal and this call take the lease in turn, so a writer that renews in
-     * time keeps its answer.
+     * time keeps its answer. A look that finds the answer or its lease held by another transaction, or the database busy,
+     * tells nothing, and waits for no one: it is {@link Expiry.Running}, and a later look tells more (point 82).
      */
     Expiry endIfExpired(Owner caller, String conversationId, String messageId);
 

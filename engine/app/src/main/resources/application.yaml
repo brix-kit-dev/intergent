@@ -16,6 +16,10 @@ server:
 logging:
   pattern:
     correlation: "[%X{request_id:-}] [%X{trace_id:-}] [%X{data_class:-}] "
+  level:
+    # It logs a rollback that failed, at ERROR and with a stack trace, as for each connection a restart of the database
+    # drops. The engine keeps that failure with the one the rollback was for, and logs both once (point 82, PgDatabase).
+    org.springframework.transaction.support.TransactionTemplate: "off"
 spring:
   main:
     banner-mode: "off"

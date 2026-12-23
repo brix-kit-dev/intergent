@@ -19,17 +19,17 @@ import aie.core.tenancy.internal.DatabaseProvisioning;
 import aie.core.trust.api.CheckMode;
 import aie.core.trust.api.DataClass;
 import aie.core.trust.internal.DatabaseAudit;
-import aie.modules.conversation.api.Answers;
-import aie.modules.conversation.api.Answers.Start;
 import aie.modules.conversation.api.Answers.Start.Started;
+import aie.modules.conversation.api.Answers.Start;
+import aie.modules.conversation.api.Answers;
 import aie.modules.conversation.api.Conversations;
-import aie.modules.conversation.api.Messages;
 import aie.modules.conversation.api.Messages.CancelRequest;
 import aie.modules.conversation.api.Messages.Event;
 import aie.modules.conversation.api.Messages.EventType;
 import aie.modules.conversation.api.Messages.Message;
 import aie.modules.conversation.api.Messages.Status;
 import aie.modules.conversation.api.Messages.Usage;
+import aie.modules.conversation.api.Messages;
 import aie.modules.conversation.internal.DatabaseConversations;
 import aie.modules.conversation.internal.DatabaseMessages;
 import aie.modules.conversation.internal.GeneratingAnswers;
@@ -44,6 +44,7 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -373,12 +374,11 @@ class CancellingAnswersTest {
     }
 
     /**
-     * The writer goes wrong after the request, as when the database goes away for a write: the model's usage goes with
-     * the failure, and the answer takes no ending but message.cancelled, so the writer writes nothing and leaves the
-     * answer to a reader once its lease runs out (M2-11).
+     * A write goes wrong after the request, as when the database goes away for it. The model stops and still tells what it
+     * used (point 82), so the answer ends as cancelled with that, as any does whose request was kept.
      */
     @Test
-    void aWriterThatGoesWrongAfterARequestLeavesTheAnswerToALaterReader() throws Exception {
+    void aWriteThatGoesWrongAfterARequestStillEndsTheAnswerCancelled() throws Exception {
         AtomicInteger deltas = new AtomicInteger();
         Messages failingOnSecondDelta = (Messages) Proxy.newProxyInstance(Messages.class.getClassLoader(),
                 new Class<?>[] {Messages.class}, (proxy, method, arguments) -> {
@@ -391,16 +391,42 @@ class CancellingAnswersTest {
                         throw e.getCause();
                     }
                 });
+
+        Started started = cancelledBeforeItsSecondPiece(failingOnSecondDelta, output -> output.text("two "));
+
+        assertThat(answerOf(started).status()).isEqualTo(Status.CANCELLED);
+        assertThat(answerOf(started).usage()).isEqualTo(new Usage(3, 8));
+        assertThat(eventsOf(started)).extracting(Event::type)
+                .containsExactly(EventType.MESSAGE_STARTED, EventType.MESSAGE_DELTA, EventType.MESSAGE_CANCELLED);
+    }
+
+    /**
+     * The model's call goes wrong after the request, as no adapter's should: what the model used goes with the failure, and
+     * the answer takes no ending but message.cancelled, so the writer writes nothing and leaves the answer to a reader once
+     * its lease runs out (M2-11).
+     */
+    @Test
+    void aWriterThatGoesWrongAfterARequestLeavesTheAnswerToALaterReader() throws Exception {
+        Started started = cancelledBeforeItsSecondPiece(messages, output -> {
+            throw new IllegalStateException("The test's model broke");
+        });
+
+        assertThat(answerOf(started).status()).isEqualTo(Status.IN_PROGRESS);
+        assertThat(eventsOf(started)).extracting(Event::type).containsExactly(EventType.MESSAGE_STARTED, EventType.MESSAGE_DELTA);
+    }
+
+    /** An answer once it is over, which was asked to cancel after its first piece, and whose model then did this. */
+    private Started cancelledBeforeItsSecondPiece(Messages through, Consumer<ModelPort.Output> then) throws Exception {
         CountDownLatch written = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         ModelPort twoPieces = (request, output) -> {
             output.text("one ");
             written.countDown();
             await(release);
-            output.text("two ");
+            then.accept(output);
             return new ModelPort.Completed(new ModelPort.Usage(3, 8));
         };
-        try (GeneratingAnswers writer = new GeneratingAnswers(failingOnSecondDelta, conversations, stub(twoPieces))) {
+        try (GeneratingAnswers writer = new GeneratingAnswers(through, conversations, stub(twoPieces))) {
             Started started = started(writer.ask(caller, conversation, "Two?", DataClass.PUBLIC));
             assertThat(written.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
             waitForEvents(started, 2);
@@ -408,10 +434,7 @@ class CancellingAnswersTest {
             assertThat(messages.requestCancel(caller, conversation, idOf(started))).isEqualTo(new CancelRequest.Recorded());
             release.countDown();
             awaitEnd(started);
-
-            assertThat(answerOf(started).status()).isEqualTo(Status.IN_PROGRESS);
-            assertThat(eventsOf(started)).extracting(Event::type)
-                    .containsExactly(EventType.MESSAGE_STARTED, EventType.MESSAGE_DELTA);
+            return started;
         }
     }
 }

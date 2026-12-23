@@ -20,6 +20,7 @@ import aie.ports.Row;
 import aie.ports.Tx;
 import java.io.IOException;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -479,6 +480,11 @@ class DatabaseAuditTest {
                         return tx.query(sql, mapper, arguments);
                     }
                 }));
+            }
+
+            @Override
+            public <T> T inTenantTx(String tenantId, Duration trying, Function<Tx, T> work) {
+                return inTenantTx(tenantId, work);
             }
 
             @Override

@@ -1,15 +1,19 @@
 package aie.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import aie.app.TestApi.StandInAnswers.Outcome;
 import aie.core.tenancy.api.IdempotencyKeys;
 import aie.core.trust.api.DataClass;
 import aie.modules.conversation.api.Answers;
+import aie.modules.conversation.api.Messages;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
 import java.net.http.HttpRequest.BodyPublishers;
+import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -17,6 +21,8 @@ import java.time.Duration;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -49,6 +55,8 @@ class StreamedRetriesTest {
         final List<String> fingerprints = new CopyOnWriteArrayList<>();
         volatile Claim next = new Claim.Acquired();
         volatile boolean failToStream;
+        /** What letting a key go waits for first, as it does for a busy database (point 82). */
+        volatile CountDownLatch letsGoAfter = new CountDownLatch(0);
 
         @Override
         public Claim claim(Key key, String fingerprint) {
@@ -72,6 +80,11 @@ class StreamedRetriesTest {
 
         @Override
         public void release(Key key) {
+            try {
+                letsGoAfter.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
             calls.add("release " + key.value());
         }
     }
@@ -99,6 +112,12 @@ class StreamedRetriesTest {
         KEYS.fingerprints.clear();
         KEYS.next = new IdempotencyKeys.Claim.Acquired();
         KEYS.failToStream = false;
+        messages().findsLeft.set(-1);
+        messages().readsLeft.set(-1);
+    }
+
+    private static TestApi.StandInMessages messages() {
+        return (TestApi.StandInMessages) context.getBean(Messages.class);
     }
 
     /** POST .../messages of conv_1 with BODY, the test's server key and any further headers, in pairs. */
@@ -255,7 +274,85 @@ class StreamedRetriesTest {
         HttpResponse<String> response = streamed();
 
         assertThat(response.statusCode()).isEqualTo(429);
+        for (int look = 0; look < 100 && KEYS.calls.size() < 2; look++) {
+            Thread.sleep(20);
+        }
         assertThat(KEYS.calls).containsExactly("claim s-1", "release s-1");
+    }
+
+    /**
+     * Point 82: the caller is turned away first, and its key is let go after that. Letting it go may wait for the database
+     * that turned the caller away.
+     */
+    @Test
+    void theCallerIsTurnedAwayBeforeItsKeyIsLetGo() throws Exception {
+        ANSWERS.outcome = Outcome.BUSY;
+        CountDownLatch free = new CountDownLatch(1);
+        KEYS.letsGoAfter = free;
+
+        long asked = System.nanoTime();
+        HttpClient oneConnection = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+        HttpResponse<String> response = oneConnection.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + PATH))
+                .header("Authorization", TestApi.AUTHORIZATION).header("Content-Type", "application/json").header("Idempotency-Key", "s-1")
+                .timeout(Duration.ofSeconds(20)).POST(BodyPublishers.ofString(BODY)).build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(oneConnection.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/healthz")).build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode()).as("the next request on the connection waits for nothing").isEqualTo(200);
+        Duration took = Duration.ofNanos(System.nanoTime() - asked);
+        List<String> before = List.copyOf(KEYS.calls);
+        free.countDown();
+
+        assertThat(response.statusCode()).isEqualTo(429);
+        assertThat(response.headers().firstValue("Retry-After")).contains("5");
+        assertThat(response.body()).contains("rate_limited");
+        assertThat(took).isLessThan(Duration.ofSeconds(5));
+        assertThat(before).containsExactly("claim s-1");
+        for (int look = 0; look < 100 && KEYS.calls.size() < 2; look++) {
+            Thread.sleep(20);
+        }
+        assertThat(KEYS.calls).containsExactly("claim s-1", "release s-1");
+    }
+
+    /**
+     * Point 82: once the question is stored, no busy database makes the request look as if it had done nothing: the answer
+     * comes back as it was stored, in progress, with the ID to read it by, and the key keeps that. Turned away with 503 and
+     * its key let go, the caller would come again, be answered twice and pay twice.
+     */
+    @Test
+    void anAnswerThatCannotBeReadBackComesInProgressAndKeepsItsKey() throws Exception {
+        messages().findsLeft.set(0);
+
+        HttpResponse<String> response = send("Idempotency-Key", "s-1");
+
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        assertThat(response.body()).contains("\"id\":\"" + theAnswer() + "\"", "\"status\":\"in_progress\"");
+        assertThat(KEYS.calls).containsExactly("claim s-1", "finish s-1 200");
+        assertThat(ANSWERS.calls).filteredOn(call -> call.contains(" asks ")).hasSize(1);
+    }
+
+    /**
+     * The same for a stream: it has started once the question is stored, so a log that cannot be read then breaks the stream
+     * off, and tells nobody that nothing was done. Its caller has the answer's ID by then, to follow it by.
+     */
+    @Test
+    void aStreamHasStartedOnceItsQuestionIsStored() throws Exception {
+        messages().readsLeft.set(0);
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + PATH))
+                .header("Authorization", TestApi.AUTHORIZATION).header("Content-Type", "application/json")
+                .header("Accept", "text/event-stream").timeout(Duration.ofSeconds(20)).POST(BodyPublishers.ofString(BODY)).build();
+
+        HttpResponse<InputStream> response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofInputStream());
+        StringBuilder got = new StringBuilder();
+        try (InputStream body = response.body()) {
+            assertThatThrownBy(() -> {
+                for (int next = body.read(); next >= 0; next = body.read()) {
+                    got.append((char) next);
+                }
+            }).isInstanceOf(IOException.class);
+        }
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(got.toString()).isEqualTo("id: 1\nevent: message.started\ndata: {\"message_id\":\"" + theAnswer() + "\"}\n\n");
+        assertThat(ANSWERS.calls).filteredOn(call -> call.contains(" asks ")).hasSize(1);
     }
 
     /** A key that cannot keep the answer's message costs the caller nothing: the stream goes out, and the error is logged. */
