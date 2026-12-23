@@ -8,15 +8,16 @@ package aie.http;
  */
 public record StreamLimit(int max) {
 
-    /** A quarter of the slots is what one tenant's visitors or servers may have, so with fewer than four it has none. */
-    public static final int LEAST = 4;
+    /** A quarter of these is one tenant's share, so with fewer than these one visitor's five streams would fill it. */
+    public static final int LEAST = 24;
+    /** So many streams that see nothing new read the log 5,000 times a second already, on 10 connections. */
+    public static final int MOST = 1_000;
     /** Four times the answers an instance writes at once (Answers.MAX_RUNNING): an answer often has a few readers. */
     public static final StreamLimit DEFAULT = new StreamLimit(256);
 
     public StreamLimit {
-        if (max < LEAST) {
-            throw new IllegalArgumentException("A tenant's visitors and servers each need a slot, so at least " + LEAST
-                    + ", not " + max);
+        if (max < LEAST || max > MOST) {
+            throw new IllegalArgumentException("An instance has " + LEAST + " to " + MOST + " stream slots, not " + max);
         }
     }
 }

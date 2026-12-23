@@ -37,8 +37,9 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p>A stream lasts 5 minutes at most, well past the route's 2 minutes. A writer that is there ends its answer within
  * the route's time, and the answer of one that died ends once its lease has run out, since the stream looks at the
- * lease (M2-11-3), so the limit is only a safety net. At the limit the stream closes without an ending event, and the
- * client resumes from the last number it got.
+ * lease (M2-11-3), so for a client that reads the limit is only a safety net. It also ends the stream of one that reads
+ * too slowly, which would keep its slot as long as it likes otherwise (point 86). At the limit the stream closes without
+ * an ending event, and the client resumes from the last number it got.
  */
 final class EventStream {
 
@@ -142,6 +143,9 @@ final class EventStream {
                 signal = signals.next(messageId);
                 List<Event> events = messages.eventsAfter(caller, conversationId, messageId, last, BATCH);
                 for (Event event : events) {
+                    if (!clock.instant().isBefore(deadline)) {
+                        return Ended.TIMED_OUT;
+                    }
                     out.write(sse(event));
                     last = event.seq();
                     if (ending(event.type())) {

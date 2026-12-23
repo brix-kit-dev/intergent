@@ -371,9 +371,9 @@ class ConversationController implements ConversationsApi, StreamsApi {
      * browser, one in another end user's conversation (M2-12-3). Last-Event-ID
      * must be an id the stream sent (M2-8 decision 1), and an empty one is none, as the SSE standard's last event ID is
      * empty until the first event came. A caller that already has the ending gets the headers and nothing else (M2-8
-     * decision 2), and so does HEAD, which has no body to wait for. Only a stream that reads the log takes one of the
-     * instance's stream slots, before its first read; with none free for the caller it is 429 ({@link StreamSlots}, points
-     * 40 and 86).
+     * decision 2), and so does HEAD, which has no body to wait for. Only a stream that sends events takes one of the
+     * instance's stream slots, before it starts; with none free for the caller it is 429 ({@link StreamSlots}, points 40
+     * and 86).
      */
     @Override
     public @Nullable ResponseEntity<String> streamMessageEvents(String conversationId, String messageId,
@@ -740,7 +740,8 @@ class ConversationController implements ConversationsApi, StreamsApi {
     /** Who opens this request's stream: a browser's end user, or the tenant whose server key it is (point 86). */
     private StreamSlots.Opener opener() {
         SessionTokens.Session browser = browser();
-        return browser != null ? new StreamSlots.Opener.Visitor(browser.tenantId(), browser.endUserId())
+        return browser != null ? new StreamSlots.Opener.Visitor(browser.tenantId(), browser.endUserId(),
+                        browser.identityLevel() == SessionTokens.IdentityLevel.ANONYMOUS)
                 : new StreamSlots.Opener.Servers(Objects.requireNonNull(
                         (String) request.getAttribute(ApiKeyFilter.SERVER_TENANT), "No server key's tenant on a server's request"));
     }

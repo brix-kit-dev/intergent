@@ -44,26 +44,28 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Points 40 and 86: who may have how many event streams open on an instance at once. A visitor, the end user of a
  * browser's token, has at most 5, whatever they are for. The streams that follow an answer again, resumes and streamed
- * retries, take a slot each, and the instance has 24 here: half of them are the visitors', one tenant's visitors have at
- * most half of those, and the servers' half goes the same way, by the tenant whose key it is. The stream of a new
- * question takes no slot, since the answers an instance writes at once bound those: it opens however full the slots are.
- * A stream that may not open is 429 with Retry-After and has done nothing, and a slot comes back however its stream ends.
- * On the real web stack with stand-ins, whose answers stay in progress until a test ends them.
+ * retries, take a slot each, and the instance has 24 here: half of them are the anonymous visitors', and half the
+ * servers' and signed-in users', by the tenant whose key or token it is; one tenant has at most half of each half, 6. The
+ * stream of a new question takes no slot, since the answers an instance writes at once bound those: it opens however full
+ * the slots are. A stream that may not open is 429 with Retry-After and has asked nothing, and a slot comes back however
+ * its stream ends. On the real web stack with stand-ins, whose answers stay in progress until a test ends them.
  */
 @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class StreamLimitTest {
 
-    /** The slots a tenant's visitors may have at once, and so its servers: a quarter of the instance's. */
+    /** The slots a tenant has at most in each half: a quarter of the instance's. */
     private static final int SHARE = 6;
     private static final StreamLimit LIMIT = new StreamLimit(4 * SHARE);
     private static final String VISITOR_FULL = "This end user has as many event streams open as it may have at once, so try"
             + " again after Retry-After";
-    private static final String VISITORS_FULL = "The tenant's visitors have as many event streams open on this instance as they"
+    private static final String ANONYMOUS_FULL = "The tenant's anonymous visitors have as many event streams open on this"
+            + " instance as they may, so try again after Retry-After";
+    private static final String KNOWN_FULL = "The tenant's servers and signed-in users have as many event streams open on this"
+            + " instance as they may, so try again after Retry-After";
+    private static final String ALL_ANONYMOUS_FULL = "This instance has as many event streams open for anonymous visitors as it"
             + " may, so try again after Retry-After";
-    private static final String SERVERS_FULL = "The tenant's servers have as many event streams open on this instance as they may,"
-            + " so try again after Retry-After";
-    private static final String INSTANCE_FULL = "This instance has as many event streams open as it may, so try again after"
-            + " Retry-After";
+    private static final String ALL_KNOWN_FULL = "This instance has as many event streams open for servers and signed-in users"
+            + " as it may, so try again after Retry-After";
     private static final String PAGE = "https://shop.example.com";
     /** The server keys of three tenants. */
     private static final Map<String, Owner> SERVER_KEYS = Map.of(TestApi.KEY, TestApi.OWNER,
@@ -157,12 +159,21 @@ class StreamLimitTest {
         return "aie_test_dev_" + tenant.repeat(40);
     }
 
-    /** The end user of a browser with a token for the tenant's application. */
+    /** An anonymous visitor of the tenant's application, as a page trades its site key for one. */
     private static Caller visitor(String tenant, String endUserId) {
-        Owner owner = new Owner(endUserId, tenant, "app_" + tenant.substring("ten_".length()));
-        String token = TestApi.SESSION_TOKENS.issue(new SessionTokens.Session(tenant, owner.applicationId(), endUserId,
-                SessionTokens.IdentityLevel.ANONYMOUS, List.of(), Map.of(), null)).token();
-        return new Caller(owner, endUserId, List.of("Authorization", "Bearer " + token, "Origin", PAGE));
+        return browser(new SessionTokens.Session(tenant, "app_" + tenant.substring("ten_".length()), endUserId,
+                SessionTokens.IdentityLevel.ANONYMOUS, List.of(), Map.of(), null));
+    }
+
+    /** A user of the tenant's application whom its servers signed in. */
+    private static Caller signedIn(String tenant, String endUserId) {
+        return browser(new SessionTokens.Session(tenant, "app_" + tenant.substring("ten_".length()), endUserId,
+                SessionTokens.IdentityLevel.VERIFIED, List.of(), Map.of(), null));
+    }
+
+    private static Caller browser(SessionTokens.Session session) {
+        return new Caller(new Owner(session.endUserId(), session.tenantId(), session.applicationId()), session.endUserId(),
+                List.of("Authorization", "Bearer " + TestApi.SESSION_TOKENS.issue(session).token(), "Origin", PAGE));
     }
 
     /** ten_test's servers, with its server key. */
@@ -324,66 +335,107 @@ class StreamLimitTest {
         assertFull(ask(visitor, visitor.conversation(), "text/event-stream"), VISITOR_FULL);
     }
 
+    /** A visitor is the same one whichever token it uses: another token for the same end user opens no sixth stream. */
+    @Test
+    void anotherTokenOfTheSameVisitorOpensNoMoreStreams() throws Exception {
+        followsTimes(5, visitor("ten_test", "eu_1"));
+
+        Caller again = browser(new SessionTokens.Session("ten_test", "app_test", "eu_1", SessionTokens.IdentityLevel.UNVERIFIED,
+                List.of(), Map.of("order", "A-1"), "ja-JP"));
+        assertFull(follow(running(again)), VISITOR_FULL);
+        assertFull(ask(again, again.conversation(), "text/event-stream"), VISITOR_FULL);
+    }
+
     /**
-     * One tenant's visitors follow answers in a quarter of the slots at most, however many they are. The next of them
-     * waits, and still asks new questions; other tenants' visitors and the tenant's own servers have their slots.
+     * One tenant's anonymous visitors follow answers in a quarter of the slots at most, however many they are. The next of
+     * them waits, and still asks new questions; other tenants' visitors, and the tenant's own signed-in users and servers,
+     * have their slots.
      */
     @Test
-    void aTenantsVisitorsTakeAQuarterOfTheSlotsAtMost() throws Exception {
+    void aTenantsAnonymousVisitorsTakeAQuarterOfTheSlotsAtMost() throws Exception {
         followsTimes(5, visitor("ten_test", "eu_1"));
         followsTimes(1, visitor("ten_test", "eu_2"));
 
         Caller third = visitor("ten_test", "eu_3");
-        assertFull(follow(running(third)), VISITORS_FULL);
+        assertFull(follow(running(third)), ANONYMOUS_FULL);
         asks(third);
         follows(visitor("ten_a", "eu_4"));
+        follows(signedIn("ten_test", "eu_5"));
         follows(server());
     }
 
     /**
-     * The visitors of all tenants together follow answers in half the slots at most, so that public site keys, which let
-     * anyone be a visitor, never take the servers' half; and a visitor still asks new questions then.
+     * The anonymous visitors of all tenants together follow answers in half the slots at most, so that public site keys,
+     * which let anyone be one, never take what the servers and the signed-in users need; and a visitor still asks new
+     * questions then.
      */
     @Test
-    void theVisitorsTakeHalfTheSlotsAtMostTogether() throws Exception {
+    void theAnonymousVisitorsTakeHalfTheSlotsAtMostTogether() throws Exception {
         followsTimes(5, visitor("ten_test", "eu_1"));
         followsTimes(1, visitor("ten_test", "eu_2"));
         followsTimes(5, visitor("ten_a", "eu_3"));
         followsTimes(1, visitor("ten_a", "eu_4"));
 
         Caller other = visitor("ten_b", "eu_5");
-        assertFull(follow(running(other)), INSTANCE_FULL);
+        assertFull(follow(running(other)), ALL_ANONYMOUS_FULL);
         asks(other);
+        follows(signedIn("ten_b", "eu_6"));
         follows(server("ten_b"));
     }
 
     /**
-     * A tenant's servers follow answers in a quarter of the slots at most, whichever tenant they act for: a stream they
-     * open On-Behalf-Of a lower tenant is their own tenant's. They still ask, and the lower tenant's visitors and other
-     * tenants' servers have their slots.
+     * A tenant's servers and signed-in users follow answers in a quarter of the slots at most, whichever tenant the
+     * servers act for: a stream they open On-Behalf-Of a lower tenant is their own tenant's. They still ask, and the
+     * tenant's anonymous visitors, the lower tenant's users and other tenants' servers have their slots.
      */
     @Test
-    void aTenantsServersTakeAQuarterOfTheSlotsAtMostWhoeverTheyActFor() throws Exception {
-        followsTimes(3, server());
-        followsTimes(3, serverForTheLowerTenant());
+    void aTenantsServersAndSignedInUsersTakeAQuarterOfTheSlotsAtMost() throws Exception {
+        followsTimes(2, server());
+        followsTimes(2, serverForTheLowerTenant());
+        followsTimes(2, signedIn("ten_test", "eu_1"));
 
-        assertFull(follow(running(server())), SERVERS_FULL);
-        assertFull(follow(running(serverForTheLowerTenant())), SERVERS_FULL);
+        assertFull(follow(running(server())), KNOWN_FULL);
+        assertFull(follow(running(serverForTheLowerTenant())), KNOWN_FULL);
+        assertFull(follow(running(signedIn("ten_test", "eu_2"))), KNOWN_FULL);
         asks(server());
         asks(serverForTheLowerTenant());
-        follows(visitor("ten_lower", "eu_1"));
+        asks(signedIn("ten_test", "eu_2"));
+        follows(visitor("ten_test", "eu_3"));
+        follows(signedIn("ten_lower", "eu_4"));
         follows(server("ten_a"));
     }
 
-    /** The servers of all tenants together follow answers in half the slots at most, so the visitors keep theirs. */
+    /** The servers and signed-in users of all tenants together have half the slots, so anonymous visitors keep theirs. */
     @Test
-    void theServersTakeHalfTheSlotsAtMostTogether() throws Exception {
+    void theServersAndSignedInUsersTakeHalfTheSlotsAtMostTogether() throws Exception {
         followsTimes(SHARE, server());
         followsTimes(SHARE, server("ten_a"));
 
-        assertFull(follow(running(server("ten_b"))), INSTANCE_FULL);
+        assertFull(follow(running(server("ten_b"))), ALL_KNOWN_FULL);
+        assertFull(follow(running(signedIn("ten_b", "eu_1"))), ALL_KNOWN_FULL);
         asks(server("ten_b"));
-        follows(visitor("ten_b", "eu_1"));
+        follows(visitor("ten_b", "eu_2"));
+    }
+
+    /**
+     * A stream that may not open counts nowhere: a visitor refused over and over, as its tenant's slots are taken, still
+     * has none of its own five.
+     */
+    @Test
+    void aRefusedStreamCountsNowhere() throws Exception {
+        followsTimes(5, visitor("ten_test", "eu_1"));
+        followsTimes(1, visitor("ten_test", "eu_2"));
+        Caller waiting = visitor("ten_test", "eu_3");
+        Running answer = running(waiting);
+
+        for (int i = 0; i < 6; i++) {
+            assertFull(follow(answer), ANONYMOUS_FULL);
+        }
+
+        for (int i = 0; i < 5; i++) {
+            asks(waiting);
+        }
+        assertFull(ask(waiting, waiting.conversation(), "text/event-stream"), VISITOR_FULL);
     }
 
     /** A streamed retry that joins its answer's stream takes a slot, as a resume does, and the key stays for later. */
@@ -401,7 +453,7 @@ class StreamLimitTest {
         assertThat(started(body)).isEqualTo(answer.answerId());
         opened.add(new OpenStream(answer, body));
 
-        assertFull(retry, SERVERS_FULL);
+        assertFull(retry, KNOWN_FULL);
         assertThat(ANSWERS.calls).as("a retry asks nothing").isEmpty();
         assertThat(RELEASED).as("the key still names the answer, so a later retry joins it").isEmpty();
     }
@@ -426,26 +478,33 @@ class StreamLimitTest {
                 + "/events").header("Last-Event-ID", "3").GET().build())).isEqualTo(200);
     }
 
-    /** A caller that went away gives its slot back once its stream finds that out, at its next write. */
+    /**
+     * A caller that went away gives its slot back once its stream finds that out, as it writes the next events: its answer
+     * goes on, so nothing else ends the stream.
+     */
     @Test
     void aStreamWhoseCallerWentAwayGivesItsSlotBack() throws Exception {
         followsTimes(SHARE, server());
         OpenStream gone = opened.removeLast();
         gone.body().close();
-
-        ANSWERS.cancel(TestApi.OWNER, gone.answer().conversationId(), gone.answer().answerId());
+        String answer = gone.answer().answerId();
 
         Running next = running(server());
-        long until = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        long until = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         HttpResponse<InputStream> response = send(follow(next));
         while (response.statusCode() == 429 && System.nanoTime() < until) {
             response.body().close();
-            Thread.sleep(50);
+            List<Messages.Event> log = ANSWERS.events.get(answer);
+            log.add(new Messages.Event(answer, log.size() + 1, Messages.EventType.MESSAGE_DELTA, "lo", null, null,
+                    TestApi.StandInAnswers.ASKED_AT));
+            Thread.sleep(300);
             response = send(follow(next));
         }
+        assertThat(ANSWERS.answers.get(answer).status()).isEqualTo(Messages.Status.IN_PROGRESS);
         assertThat(response.statusCode()).as("a stream opens once the slot is back").isEqualTo(200);
         opened.add(new OpenStream(next, reader(response)));
-        assertFull(follow(running(server())), SERVERS_FULL);
+        assertFull(follow(running(server())), KNOWN_FULL);
+        ANSWERS.cancel(TestApi.OWNER, gone.answer().conversationId(), answer);
     }
 
     /**
@@ -465,7 +524,7 @@ class StreamLimitTest {
         messages.readsLeft.set(-1);
 
         followsTimes(SHARE, server());
-        assertFull(follow(running(server())), SERVERS_FULL);
+        assertFull(follow(running(server())), KNOWN_FULL);
     }
 
     /** Many streams at once take exactly the slots there are, and every one comes back: the counts are never off. */
@@ -494,11 +553,13 @@ class StreamLimitTest {
         }
     }
 
-    /** A quarter of the slots is a tenant's share, so an instance needs four at least for anyone to have one. */
+    /** With fewer slots one visitor's five streams would fill a tenant's share; more would keep the database busy. */
     @Test
-    void anInstanceHasFourSlotsAtLeast() {
-        assertThat(new StreamLimit(4).max()).isEqualTo(4);
-        assertThatThrownBy(() -> new StreamLimit(3)).isInstanceOf(IllegalArgumentException.class);
+    void anInstanceHas24To1000Slots() {
+        assertThat(new StreamLimit(24).max()).isEqualTo(24);
+        assertThat(new StreamLimit(1000).max()).isEqualTo(1000);
+        assertThatThrownBy(() -> new StreamLimit(23)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new StreamLimit(1001)).isInstanceOf(IllegalArgumentException.class);
         assertThat(StreamLimit.DEFAULT.max()).isEqualTo(256);
     }
 

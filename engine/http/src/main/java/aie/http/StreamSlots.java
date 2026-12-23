@@ -5,6 +5,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
@@ -12,18 +15,19 @@ import org.springframework.web.ErrorResponseException;
 
 /**
  * Who has how many event streams open on this instance (points 40 and 86). A visitor, the end user of a browser's token,
- * has at most {@link #VISITOR}, whatever they are for, so that no one visitor takes what the others need. A stream that
- * follows an answer again, for a resume or a streamed retry, also takes one of the instance's {@link StreamLimit#max()}
- * slots. Half of them are the visitors' and half the servers', and one tenant's visitors, or its servers, have at most
- * half of their half: so a tenant has at most half the slots, and public site keys, which let anyone be a visitor, never
- * take what the servers need.
+ * has at most {@link #VISITOR}, whatever they are for and whichever token opened them, so that no one visitor takes what
+ * the others need. A stream that follows an answer again, for a resume or a streamed retry, also takes one of the
+ * instance's {@link StreamLimit#max()} slots. Half of them are for anonymous visitors, whose tokens a public site key
+ * gives to anyone, and half for those a tenant answers for: its servers, and the users its servers signed in. One tenant
+ * has at most half of each half, so at most half the slots, and whoever holds public site keys never takes what the
+ * servers and the signed-in users need.
  *
  * <p>The stream of a new question takes no slot, so a question is asked and answered however full the slots are. It reads
- * the log only while its answer is being written, and an instance writes few answers at once, each tenant fewer still
- * (M3-6-3), so those bound these streams already.
+ * the log only while its answer is being written, and an instance writes few answers at once ({@code Answers.MAX_RUNNING}),
+ * so those bound how many of these streams read. One whose client does not read it waits on the client, not the database.
  *
- * <p>A stream that may not open has done nothing: 429 with Retry-After, as when the instance writes as many answers as it
- * may. What a stream took comes back when it ends, whichever way it ends.
+ * <p>A stream that may not open has asked and stored nothing: 429 with Retry-After, as when the instance writes as many
+ * answers as it may. What a stream took comes back when it ends, whichever way it ends.
  */
 final class StreamSlots {
 
@@ -32,11 +36,16 @@ final class StreamSlots {
     /** As for a full instance: long enough for some streams to end, short enough for a caller to wait. */
     static final Duration RETRY_AFTER = Duration.ofSeconds(5);
 
+    private static final Logger LOG = LoggerFactory.getLogger(StreamSlots.class);
+
     /** Who opens a stream. */
     sealed interface Opener {
 
-        /** A browser, for the end user of its token. */
-        record Visitor(String tenantId, String endUserId) implements Opener {
+        /** The tenant whose slots it takes. */
+        String tenantId();
+
+        /** A browser, for the end user of its token, anonymous or signed in. */
+        record Visitor(String tenantId, String endUserId, boolean anonymous) implements Opener {
         }
 
         /** A tenant's servers, with its server key, whichever tenant they act for. */
@@ -63,37 +72,50 @@ final class StreamSlots {
      * streams open as it may have gets 429, and nothing is asked.
      */
     <T> T ask(Opener opener, Supplier<T> stream) {
-        return run(switch (opener) {
+        return run(opener, switch (opener) {
             case Opener.Visitor visitor -> List.of(own(visitor));
             case Opener.Servers servers -> List.of();
         }, stream);
     }
 
     /**
-     * Runs a stream that follows an answer again, from before it reads or sends anything until it has ended. With no slot
-     * free for its opener it does not run, and the caller gets 429.
+     * Runs a stream that follows an answer again, from before it sends anything until it has ended. With no slot free for
+     * its opener it does not run, and the caller gets 429.
      */
     <T> T follow(Opener opener, Supplier<T> stream) {
-        return run(switch (opener) {
-            case Opener.Visitor visitor -> List.of(own(visitor),
-                    new Count("the visitors of " + visitor.tenantId(), quarter,
-                            "The tenant's visitors have as many event streams open on this instance as they may"),
-                    new Count("the visitors", half, "This instance has as many event streams open as it may"));
-            case Opener.Servers servers -> List.of(
-                    new Count("the servers of " + servers.tenantId(), quarter,
-                            "The tenant's servers have as many event streams open on this instance as they may"),
-                    new Count("the servers", half, "This instance has as many event streams open as it may"));
+        return run(opener, switch (opener) {
+            case Opener.Visitor visitor when visitor.anonymous() -> List.of(own(visitor),
+                    new Count("anonymous visitors of " + visitor.tenantId(), quarter,
+                            "The tenant's anonymous visitors have as many event streams open on this instance as they may"),
+                    new Count("anonymous visitors", half,
+                            "This instance has as many event streams open for anonymous visitors as it may"));
+            case Opener.Visitor visitor -> List.of(own(visitor), known(visitor), allKnown());
+            case Opener.Servers servers -> List.of(known(servers), allKnown());
         }, stream);
     }
 
     private static Count own(Opener.Visitor visitor) {
-        return new Count("the visitor " + visitor.endUserId(), VISITOR,
+        return new Count("visitor " + visitor.endUserId(), VISITOR,
                 "This end user has as many event streams open as it may have at once");
     }
 
+    private Count known(Opener opener) {
+        return new Count("servers and signed-in users of " + opener.tenantId(), quarter,
+                "The tenant's servers and signed-in users have as many event streams open on this instance as they may");
+    }
+
+    private Count allKnown() {
+        return new Count("servers and signed-in users", half,
+                "This instance has as many event streams open for servers and signed-in users as it may");
+    }
+
     /** Runs the stream while it counts in each of these, and gives that back however it ends, a failure included. */
-    private <T> T run(List<Count> counts, Supplier<T> stream) {
-        take(counts);
+    private <T> T run(Opener opener, List<Count> counts, Supplier<T> stream) {
+        String full = take(counts);
+        if (full != null) {
+            LOG.info("No stream opens for the tenant {}: {}", opener.tenantId(), full);
+            throw full(full);
+        }
         try {
             return stream.get();
         } finally {
@@ -101,16 +123,17 @@ final class StreamSlots {
         }
     }
 
-    /** One more stream in each of these counts, or in none of them when one is full. */
-    private synchronized void take(List<Count> counts) {
+    /** One more stream in each of these counts, or in none of them when one is full: then what to tell the caller. */
+    private synchronized @Nullable String take(List<Count> counts) {
         for (Count count : counts) {
             if (open.getOrDefault(count.whose(), 0) >= count.most()) {
-                throw full(count.full());
+                return count.full();
             }
         }
         for (Count count : counts) {
             open.merge(count.whose(), 1, Integer::sum);
         }
+        return null;
     }
 
     private synchronized void giveBack(List<Count> counts) {

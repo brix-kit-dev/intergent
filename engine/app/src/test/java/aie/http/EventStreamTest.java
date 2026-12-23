@@ -321,6 +321,39 @@ class EventStreamTest {
         assertThat(sent).doesNotContain("event: message.completed", "event: error");
     }
 
+    /**
+     * The limit holds for a caller that reads too slowly too, so that it cannot keep its stream's slot (point 86): each
+     * write waits for it 2 seconds here, and the stream closes within one write of its limit, in the middle of a batch.
+     */
+    @Test
+    void aCallerThatReadsTooSlowlyIsLeftAtTheLimit() {
+        log.at(Duration.ZERO, started(1));
+        for (int seq = 2; seq <= 250; seq++) {
+            log.at(Duration.ZERO, delta(seq, "p"));
+        }
+        log.at(Duration.ZERO, completed(251));
+        ByteArrayOutputStream read = new ByteArrayOutputStream();
+        OutputStream slow = new OutputStream() {
+
+            @Override
+            public void write(int b) {
+                throw new IllegalStateException("only whole events are written");
+            }
+
+            @Override
+            public void write(byte[] b, int offset, int length) {
+                time.now = time.now.plusSeconds(2);
+                read.write(b, offset, length);
+            }
+        };
+
+        Ended ended = stream().send(CALLER, CONVERSATION, ANSWER, 0, slow);
+
+        assertThat(ended).isEqualTo(Ended.TIMED_OUT);
+        assertThat(time.now).isEqualTo(T0.plus(Duration.ofMinutes(5)));
+        assertThat(read.toString(UTF_8)).endsWith("\n\n").contains("id: 150\n").doesNotContain("id: 151\n");
+    }
+
     /** M2-11-3: a stream that sees no new event looks at the writer's lease every 5 seconds, until it closes. */
     @Test
     void aQuietStreamLooksAtTheLeaseEvery5Seconds() {
