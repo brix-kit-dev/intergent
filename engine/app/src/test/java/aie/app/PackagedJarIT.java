@@ -149,6 +149,10 @@ class PackagedJarIT {
 
             assertThat(answered.statusCode()).as(answered::body).isEqualTo(401);
             assertThat(took).as("the time a request waits while 600 slow clients do").isLessThan(Duration.ofSeconds(4));
+            Socket last = slow.getLast();
+            assertThat(last.getInputStream().available()).as("the slow clients were waiting then").isZero();
+            last.setSoTimeout(30_000);
+            assertThat(new String(last.getInputStream().readNBytes(12), StandardCharsets.US_ASCII)).isEqualTo("HTTP/1.1 408");
         } finally {
             for (Socket socket : slow) {
                 socket.close();

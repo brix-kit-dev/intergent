@@ -7,8 +7,9 @@ package aie.app;
  * the first of them is given up. From Java 24 on, a waiting virtual thread keeps none (JEP 491), so an api runs on Java 25.
  *
  * <p>On an older Java the engine lets the JDK make as many as the connections may keep. The other requests then go on,
- * though the first of them wait some seconds while the threads are made, and each thread takes memory: a way to keep going
- * there, not a cure, so the api says so in its log as it starts.
+ * though the first of them wait some seconds while the threads are made. Each thread takes memory, and once made it stays
+ * for hours, though its client has gone. It is a way to keep going there, not a cure, so the api says so in its log as it
+ * starts.
  */
 final class CarrierThreads {
 

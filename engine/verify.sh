@@ -15,6 +15,13 @@ if [[ ! "$found" =~ Apache\ Maven\ ${maven_version}([[:space:]]|$) ]]; then
   exit 2
 fi
 
+# The api runs on Java 25, and so does this check on GitHub Actions (point 96). An older Java builds the engine too, but
+# waits for slow clients another way, so a pass on it says less.
+java=$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java\.specification\.version = //p')
+if [[ "$java" != 25 ]]; then
+  echo "verify.sh: this is Java ${java:-unknown}, and GitHub Actions uses Java 25, so a pass here may not mean a pass there." >&2
+fi
+
 repository=$(mktemp -d)
 build_log=$(mktemp)
 trap 'rm -rf "$repository" "$build_log"' EXIT

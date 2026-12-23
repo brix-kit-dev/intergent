@@ -70,7 +70,7 @@ class ApiRole {
         try {
             start(args);
             if (CarrierThreads.areKept(CarrierThreads.JAVA)) {
-                LOG.warn("On Java {} each slow client keeps a thread of its own, so run the api on Java 25", CarrierThreads.JAVA);
+                LOG.warn("On Java {} each slow client keeps a thread and its memory, so run the api on Java 25", CarrierThreads.JAVA);
             }
             return 0;
         } catch (DatabaseException | IllegalArgumentException e) {

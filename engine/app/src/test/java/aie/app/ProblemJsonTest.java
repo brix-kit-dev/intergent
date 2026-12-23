@@ -26,6 +26,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.web.servlet.handler.SimpleUrlHandlerMapping;
+import org.springframework.web.servlet.resource.ResourceHttpRequestHandler;
 import tools.jackson.databind.json.JsonMapper;
 
 /** Every way a request can fail, on the real web stack: inside a controller, in a filter, and in Tomcat itself. */
@@ -161,6 +163,13 @@ class ProblemJsonTest {
         assertProblem(response, 400, "invalid_request");
         assertThat(problem(response.body()).getDetail()).isEqualTo(detail);
         assertThat(response.body()).doesNotContain("chosen_key", "java.", "LinkedHashMap");
+    }
+
+    @Test
+    void theEngineLooksForNoStaticFiles() {
+        assertThat(context.getBeansOfType(SimpleUrlHandlerMapping.class).values())
+                .flatExtracting(mapping -> mapping.getHandlerMap().values())
+                .noneMatch(ResourceHttpRequestHandler.class::isInstance);
     }
 
     @Test

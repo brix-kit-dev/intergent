@@ -11,7 +11,6 @@ public final class EngineApplication {
     }
 
     public static void main(String[] args) {
-        CarrierThreads.allowEnough(CarrierThreads.JAVA);
         int code = launch(args);
         if (code != 0) {
             System.exit(code);
@@ -19,6 +18,12 @@ public final class EngineApplication {
     }
 
     static int launch(String[] args) {
+        return launch(args, CarrierThreads.JAVA);
+    }
+
+    /** On this Java, such as 25. What the JDK reads as its first virtual thread starts is set before anything else. */
+    static int launch(String[] args, int java) {
+        CarrierThreads.allowEnough(java);
         EngineRole role;
         try {
             role = EngineRole.parse(args);

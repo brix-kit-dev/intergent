@@ -31,3 +31,9 @@ spring:
   threads:
     virtual:
       enabled: true
+  web:
+    resources:
+      # The engine has no static files. Spring would look for one behind every unknown path, credential or none, in every
+      # jar inside engine.jar, under the locks that loading a class takes too (point 96). So an unknown path is a 404 at
+      # once.
+      add-mappings: false
