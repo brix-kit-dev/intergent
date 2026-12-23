@@ -76,6 +76,18 @@ class RequestBodyTotalsTest {
 
         @Override
         public Claim claim(Key key, String fingerprint) {
+            awaitClaims();
+            return new Claim.Acquired();
+        }
+
+        @Override
+        public Claim claim(Key key, String fingerprint, String messageId) {
+            awaitClaims();
+            String answer = JOINS.get(key.value());
+            return answer == null ? new Claim.Acquired() : new Claim.Answer(answer);
+        }
+
+        private void awaitClaims() {
             CountDownLatch wait = claimsWait;
             if (wait != null) {
                 try {
@@ -84,8 +96,6 @@ class RequestBodyTotalsTest {
                     Thread.currentThread().interrupt();
                 }
             }
-            String answer = JOINS.get(key.value());
-            return answer == null ? new Claim.Acquired() : new Claim.Streamed(answer);
         }
 
         @Override
@@ -93,7 +103,7 @@ class RequestBodyTotalsTest {
         }
 
         @Override
-        public void finishStreamed(Key key, String messageId) {
+        public void refuse(Key key, String messageId, int status, String body) {
         }
 
         @Override

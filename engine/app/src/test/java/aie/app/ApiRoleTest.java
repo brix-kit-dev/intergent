@@ -1024,8 +1024,9 @@ class ApiRoleTest {
 
     /**
      * M3-6-3 on the real api with ENGINE_TENANT_CALLS_MAX=1: while a tenant's answer is under way, its next message is 429
-     * rate_limited with Retry-After 5, JSON and streamed alike, before anything is stored, and the Idempotency-Key is let
-     * go. Another tenant is answered meanwhile, and the tenant itself once its answer ended, under the same key.
+     * rate_limited with Retry-After 5, JSON and streamed alike, before anything is stored. Another tenant is answered
+     * meanwhile, and the tenant itself once its answer ended, under the same Idempotency-Key, which names the answer from
+     * the first request on, whatever that request came to (point 81).
      */
     @Test
     void aTenantWithAsManyAnswersUnderWayAsItMayIs429AndStoresNothing() throws Exception {
@@ -1069,13 +1070,15 @@ class ApiRoleTest {
             assertThat(JSON.readValue(otherTenant.body(), Message.class).getStatus()).isEqualTo("completed");
             assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.conversation_messages WHERE conversation_id = '"
                     + id + "'")).containsExactly("2");
-            assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.tenancy_idempotency_keys WHERE"
-                    + " idempotency_key IN ('calls-4', 'calls-5')")).containsExactly("0");
+            List<String> named = TestDatabase.firstColumn(DATABASE, "SELECT streamed_message_id FROM"
+                    + " engine.tenancy_idempotency_keys WHERE idempotency_key IN ('calls-4', 'calls-5') ORDER BY idempotency_key");
+            assertThat(named).hasSize(2).doesNotContainNull().doesNotHaveDuplicates();
 
             assertThat(first.get(30, TimeUnit.SECONDS).statusCode()).isEqualTo(200);
             HttpResponse<String> again = client.send(keyedOn(onePort, key, "calls-4", id, hi), HttpResponse.BodyHandlers.ofString());
             assertThat(again.statusCode()).isEqualTo(200);
             assertThat(JSON.readValue(again.body(), Message.class).getStatus()).isEqualTo("completed");
+            assertThat(JSON.readValue(again.body(), Message.class).getId()).isEqualTo(named.getFirst());
         } finally {
             oneCall.close();
         }
@@ -2447,6 +2450,41 @@ class ApiRoleTest {
                     + " WHERE idempotency_key = 'stream-1'")).containsExactly(answer);
         } finally {
             second.close();
+        }
+    }
+
+    /**
+     * Point 81 on the real database: a client that lost its connection, or gave up waiting, sends its request for JSON again,
+     * here to another instance, while the first still writes the answer: it waits and gets that answer, not 409 and not a
+     * second one, and neither request is told of the other. A retry after the end gets it too.
+     */
+    @Test
+    void aRetryForJsonWaitsForTheSameAnswerOnAnyInstance() throws Exception {
+        Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
+        String tenant = provisioning.createTenant("jp1", null);
+        String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "internal")).key();
+        String id = JSON.readValue(startConversation(key, "wait-1", "{\"external_user_id\":\"host-user-1\"}").body(),
+                Conversation.class).getId();
+        String body = "{\"text\":\"[fake pieces=6 delay=300ms] Hi\"}";
+        try (ConfigurableApplicationContext second = ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD),
+                TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.ANTHROPIC_ADDRESS_SETTING, TestApi.AUDIT_KEY_SETTING,
+                TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING)) {
+            int secondPort = ((ServletWebServerApplicationContext) second).getWebServer().getPort();
+            CompletableFuture<HttpResponse<String>> first = HttpClient.newHttpClient().sendAsync(keyedOn(port, key, "wait-2", id, body),
+                    HttpResponse.BodyHandlers.ofString());
+            String answer = answerWithEvents(id, 2);
+
+            HttpResponse<String> retry = sendMessage(secondPort, key, "wait-2", id, body);
+
+            HttpResponse<String> original = first.get(30, TimeUnit.SECONDS);
+            assertThat(original.statusCode()).isEqualTo(200);
+            assertThat(retry.statusCode()).as(retry.body()).isEqualTo(200);
+            assertThat(retry.body()).isEqualTo(original.body());
+            assertThat(JSON.readValue(retry.body(), Message.class).getId()).isEqualTo(answer);
+            assertThat(JSON.readValue(retry.body(), Message.class).getStatus()).isEqualTo("completed");
+            assertThat(sendMessage(key, "wait-2", id, body).body()).isEqualTo(original.body());
+            assertThat(TestDatabase.firstColumn(DATABASE, "SELECT role || ' ' || status FROM engine.conversation_messages"
+                    + " WHERE conversation_id = '" + id + "' ORDER BY ordinal")).containsExactly("user completed", "assistant completed");
         }
     }
 

@@ -388,11 +388,16 @@ final class TestApi {
         }
 
         @Override
+        public Claim claim(Key key, String fingerprint, String messageId) {
+            return new Claim.Acquired();
+        }
+
+        @Override
         public void finish(Key key, int status, String body) {
         }
 
         @Override
-        public void finishStreamed(Key key, String messageId) {
+        public void refuse(Key key, String messageId, int status, String body) {
         }
 
         @Override
@@ -660,7 +665,9 @@ final class TestApi {
             /** The tenant has spent its monthly budget (M3-6-2). */
             OVER_BUDGET,
             /** The tenant has as many answers under way as it may have at once (M3-6-3). */
-            TOO_MANY_CALLS
+            TOO_MANY_CALLS,
+            /** "Hello!", which another request with the same Idempotency-Key asked for a moment before (point 81). */
+            ASKED_MEANWHILE
         }
 
         /** How a cancel of an answer in progress goes from now on. Each answer ends at most once. */
@@ -742,10 +749,16 @@ final class TestApi {
         }
 
         @Override
-        public Start ask(Owner caller, String conversationId, String text, DataClass floor) {
+        public Start ask(Owner caller, String conversationId, String text, DataClass floor, String answerId) {
             calls.add(caller.tenantId() + "/" + caller.applicationId() + " asks in " + conversationId + ": " + text);
             floors.add(floor);
             Outcome now = outcome;
+            if (now == Outcome.ASKED_MEANWHILE) {
+                outcome = Outcome.COMPLETED;
+                ask(caller, conversationId, text, floor, answerId);
+                outcome = now;
+                return new Start.AlreadyAsked();
+            }
             if (now == Outcome.BUSY) {
                 return new Start.Busy();
             }
@@ -761,6 +774,10 @@ final class TestApi {
             if (now == Outcome.TOO_MANY_CALLS) {
                 return new Start.TooManyCalls();
             }
+            // Whether it was asked for before is learned last, as the storage tells it.
+            if (answers.containsKey(answerId)) {
+                return new Start.AlreadyAsked();
+            }
             DataClass highest = ceiling;
             if (floor.compareTo(highest) > 0) {
                 return new Start.NoEligibleModel(floor, highest);
@@ -768,7 +785,7 @@ final class TestApi {
             String number = Integer.toString(made.incrementAndGet());
             Messages.Message question = new Messages.Message("msg_q" + number, conversationId, Messages.Role.USER,
                     Messages.Status.COMPLETED, text, null, null, ASKED_AT, ASKED_AT);
-            Messages.Message started = new Messages.Message("msg_a" + number, conversationId, Messages.Role.ASSISTANT,
+            Messages.Message started = new Messages.Message(answerId, conversationId, Messages.Role.ASSISTANT,
                     Messages.Status.IN_PROGRESS, "", null, null, ASKED_AT, null);
             questions.put(question.messageId(), question);
             answers.put(started.messageId(), started);
@@ -864,7 +881,7 @@ final class TestApi {
         }
 
         @Override
-        public Ask ask(Owner caller, String conversationId, String text, DataClass floor, DataClass ceiling) {
+        public Ask ask(Owner caller, String conversationId, String text, DataClass floor, DataClass ceiling, String answerId) {
             throw notNeeded();
         }
 

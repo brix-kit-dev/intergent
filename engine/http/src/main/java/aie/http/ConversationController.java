@@ -1,6 +1,7 @@
 package aie.http;
 
 import aie.core.DatabaseBusy;
+import aie.core.Ids;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.Applications;
 import aie.core.tenancy.api.EndUsers;
@@ -27,7 +28,10 @@ import java.time.ZoneOffset;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -87,6 +91,10 @@ class ConversationController implements ConversationsApi, StreamsApi {
      * next piece on another, so the ending comes well within it, unless the model has gone quiet.
      */
     static final Duration CANCEL_WAIT = Duration.ofSeconds(5);
+    /** How often a retry that waits for an answer looks at it (point 81). */
+    private static final Duration RETRY_LOOK = Duration.ofMillis(500);
+    /** How many of those looks there are to each look at the answer's lease: one every 5 seconds, as a stream looks. */
+    private static final int LOOKS_A_LEASE = 10;
     /** How long an answer that was waited for is tried to be read back while the database is busy (point 82). */
     private static final Duration READ_BACK = Duration.ofSeconds(10);
 
@@ -100,6 +108,8 @@ class ConversationController implements ConversationsApi, StreamsApi {
     private final Duration wait;
     private final HttpServletRequest request;
     private final EventStream stream;
+    /** The retry for JSON that waits for each answer on this instance, by the answer's ID, until it is sent home (point 81). */
+    private final Map<String, CompletableFuture<Void>> retries = new ConcurrentHashMap<>();
     private final StreamSlots streams;
     private final SentMessagesFilter sent;
     private final TaskGate gate;
@@ -170,20 +180,22 @@ class ConversationController implements ConversationsApi, StreamsApi {
      * at most, and gets it as it is then: whole once it ended, or in progress with its text so far, and it goes on. A
      * failed answer is a 200 with its code, or an error event, since the answer was stored before the model was asked.
      *
-     * <p>Everything about the request is checked before anything is stored, and a refusal is a plain problem, before any
-     * stream starts. A full instance answers 429 and stores nothing, so the same Idempotency-Key may come back after
-     * Retry-After; so does a tenant with as many answers under way on this instance as it may have (M3-6-3). A streamed
-     * answer is kept with its Idempotency-Key as its message, and a retry with the key gets the same answer's events again,
-     * from the first, without asking anything (M2-10-2). A visitor with as many streams open as it may have gets 429
-     * before anything is asked or sent again, and so does a retry with no stream slot free for it; a new question's own
-     * stream takes no slot ({@link StreamSlots}, points 40 and 86). A browser speaks only in its own end user's
-     * conversations, so another end user's is missing, before anything is asked or sent again (M2-12-3). The locale is
-     * checked but not used yet. The call's data class starts at the application's default, and data_class can only raise it
-     * (blueprint 7.3, M3-3-1); the answer raises it further to the conversation's watermark, and both messages keep the
-     * result. A call that no model of its task takes is 422 no_eligible_model before any stream starts, and nothing is
-     * stored (M3-3-2). So is a text that the input check blocks, as 422 input_blocked (M3-4-1). The gate stands after
-     * identity and before the data class (blueprint 9.1): where this deployment does not offer the task, the request is 403
-     * forbidden, asks nothing and sends nothing again, not even an earlier answer under its Idempotency-Key (M3-4-4).
+     * <p>Everything about the request is checked before anything is stored, and a refusal is a plain problem, before
+     * any stream starts. A full instance answers 429 and stores nothing, so the same Idempotency-Key may come back
+     * after Retry-After; so does a tenant with as many answers under way on this instance as it may have (M3-6-3). An
+     * Idempotency-Key names the answer's message before anything is asked, and the answer is asked for under that ID,
+     * which works once: so a retry with the key gets the same answer, however the first request went, and asks for it
+     * only when the first never did (point 81). A stream sends its events again, from the first, and follows it while
+     * it is written (M2-10-2); JSON waits for it to end, as the first request does. A visitor with as many streams open
+     * as it may have gets 429 before anything is asked or sent again, and so does a retry that streams with no stream
+     * slot free for it; a new question's own stream takes no slot ({@link StreamSlots}, points 40 and 86). A browser speaks only in its own end user's conversations, so another end user's is missing, before
+     * anything is asked or sent again (M2-12-3). The locale is checked but not used yet. The call's data class starts
+     * at the application's default, and data_class can only raise it (blueprint 7.3, M3-3-1); the answer raises it
+     * further to the conversation's watermark, and both messages keep the result. A call that no model of its task
+     * takes is 422 no_eligible_model before any stream starts, and nothing is stored (M3-3-2). So is a text that the
+     * input check blocks, as 422 input_blocked (M3-4-1). The gate stands after identity and before the data class
+     * (blueprint 9.1): where this deployment does not offer the task, the request is 403 forbidden, asks nothing and
+     * sends nothing again, not even an earlier answer under its Idempotency-Key (M3-4-4).
      */
     @Override
     public ResponseEntity<Message> createMessage(String conversationId, CreateMessageRequest body,
@@ -203,27 +215,38 @@ class ConversationController implements ConversationsApi, StreamsApi {
         if (!gate.opens(Answers.TASK)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "This deployment does not offer the task " + Answers.TASK);
         }
-        if (request.getAttribute(IdempotencyFilter.RESEND) instanceof String answer) {
-            return streams.follow(opener(), () -> {
-                send(caller, conversation, answer, 0, eventStream(currentResponse()));
-                return null;
-            });
+        IdempotencyFilter.Named named = request.getAttribute(IdempotencyFilter.ANSWER) instanceof IdempotencyFilter.Named given
+                ? given : null;
+        Messages.Message before = named != null && named.retry()
+                ? messages.find(caller, conversation, named.messageId()).orElse(null) : null;
+        if (before != null) {
+            return follow(caller, conversation, named.messageId(), streamed, before);
         }
+        String answerId = named == null ? Ids.next("msg") : named.messageId();
         DataClass floor = floor(caller, body.getDataClass());
         if (streamed) {
-            return streams.ask(opener(), () -> switch (answers.ask(caller, conversation, text, floor)) {
-                case Answers.Start.Started started -> streamed(caller, conversation, started);
-                case Answers.Start.Busy busy -> throw full();
-                case Answers.Start.NotFound missing -> throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-                case Answers.Start.NoEligibleModel refused -> throw new NoEligibleModel(refused);
-                case Answers.Start.InputBlocked blocked -> throw new InputBlocked(blocked);
-                case Answers.Start.BudgetExceeded spent -> throw new BudgetExceeded();
-                case Answers.Start.TooManyCalls many -> throw tenantFull();
+            boolean asked = streams.ask(opener(), () -> {
+                Answers.Start.Started started = started(answers.ask(caller, conversation, text, floor, answerId));
+                if (started != null) {
+                    sendNew(caller, conversation, answerId);
+                }
+                return started != null;
             });
+            return asked ? null : follow(caller, conversation, answerId, true, null);
         }
-        return switch (answers.ask(caller, conversation, text, floor)) {
-            case Answers.Start.Started started -> ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON)
-                    .body(answered(caller, conversation, started));
+        Answers.Start.Started started = started(answers.ask(caller, conversation, text, floor, answerId));
+        return started == null ? follow(caller, conversation, answerId, false, null)
+                : ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(answered(caller, conversation, started));
+    }
+
+    /**
+     * The answer that an ask started, or null when the same request asked for it before, as a retry at the same moment may
+     * have (point 81). Anything else refuses the request, with nothing stored.
+     */
+    private static Answers.Start.@Nullable Started started(Answers.Start start) {
+        return switch (start) {
+            case Answers.Start.Started started -> started;
+            case Answers.Start.AlreadyAsked before -> null;
             case Answers.Start.Busy busy -> throw full();
             case Answers.Start.NotFound missing -> throw new ResponseStatusException(HttpStatus.NOT_FOUND);
             case Answers.Start.NoEligibleModel refused -> throw new NoEligibleModel(refused);
@@ -231,6 +254,88 @@ class ConversationController implements ConversationsApi, StreamsApi {
             case Answers.Start.BudgetExceeded spent -> throw new BudgetExceeded();
             case Answers.Start.TooManyCalls many -> throw tenantFull();
         };
+    }
+
+    /**
+     * An answer that the same request asked for before, whichever instance writes it (point 81): the stream of its events
+     * from the first, or the message once it ended, waited for no longer than the first request would. Nothing is asked.
+     *
+     * @param found the answer as it was just read, or null when it is still to be read
+     */
+    private @Nullable ResponseEntity<Message> follow(Owner caller, String conversationId, String answerId, boolean streamed,
+            Messages.@Nullable Message found) {
+        if (streamed) {
+            return streams.follow(opener(), () -> {
+                send(caller, conversationId, answerId, 0, eventStream(unbuffered()));
+                return null;
+            });
+        }
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON)
+                .body(message(awaitRetried(caller, found != null ? found : found(caller, conversationId, answerId))));
+    }
+
+    /**
+     * Waits for an answer that another request writes or waits for, for as long as the first request would, and gives it as
+     * it is then. A retry whose client has gone does not learn of it, as it sends nothing while it waits. So one retry waits
+     * for an answer on each instance: a later one sends it home, with the answer as it is by then, and waits in its place.
+     * Thus however often clients come back, no more retries wait than answers are under way, and they take no stream slot.
+     */
+    private Messages.Message awaitRetried(Owner caller, Messages.Message found) {
+        Messages.Message now = current(caller, found);
+        if (now.status() != Messages.Status.IN_PROGRESS) {
+            return now;
+        }
+        CompletableFuture<Void> sentHome = new CompletableFuture<>();
+        CompletableFuture<Void> before = retries.put(now.messageId(), sentHome);
+        if (before != null) {
+            before.complete(null);
+        }
+        long deadline = System.nanoTime() + wait.toNanos();
+        try {
+            for (int looks = 1; now.status() == Messages.Status.IN_PROGRESS; looks++) {
+                long left = deadline - System.nanoTime();
+                if (left <= 0) {
+                    return now;
+                }
+                try {
+                    sentHome.get(Math.min(left, RETRY_LOOK.toNanos()), TimeUnit.NANOSECONDS);
+                    return now;
+                } catch (TimeoutException stillWaiting) {
+                    Messages.Message read = again(caller, now, looks % LOOKS_A_LEASE == 0);
+                    if (read == null) {
+                        return now;
+                    }
+                    now = read;
+                }
+            }
+            return now;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return now;
+        } catch (ExecutionException e) {
+            throw new IllegalStateException("A retry is sent home, and nothing else", e);
+        } finally {
+            retries.remove(now.messageId(), sentHome);
+        }
+    }
+
+    /**
+     * The answer as it is now, and as a reader should see it when its writer's lease is looked at too, which takes the lease's
+     * lock, so a stream does it every 5 seconds alone (point 81). While the database is busy, it is as it was before (point
+     * 82); after any other failure, null: the retry gets what it has, as the first request does.
+     */
+    private Messages.@Nullable Message again(Owner caller, Messages.Message before, boolean lease) {
+        try {
+            Messages.Message found = found(caller, before.conversationId(), before.messageId());
+            return lease ? current(caller, found) : found;
+        } catch (RuntimeException failure) {
+            if (DatabaseBusy.causes(failure)) {
+                return before;
+            }
+            LOG.error("Answer {} could not be read for a retry that waits for it, so the retry gets it as it was",
+                    before.messageId(), failure);
+            return null;
+        }
     }
 
     /**
@@ -444,28 +549,27 @@ class ConversationController implements ConversationsApi, StreamsApi {
     }
 
     /**
-     * The answer as Server-Sent Events, from its first event to its ending. With an Idempotency-Key, the key keeps the
-     * answer's message before the first event, and the events go out unbuffered (M2-10-2).
+     * Sends the events of an answer just asked for, from the first. Its question is stored, so the stream starts before the
+     * log is read: a failure from here on breaks it off, and cannot tell the caller that nothing was done (point 82).
      */
-    private @Nullable ResponseEntity<Message> streamed(Owner caller, String conversationId, Answers.Start.Started started) {
-        String answer = started.asked().answer().messageId();
-        HttpServletResponse response = currentResponse();
-        if (request.getAttribute(IdempotencyFilter.STREAMING) instanceof IdempotencyFilter.Streaming streaming) {
-            response = streaming.start(answer);
-        }
-        eventStream(response);
+    private void sendNew(Owner caller, String conversationId, String answerId) {
+        HttpServletResponse response = eventStream(unbuffered());
         try {
             // The question is stored, so the stream starts before the log is read (point 82): a failure from here on breaks
-            // it off, and cannot tell the caller that nothing was done, who has the ID to go on by. A request with an
-            // Idempotency-Key has its answer's ID stored on the key first, for a retry to follow, which may take as long as
-            // work under way may wait for the database.
-            response.getOutputStream().write(EventStream.started(answer));
+            // it off, and cannot tell the caller that nothing was done, who has the ID to go on by.
+            response.getOutputStream().write(EventStream.started(answerId));
             response.flushBuffer();
         } catch (IOException gone) {
-            return null;
+            // The caller went away before the first event; the answer goes on.
+            return;
         }
-        send(caller, conversationId, answer, 1, response);
-        return null;
+        send(caller, conversationId, answerId, 1, response);
+    }
+
+    /** The response to stream through: past the buffer that an Idempotency-Key puts in the way of other answers (M2-10-2). */
+    private HttpServletResponse unbuffered() {
+        return request.getAttribute(IdempotencyFilter.STREAMING) instanceof IdempotencyFilter.Streaming streaming
+                ? streaming.start() : currentResponse();
     }
 
     /** The response of this request, as Spring MVC holds it. */

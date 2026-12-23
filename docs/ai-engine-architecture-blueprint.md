@@ -1,8 +1,8 @@
 # Intergent AI 引擎架构设计蓝图
 
-> **版本**: v1.3（已冻结）
+> **版本**: v1.4（已冻结）
 > **日期**: 2026-12-24
-> **状态**: 已冻结。Q-1 到 Q-5 已全部确认，所有单向门都已定下。单向门和红线的变更按 17.3 走 ADR，从 v0.4 到 v1.0 的每一点改动见提交历史。v1.1 的改动见 [ADR-0001](adr/0001-internal-error-code.md)，v1.2 的改动见 [ADR-0002](adr/0002-tenant-model-keys.md)，v1.3 的改动见 [ADR-0003](adr/0003-busy-database.md)
+> **状态**: 已冻结。Q-1 到 Q-5 已全部确认，所有单向门都已定下。单向门和红线的变更按 17.3 走 ADR，从 v0.4 到 v1.0 的每一点改动见提交历史。v1.1 的改动见 [ADR-0001](adr/0001-internal-error-code.md)，v1.2 的改动见 [ADR-0002](adr/0002-tenant-model-keys.md)，v1.3 的改动见 [ADR-0003](adr/0003-busy-database.md)，v1.4 的改动见 [ADR-0004](adr/0004-same-answer-for-a-retry.md)
 > **权限**: 本文件不授权任何代码改动、远端操作或部署
 > **关联**: [AI 产品平台技术方案](ai-product-platform-technical-plan.md)（为什么做、做什么）、[AI 客服方案](ai-customer-service-module-development-guide.md)（第一个产品）。这两份还没有放进本仓库
 
@@ -613,7 +613,7 @@ Brix 的金仓支持目前只有 `DatabaseDialect` 枚举和驱动类名映射�
 | `budget_exceeded` | 402 | 预算用完，重试没有用。产品层决定怎么办，比如转留言 |
 | `forbidden` | 403 | 调用方没有这个接口的权限 |
 | `not_found` | 404 | 资源不存在，或不属于这个调用方 |
-| `idempotency_key_in_use` | 409 | 同一个键的请求还在处理。流式请求不返回这个错误，会接上同一个流 |
+| `idempotency_key_in_use` | 409 | 同一个键的请求还在处理。提问不返回这个错误：要流的接上同一个流，要 JSON 的等到同一条回答 |
 | `stream_expired` | 410 | 事件日志已过保留期，改用 `GET` 读消息 |
 | `idempotency_key_reused` | 422 | 同一个键配了不同的请求体 |
 | `input_blocked` | 422 | 输入检查不通过 |

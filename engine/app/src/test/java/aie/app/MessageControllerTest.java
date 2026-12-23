@@ -123,7 +123,8 @@ class MessageControllerTest {
 
         Message answer = answered(response);
         assertThat(response.headers().firstValue("Request-Id")).isPresent();
-        assertThat(answer.getId()).startsWith("msg_a");
+        assertThat(answer.getId()).as("the ID it was asked for under").matches("msg_[0-9A-HJKMNP-TV-Z]{26}");
+        assertThat(ANSWERS.answers).containsKey(answer.getId());
         assertThat(answer.getConversationId()).isEqualTo("conv_1");
         assertThat(answer.getRole()).isEqualTo("assistant");
         assertThat(answer.getStatus()).isEqualTo("completed");

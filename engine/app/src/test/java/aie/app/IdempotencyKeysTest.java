@@ -20,7 +20,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -281,104 +283,163 @@ class IdempotencyKeysTest {
     }
 
     /**
-     * M2-10-1: a streamed answer is kept as the ID of its message, a 200 with no body of its own, and a retry gets that
-     * ID, to send the message's event log again.
+     * Point 81: the key of a request that asks for an answer names the answer's message from the moment it is taken, before
+     * anything is asked. Every retry gets that message, and never an ID of its own.
      */
     @Test
-    void aStreamedAnswerIsKeptAsItsMessage() throws SQLException {
-        keys.claim(KEY, REQUEST);
+    void aKeyNamesItsAnswerFromTheStart() throws SQLException {
+        assertThat(keys.claim(KEY, REQUEST, "msg_1")).isEqualTo(ACQUIRED);
 
-        keys.finishStreamed(KEY, "msg_1");
-
-        assertThat(keys.claim(KEY, REQUEST)).isEqualTo(new Claim.Streamed("msg_1"));
         assertThat(column("streamed_message_id")).isEqualTo("msg_1");
         assertThat(column("response_status")).isEqualTo("200");
         assertThat(column("response_body")).isNull();
+        assertThat(keys.claim(KEY, REQUEST, "msg_2")).isEqualTo(new Claim.Answer("msg_1"));
+        assertThat(keys.claim(KEY, REQUEST, "msg_3")).isEqualTo(new Claim.Answer("msg_1"));
     }
 
-    /** Once streamed, the key is finished like any other: never taken over, never let go of. */
+    /** Such a key is never taken over, though its first request died long ago, and never let go of. */
     @Test
-    void aStreamedAnswerStaysWithItsKey() throws SQLException {
-        keys.claim(KEY, REQUEST);
-        keys.finishStreamed(KEY, "msg_1");
+    void aNamedAnswerStaysWithItsKey() throws SQLException {
+        keys.claim(KEY, REQUEST, "msg_1");
         change("locked_until = now() - interval '1 second'");
 
         keys.release(KEY);
+        keys.finish(KEY, 500, "{\"id\":\"late\"}");
 
-        assertThat(keys.claim(KEY, REQUEST)).isEqualTo(new Claim.Streamed("msg_1"));
+        assertThat(keys.claim(KEY, REQUEST, "msg_2")).isEqualTo(new Claim.Answer("msg_1"));
     }
 
     @Test
-    void aDifferentRequestAfterAStreamedOneIsRefused() {
-        keys.claim(KEY, REQUEST);
-        keys.finishStreamed(KEY, "msg_1");
+    void aDifferentRequestIsRefusedByAKeyThatNamesAnAnswer() {
+        keys.claim(KEY, REQUEST, "msg_1");
 
-        assertThat(keys.claim(KEY, OTHER_REQUEST)).isEqualTo(REUSED);
+        assertThat(keys.claim(KEY, OTHER_REQUEST, "msg_2")).isEqualTo(REUSED);
     }
 
-    /** The first answer stands, whether it is a body or a stream. */
+    /** A request refused before it asked: retries get the refusal, and no later one takes its place. */
     @Test
-    void theFirstAnswerStandsForStreamsToo() {
-        Key streamedFirst = new Key(TENANT_A, "app_a", "key_streamed");
-        Key storedFirst = new Key(TENANT_A, "app_a", "key_stored");
-        keys.claim(streamedFirst, REQUEST);
-        keys.claim(storedFirst, REQUEST);
+    void aRefusalTakesTheAnswersPlace() throws SQLException {
+        keys.claim(KEY, REQUEST, "msg_1");
 
-        keys.finishStreamed(streamedFirst, "msg_first");
-        keys.finishStreamed(streamedFirst, "msg_late");
-        keys.finish(streamedFirst, 500, "{\"id\":\"late\"}");
-        keys.finish(storedFirst, 201, "{\"id\":\"first\"}");
-        keys.finishStreamed(storedFirst, "msg_late");
+        keys.refuse(KEY, "msg_other", 404, "{\"code\":\"wrong\"}");
+        assertThat(column("streamed_message_id")).as("another message's refusal is not this key's").isEqualTo("msg_1");
 
-        assertThat(keys.claim(streamedFirst, REQUEST)).isEqualTo(new Claim.Streamed("msg_first"));
-        assertThat(keys.claim(storedFirst, REQUEST)).isEqualTo(new Claim.Finished(201, "{\"id\":\"first\"}"));
+        keys.refuse(KEY, "msg_1", 422, "{\"code\":\"input_blocked\"}");
+        keys.refuse(KEY, "msg_1", 402, "{\"code\":\"late\"}");
+        assertThat(keys.claim(KEY, REQUEST, "msg_3")).isEqualTo(new Claim.Finished(422, "{\"code\":\"input_blocked\"}"));
+        assertThat(column("streamed_message_id")).isNull();
     }
 
-    /** An expired key starts over with nothing of its stream left, so a new request may store any answer. */
+    /**
+     * Once a retry has come, the first request's refusal is stored no more: the retry may be asking for the answer just now,
+     * as when the budget runs out between the two, and later retries must get that answer and not the refusal. Whether the
+     * first request is slow or has been under way for longer than any may, it is the same.
+     */
     @Test
-    void anExpiredStreamedKeyStartsOver() throws SQLException {
-        keys.claim(KEY, REQUEST);
-        keys.finishStreamed(KEY, "msg_1");
+    void aRefusalThatComesAfterARetryIsNotStored() throws SQLException {
+        keys.claim(KEY, REQUEST, "msg_1");
+        assertThat(keys.claim(KEY, REQUEST, "msg_2")).isEqualTo(new Claim.Answer("msg_1"));
+
+        keys.refuse(KEY, "msg_1", 402, "{\"code\":\"budget_exceeded\"}");
+
+        assertThat(keys.claim(KEY, REQUEST, "msg_3")).isEqualTo(new Claim.Answer("msg_1"));
+
+        change("expires_at = now() - interval '1 second'");
+        assertThat(keys.claim(KEY, REQUEST, "msg_4")).isEqualTo(ACQUIRED);
+        change("locked_until = now() - interval '1 second'");
+        keys.refuse(KEY, "msg_4", 402, "{\"code\":\"budget_exceeded\"}");
+        assertThat(keys.claim(KEY, REQUEST, "msg_5")).isEqualTo(new Claim.Answer("msg_4"));
+    }
+
+    /**
+     * The same where the two meet: the first request's refusal waits for the key while a retry holds it, and the retry
+     * commits first. The refusal then finds the retry's mark, and is not stored.
+     */
+    @Test
+    void aRefusalThatWaitsForARetryIsNotStored() throws Exception {
+        keys.claim(KEY, REQUEST, "msg_1");
+        try (Connection retry = TestDatabase.admin(DATABASE); Statement statement = retry.createStatement();
+                ExecutorService thread = Executors.newSingleThreadExecutor()) {
+            retry.setAutoCommit(false);
+            statement.execute("SELECT 1 FROM engine.tenancy_idempotency_keys FOR UPDATE");
+            Future<?> refusal = thread.submit(() -> keys.refuse(KEY, "msg_1", 402, "{\"code\":\"budget_exceeded\"}"));
+            await().atMost(Duration.ofSeconds(10)).until(() -> TestDatabase.firstColumn(DATABASE,
+                    "SELECT count(*) FROM pg_stat_activity WHERE usename = 'engine_app' AND wait_event_type = 'Lock'")
+                    .equals(List.of("1")));
+            statement.execute("UPDATE engine.tenancy_idempotency_keys SET locked_until = '-infinity'");
+            retry.commit();
+            refusal.get(10, TimeUnit.SECONDS);
+        }
+
+        assertThat(column("streamed_message_id")).isEqualTo("msg_1");
+        assertThat(keys.claim(KEY, REQUEST, "msg_2")).isEqualTo(new Claim.Answer("msg_1"));
+    }
+
+    /** An expired key starts over: it names the new request's answer, or nothing when the new request asks for none. */
+    @Test
+    void anExpiredKeyNamesAnew() throws SQLException {
+        keys.claim(KEY, REQUEST, "msg_1");
         change("expires_at = now() - interval '1 second'");
 
-        assertThat(keys.claim(KEY, OTHER_REQUEST)).isEqualTo(ACQUIRED);
+        assertThat(keys.claim(KEY, OTHER_REQUEST, "msg_2")).isEqualTo(ACQUIRED);
+        assertThat(keys.claim(KEY, OTHER_REQUEST, "msg_3")).isEqualTo(new Claim.Answer("msg_2"));
+
+        change("expires_at = now() - interval '1 second'");
+        assertThat(keys.claim(KEY, REQUEST)).isEqualTo(ACQUIRED);
         assertThat(column("streamed_message_id")).isNull();
         keys.finish(KEY, 201, "{\"id\":\"new\"}");
-
-        assertThat(keys.claim(KEY, OTHER_REQUEST)).isEqualTo(new Claim.Finished(201, "{\"id\":\"new\"}"));
+        assertThat(keys.claim(KEY, REQUEST)).isEqualTo(new Claim.Finished(201, "{\"id\":\"new\"}"));
     }
 
     @Test
-    void aStreamedAnswerGoesOnlyToItsOwnKey() {
+    void aNamedAnswerGoesOnlyToItsOwnKey() {
         Key otherApplication = new Key(TENANT_A, "app_a2", KEY.value());
         Key otherTenant = new Key(TENANT_B, "app_b", KEY.value());
         Key otherValue = new Key(TENANT_A, "app_a", "key_2");
-        keys.claim(KEY, REQUEST);
-        keys.claim(otherApplication, REQUEST);
-        keys.claim(otherTenant, REQUEST);
-        keys.claim(otherValue, REQUEST);
 
-        keys.finishStreamed(KEY, "msg_1");
+        keys.claim(KEY, REQUEST, "msg_1");
 
-        assertThat(keys.claim(otherApplication, REQUEST)).isEqualTo(IN_USE);
-        assertThat(keys.claim(otherTenant, REQUEST)).isEqualTo(IN_USE);
-        assertThat(keys.claim(otherValue, REQUEST)).isEqualTo(IN_USE);
-        assertThat(keys.claim(KEY, REQUEST)).isEqualTo(new Claim.Streamed("msg_1"));
+        assertThat(keys.claim(otherApplication, REQUEST, "msg_2")).isEqualTo(ACQUIRED);
+        assertThat(keys.claim(otherTenant, REQUEST, "msg_3")).isEqualTo(ACQUIRED);
+        assertThat(keys.claim(otherValue, REQUEST, "msg_4")).isEqualTo(ACQUIRED);
+        assertThat(keys.claim(KEY, REQUEST, "msg_5")).isEqualTo(new Claim.Answer("msg_1"));
     }
 
     @Test
-    void aStreamedAnswerNeedsItsMessage() {
-        keys.claim(KEY, REQUEST);
+    void anAnswerNeedsItsMessage() {
+        assertThatThrownBy(() -> keys.claim(KEY, REQUEST, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> keys.claim(KEY, REQUEST, "")).isInstanceOf(IllegalArgumentException.class);
 
-        assertThatThrownBy(() -> keys.finishStreamed(KEY, null)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> keys.finishStreamed(KEY, "")).isInstanceOf(IllegalArgumentException.class);
-
-        assertThat(keys.claim(KEY, REQUEST)).isEqualTo(IN_USE);
+        assertThat(keys.claim(KEY, REQUEST)).as("nothing was taken").isEqualTo(ACQUIRED);
     }
 
-    /** The table holds the rule itself: a streamed answer has a message, a 200 and no body. */
+    /** Many requests with one key at once: one gets the key, and all the others get the message it named. */
     @Test
-    void theTableKeepsAStreamedAnswerWithoutABody() throws SQLException {
+    void ofManyRequestsAtOnceAllGetOneAnswer() throws Exception {
+        try (ExecutorService requests = Executors.newFixedThreadPool(8)) {
+            List<Future<Claim>> claims = new ArrayList<>();
+            for (int i = 0; i < 24; i++) {
+                String message = "msg_" + i;
+                claims.add(requests.submit(() -> keys.claim(KEY, REQUEST, message)));
+            }
+            int acquired = 0;
+            Set<Claim> answers = new HashSet<>();
+            for (Future<Claim> claim : claims) {
+                if (claim.get(30, TimeUnit.SECONDS) instanceof Claim.Answer answer) {
+                    answers.add(answer);
+                } else {
+                    assertThat(claim.get()).isEqualTo(ACQUIRED);
+                    acquired++;
+                }
+            }
+            assertThat(acquired).isEqualTo(1);
+            assertThat(answers).containsExactly(new Claim.Answer(column("streamed_message_id")));
+        }
+    }
+
+    /** The table holds the rule itself: an answer that is a message has its ID, a 200 and no body. */
+    @Test
+    void theTableKeepsAnAnswerThatIsAMessageWithoutABody() throws SQLException {
         keys.claim(KEY, REQUEST);
 
         for (String wrong : List.of(
@@ -391,7 +452,7 @@ class IdempotencyKeysTest {
         }
         change("response_status = 200, response_body = NULL, streamed_message_id = 'msg_1'");
 
-        assertThat(keys.claim(KEY, REQUEST)).isEqualTo(new Claim.Streamed("msg_1"));
+        assertThat(keys.claim(KEY, REQUEST)).isEqualTo(new Claim.Answer("msg_1"));
     }
 
     @Test

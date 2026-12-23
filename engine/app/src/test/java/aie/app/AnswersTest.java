@@ -4,11 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import aie.adapters.modelfake.FakeModel;
-import aie.adapters.telemetryotel.OtelTelemetry;
 import aie.adapters.moderationrules.RuleModeration;
 import aie.adapters.storepg.PgPool;
 import aie.adapters.storepg.PgRuntime;
 import aie.adapters.storepg.TestDatabase;
+import aie.adapters.telemetryotel.OtelTelemetry;
 import aie.core.gateway.api.Gateway;
 import aie.core.gateway.api.ModelSpec;
 import aie.core.gateway.internal.Route;
@@ -24,17 +24,17 @@ import aie.core.trust.api.CheckMode;
 import aie.core.trust.api.Checks;
 import aie.core.trust.api.DataClass;
 import aie.core.trust.internal.DatabaseAudit;
-import aie.modules.conversation.api.Answers;
-import aie.modules.conversation.api.Answers.Start;
 import aie.modules.conversation.api.Answers.Start.Started;
+import aie.modules.conversation.api.Answers.Start;
+import aie.modules.conversation.api.Answers;
 import aie.modules.conversation.api.Conversations;
-import aie.modules.conversation.api.Messages;
 import aie.modules.conversation.api.Messages.Asked;
 import aie.modules.conversation.api.Messages.ErrorCode;
 import aie.modules.conversation.api.Messages.Message;
 import aie.modules.conversation.api.Messages.Status;
 import aie.modules.conversation.api.Messages.Usage;
 import aie.modules.conversation.api.Messages.Written;
+import aie.modules.conversation.api.Messages;
 import aie.modules.conversation.internal.DatabaseConversations;
 import aie.modules.conversation.internal.DatabaseMessages;
 import aie.modules.conversation.internal.GeneratingAnswers;
@@ -58,6 +58,10 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -817,6 +821,75 @@ class AnswersTest {
             assertThat(stopSeen).isTrue();
             assertThat(answerOf(started).status()).isEqualTo(Status.FAILED);
             assertThat(eventsOf(started).getLast()).endsWith(" error");
+        }
+    }
+
+    /**
+     * Point 81: eight requests with one key ask for the same answer at the same moment. One starts it, the others learn that
+     * it was asked for, and the question is stored once. Each gives back what it took once: afterwards the instance has as
+     * many places as before, so it still takes no more answers than it may.
+     */
+    @Test
+    void ofManyAsksForOneAnswerOneStartsItAndNoPlaceComesBackTwice() throws Exception {
+        int limit = 8;
+        CountDownLatch release = new CountDownLatch(1);
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, stub(waitingFor(release)), limit, Duration.ofSeconds(5));
+                ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            CyclicBarrier together = new CyclicBarrier(limit);
+            List<Future<Start>> asks = new ArrayList<>();
+            for (int ask = 0; ask < limit; ask++) {
+                asks.add(threads.submit(() -> {
+                    together.await(WAIT_SECONDS, TimeUnit.SECONDS);
+                    return answers.ask(caller, conversation, "Once?", DataClass.PUBLIC, "msg_once");
+                }));
+            }
+            List<Start> starts = new ArrayList<>();
+            for (Future<Start> ask : asks) {
+                starts.add(ask.get(WAIT_SECONDS, TimeUnit.SECONDS));
+            }
+
+            assertThat(starts).filteredOn(Started.class::isInstance).hasSize(1);
+            assertThat(starts).filteredOn(new Start.AlreadyAsked()::equals).hasSize(limit - 1);
+            assertThat(rows()).containsExactly("user completed", "assistant in_progress");
+
+            for (int more = 1; more < limit; more++) {
+                started(answers.ask(caller, conversation, "More " + more, DataClass.PUBLIC));
+            }
+            assertThat(answers.ask(caller, conversation, "One too many", DataClass.PUBLIC)).isEqualTo(new Start.Busy());
+            release.countDown();
+        }
+    }
+
+    /**
+     * The same, with the tenant's limit the narrower one: of the eight, only the one that started holds a place of the
+     * tenant's, so the tenant can start seven more and no eighth, though the instance has room for it.
+     */
+    @Test
+    void ofManyAsksForOneAnswerTheTenantKeepsOnePlace() throws Exception {
+        int limit = 8;
+        CountDownLatch release = new CountDownLatch(1);
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, limited(waitingFor(release), DataClass.SENSITIVE, limit),
+                2 * limit, Duration.ofSeconds(5));
+                ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            CyclicBarrier together = new CyclicBarrier(limit);
+            List<Future<Start>> asks = new ArrayList<>();
+            for (int ask = 0; ask < limit; ask++) {
+                asks.add(threads.submit(() -> {
+                    together.await(WAIT_SECONDS, TimeUnit.SECONDS);
+                    return answers.ask(caller, conversation, "Once?", DataClass.PUBLIC, "msg_once");
+                }));
+            }
+            List<Start> starts = new ArrayList<>();
+            for (Future<Start> ask : asks) {
+                starts.add(ask.get(WAIT_SECONDS, TimeUnit.SECONDS));
+            }
+            assertThat(starts).filteredOn(Started.class::isInstance).hasSize(1);
+
+            for (int more = 1; more < limit; more++) {
+                started(answers.ask(caller, conversation, "More " + more, DataClass.PUBLIC));
+            }
+            assertThat(answers.ask(caller, conversation, "One too many", DataClass.PUBLIC)).isEqualTo(new Start.TooManyCalls());
+            release.countDown();
         }
     }
 

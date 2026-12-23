@@ -33,7 +33,7 @@ class TaskGateTest {
     /** Conversations of browsers' end users, which a browser's request looks up before it does anything (M2-12-3). */
     private static final TestApi.StandInConversations CONVERSATIONS = new TestApi.StandInConversations();
     private static final TestApi.StandInApplications APPLICATIONS = new TestApi.StandInApplications();
-    private static final StreamedRetriesTest.RecordingKeys KEYS = new StreamedRetriesTest.RecordingKeys();
+    private static final AnswerRetriesTest.RecordingKeys KEYS = new AnswerRetriesTest.RecordingKeys();
     /** Whether the gate opens the conversation module's task. It opens no other task, ever. */
     private static final AtomicBoolean OPEN = new AtomicBoolean();
     private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -112,7 +112,7 @@ class TaskGateTest {
     /** Not even an answer streamed earlier under the same Idempotency-Key goes out again through a closed gate. */
     @Test
     void noEarlierAnswerIsSentAgainThroughAClosedGate() throws Exception {
-        KEYS.next = new IdempotencyKeys.Claim.Streamed("msg_a1");
+        KEYS.next = new IdempotencyKeys.Claim.Answer("msg_a1");
 
         HttpResponse<String> response = send(TestApi.AUTHORIZATION, "conv_1", "{\"text\":\"Hi\"}", "Accept", "text/event-stream",
                 "Idempotency-Key", "k-1");

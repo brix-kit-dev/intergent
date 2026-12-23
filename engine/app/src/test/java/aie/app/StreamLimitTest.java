@@ -8,6 +8,7 @@ import aie.core.tenancy.api.IdempotencyKeys;
 import aie.core.tenancy.api.SessionTokens;
 import aie.core.trust.api.DataClass;
 import aie.http.StreamLimit;
+import aie.http.api.model.Message;
 import aie.http.api.model.MessageStartedEvent;
 import aie.http.api.model.Problem;
 import aie.modules.conversation.api.Answers;
@@ -81,8 +82,13 @@ class StreamLimitTest {
 
         @Override
         public Claim claim(Key key, String fingerprint) {
+            return new Claim.Acquired();
+        }
+
+        @Override
+        public Claim claim(Key key, String fingerprint, String messageId) {
             String answer = JOINS.get(key.value());
-            return answer == null ? new Claim.Acquired() : new Claim.Streamed(answer);
+            return answer == null ? new Claim.Acquired() : new Claim.Answer(answer);
         }
 
         @Override
@@ -90,7 +96,7 @@ class StreamLimitTest {
         }
 
         @Override
-        public void finishStreamed(Key key, String messageId) {
+        public void refuse(Key key, String messageId, int status, String body) {
         }
 
         @Override
@@ -456,6 +462,35 @@ class StreamLimitTest {
         assertFull(retry, KNOWN_FULL);
         assertThat(ANSWERS.calls).as("a retry asks nothing").isEmpty();
         assertThat(RELEASED).as("the key still names the answer, so a later retry joins it").isEmpty();
+    }
+
+    /**
+     * Point 81: a retry that wants JSON is no stream, and at most one waits for an answer, so it takes no slot: however full
+     * they are, it waits, and gets the answer as it is then, or as it ended. It never asks.
+     */
+    @Test
+    void aRetryForJsonTakesNoSlot() throws Exception {
+        followsTimes(SHARE, server());
+        Running answer = running(server());
+        JOINS.put("retry-1", answer.answerId());
+        HttpRequest retry = ask(server(), answer.conversationId(), "application/json", "Idempotency-Key", "retry-1");
+        ANSWERS.calls.clear();
+
+        try (InputStream body = send(retry).body()) {
+            assertThat(JSON.readValue(body.readAllBytes(), Message.class)).returns(answer.answerId(), Message::getId)
+                    .returns("in_progress", Message::getStatus);
+        }
+        assertThat(ANSWERS.calls).as("a retry asks nothing").isEmpty();
+        assertThat(RELEASED).as("the key still names the answer, so a later retry gets it").isEmpty();
+
+        ANSWERS.cancel(answer.caller().owner(), answer.conversationId(), answer.answerId());
+        HttpResponse<InputStream> answered = send(retry);
+        try (InputStream body = answered.body()) {
+            assertThat(answered.statusCode()).isEqualTo(200);
+            Message message = JSON.readValue(body.readAllBytes(), Message.class);
+            assertThat(message.getId()).isEqualTo(answer.answerId());
+            assertThat(message.getStatus()).isEqualTo("cancelled");
+        }
     }
 
     /**

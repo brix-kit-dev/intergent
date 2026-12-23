@@ -1,5 +1,6 @@
 package aie.modules.conversation.api;
 
+import aie.core.Ids;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.trust.api.DataClass;
 import aie.modules.conversation.api.Messages.Asked;
@@ -37,7 +38,18 @@ public interface Answers {
      *     and {@link Messages#ask} to the conversation's watermark (M3-3)
      * @throws IllegalArgumentException for text that {@link Messages#ask} refuses
      */
-    Start ask(Owner caller, String conversationId, String text, DataClass floor);
+    default Start ask(Owner caller, String conversationId, String text, DataClass floor) {
+        return ask(caller, conversationId, text, floor, Ids.next("msg"));
+    }
+
+    /**
+     * As {@link #ask(Owner, String, String, DataClass)}, with the ID the answer gets, so that a request that comes twice
+     * is answered once (point 81): when the conversation has this answer already, whichever instance started it, nothing
+     * is stored or generated again.
+     *
+     * @return {@link Start.AlreadyAsked} too, when the answer is there
+     */
+    Start ask(Owner caller, String conversationId, String text, DataClass floor, String answerId);
 
     /**
      * Asks for an answer to be cancelled (blueprint 6.4): the request is kept with the answer, as
@@ -67,6 +79,10 @@ public interface Answers {
 
         /** No conversation has this ID in the caller's application. Nothing was stored. */
         record NotFound() implements Start {
+        }
+
+        /** The answer of this ID is there already, so it is to be followed or read. Nothing was stored. */
+        record AlreadyAsked() implements Start {
         }
 
         /**

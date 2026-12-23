@@ -1,5 +1,6 @@
 package aie.modules.conversation.api;
 
+import aie.core.Ids;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.trust.api.DataClass;
 import java.time.Duration;
@@ -77,7 +78,19 @@ public interface Messages {
      * @throws IllegalArgumentException for text that is empty, over {@link #MAX_TEXT} characters, or holds a NUL, which
      *     the database cannot store, and for an ask without its floor or its ceiling
      */
-    Ask ask(Owner caller, String conversationId, String text, DataClass floor, DataClass ceiling);
+    default Ask ask(Owner caller, String conversationId, String text, DataClass floor, DataClass ceiling) {
+        return ask(caller, conversationId, text, floor, ceiling, Ids.next("msg"));
+    }
+
+    /**
+     * As {@link #ask(Owner, String, String, DataClass, DataClass)}, with the ID the answer gets (point 81). An ID is
+     * answered once: when the conversation has a message of this ID already, nothing is stored, whoever asked for it
+     * before. Asks in one conversation take turns, so of two with one ID at the same moment, one stores and one learns of
+     * it.
+     *
+     * @return AlreadyAsked too, when the message is there
+     */
+    Ask ask(Owner caller, String conversationId, String text, DataClass floor, DataClass ceiling, String answerId);
 
     /**
      * Adds a message.delta event to an answer in progress. The database gives it the next number of the answer.
@@ -219,7 +232,7 @@ public interface Messages {
     }
 
     /** What became of an ask. */
-    sealed interface Ask permits Asked, Ask.NotFound, Ask.AboveCeiling {
+    sealed interface Ask permits Asked, Ask.NotFound, Ask.AboveCeiling, Ask.AlreadyAsked {
 
         /** No conversation has this ID in the caller's application. Nothing was stored. */
         record NotFound() implements Ask {
@@ -231,6 +244,10 @@ public interface Messages {
          * @param dataClass the class of the call, the higher of its floor and the conversation's watermark
          */
         record AboveCeiling(DataClass dataClass) implements Ask {
+        }
+
+        /** The answer of this ID was asked for before, so nothing was stored again. */
+        record AlreadyAsked() implements Ask {
         }
     }
 

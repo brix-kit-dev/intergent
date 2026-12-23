@@ -48,6 +48,10 @@ public final class DatabaseMessages implements Messages {
             WHERE application_id = ? AND conversation_id = ?
             RETURNING %s
             """.formatted(RETURNED);
+    /** Whether an answer was asked for already, read once the conversation's turn is taken (point 81). */
+    private static final String IS_THERE = """
+            SELECT message_id FROM conversation_messages WHERE conversation_id = ? AND message_id = ?
+            """;
     /**
      * Asks in one conversation take turns on the conversation's row. This lock is the weakest that two asks cannot hold
      * at once, and it leaves the row free for the key-share lock that each new message's foreign key takes.
@@ -252,16 +256,17 @@ public final class DatabaseMessages implements Messages {
 
     @Override
     public Optional<Message> startAssistantMessage(Owner caller, String conversationId) {
-        return database.inTenantTx(caller.tenantId(), tx -> start(tx, caller, conversationId)).stream().findFirst();
+        return database.inTenantTx(caller.tenantId(), tx -> start(tx, caller, conversationId, Ids.next("msg"))).stream().findFirst();
     }
 
     /**
-     * Takes the conversation's turn first, so that no other ask puts a message between the question and its answer, and
-     * the watermark the call is measured by stays as read until the transaction ends. A conversation out of reach takes no
-     * lock, and nothing is stored; nor is anything for a call above the ceiling.
+     * Takes the conversation's turn first, so that no other ask puts a message between the question and its answer, none
+     * with the same answer's ID stores it meanwhile, and the watermark the call is measured by stays as read until the
+     * transaction ends. A conversation out of reach takes no lock, and nothing is stored; nor is anything for a call above
+     * the ceiling, or for an answer that is there already.
      */
     @Override
-    public Ask ask(Owner caller, String conversationId, String text, DataClass floor, DataClass ceiling) {
+    public Ask ask(Owner caller, String conversationId, String text, DataClass floor, DataClass ceiling, String answerId) {
         userText(text);
         if (floor == null) {
             throw new IllegalArgumentException("An ask needs its least data class, the application's default at the least");
@@ -275,6 +280,9 @@ public final class DatabaseMessages implements Messages {
             if (watermark.isEmpty()) {
                 return new Ask.NotFound();
             }
+            if (!tx.query(IS_THERE, row -> row.string("message_id"), conversationId, answerId).isEmpty()) {
+                return new Ask.AlreadyAsked();
+            }
             DataClass held = DataClass.fromWireName(watermark.getFirst()).orElseThrow();
             DataClass call = floor.compareTo(held) > 0 ? floor : held;
             if (call.compareTo(ceiling) > 0) {
@@ -285,7 +293,7 @@ public final class DatabaseMessages implements Messages {
             }
             Message question = tx.query(ADD_USER_MESSAGE, DatabaseMessages::message, Ids.next("msg"), text,
                     caller.applicationId(), conversationId).getFirst();
-            Message answer = start(tx, caller, conversationId).getFirst();
+            Message answer = start(tx, caller, conversationId, answerId).getFirst();
             return new Asked(question, answer, call);
         });
     }
@@ -303,9 +311,9 @@ public final class DatabaseMessages implements Messages {
      * An answer in progress with its message.started event and its writer's lease, or none when the conversation is out of
      * reach.
      */
-    private static List<Message> start(Tx tx, Owner caller, String conversationId) {
+    private static List<Message> start(Tx tx, Owner caller, String conversationId, String answerId) {
         List<Message> started = tx.query(START_ASSISTANT_MESSAGE, DatabaseMessages::message,
-                Ids.next("msg"), caller.applicationId(), conversationId);
+                answerId, caller.applicationId(), conversationId);
         for (Message answer : started) {
             tx.update(ADD_STARTED, caller.tenantId(), answer.messageId());
             tx.update(ADD_LEASE, caller.tenantId(), answer.messageId(), LEASE_INTERVAL);

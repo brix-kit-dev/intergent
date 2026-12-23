@@ -9,9 +9,14 @@ import java.util.List;
 /** {@link IdempotencyKeys} on the database. A unique key decides which of two requests at the same moment wins. */
 public final class DatabaseIdempotencyKeys implements IdempotencyKeys {
 
+    /**
+     * A key that names the answer's message is finished from the start (point 81): a 200 that is that message, so it keeps
+     * no body. The column is named for the streamed answers that were kept so first.
+     */
     private static final String TAKE = """
-            INSERT INTO tenancy_idempotency_keys (tenant_id, application_id, idempotency_key, fingerprint)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO tenancy_idempotency_keys (tenant_id, application_id, idempotency_key, fingerprint, response_status,
+                streamed_message_id)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT (tenant_id, application_id, idempotency_key) DO NOTHING
             """;
     private static final String READ = """
@@ -29,9 +34,9 @@ public final class DatabaseIdempotencyKeys implements IdempotencyKeys {
     private static final String TAKE_OVER = """
             UPDATE tenancy_idempotency_keys
             SET fingerprint = ?,
-                response_status = NULL,
+                response_status = ?::integer,
                 response_body = NULL,
-                streamed_message_id = NULL,
+                streamed_message_id = ?,
                 locked_until = now() + interval '5 minutes',
                 expires_at = now() + interval '24 hours'
             WHERE tenant_id = ? AND application_id = ? AND idempotency_key = ?
@@ -41,13 +46,22 @@ public final class DatabaseIdempotencyKeys implements IdempotencyKeys {
             SET response_status = ?, response_body = ?
             WHERE tenant_id = ? AND application_id = ? AND idempotency_key = ? AND response_status IS NULL
             """;
-    /** A streamed answer is a 200 whose body is the message's event log, so no body is kept. */
-    private static final String FINISH_STREAMED = """
+    private static final String REFUSE = """
             UPDATE tenancy_idempotency_keys
-            SET response_status = 200, response_body = NULL, streamed_message_id = ?
-            WHERE tenant_id = ? AND application_id = ? AND idempotency_key = ? AND response_status IS NULL
+            SET response_status = ?, response_body = ?, streamed_message_id = NULL
+            WHERE tenant_id = ? AND application_id = ? AND idempotency_key = ? AND streamed_message_id = ?
+                AND locked_until > now()
             """;
-
+    /**
+     * A retry has come, so the first request holds a key that names its answer no longer: the retry may be asking for the
+     * answer just now, and a refusal of the first would hide it from every later one.
+     */
+    private static final String RETRIED = """
+            UPDATE tenancy_idempotency_keys SET locked_until = '-infinity'
+            WHERE tenant_id = ? AND application_id = ? AND idempotency_key = ? AND locked_until > '-infinity'
+            """;
+    /** The status of an answer that is a message. */
+    private static final int OK = 200;
     private static final String RELEASE = """
             DELETE FROM tenancy_idempotency_keys
             WHERE tenant_id = ? AND application_id = ? AND idempotency_key = ? AND response_status IS NULL
@@ -61,12 +75,26 @@ public final class DatabaseIdempotencyKeys implements IdempotencyKeys {
 
     @Override
     public Claim claim(Key key, String fingerprint) {
+        return take(key, fingerprint, null);
+    }
+
+    @Override
+    public Claim claim(Key key, String fingerprint, String messageId) {
+        if (messageId == null || messageId.isEmpty()) {
+            throw new IllegalArgumentException("An answer needs the ID of its message");
+        }
+        return take(key, fingerprint, messageId);
+    }
+
+    /** @param messageId the message the request's answer is to be, or null for a request whose answer is stored */
+    private Claim take(Key key, String fingerprint, String messageId) {
         return database.inTenantTx(key.tenantId(), tx -> {
-            while (tx.update(TAKE, key.tenantId(), key.applicationId(), key.value(), fingerprint) == 0) {
+            while (tx.update(TAKE, key.tenantId(), key.applicationId(), key.value(), fingerprint,
+                    messageId == null ? null : OK, messageId) == 0) {
                 // The row is locked here, so two retries cannot both take over an abandoned key.
                 List<Held> held = tx.query(READ, Held::of, key.tenantId(), key.applicationId(), key.value());
                 if (!held.isEmpty()) {
-                    return decide(tx, key, fingerprint, held.getFirst());
+                    return decide(tx, key, fingerprint, messageId, held.getFirst());
                 }
                 // The request that held the key let it go between the two statements, so it is there to take.
             }
@@ -74,21 +102,25 @@ public final class DatabaseIdempotencyKeys implements IdempotencyKeys {
         });
     }
 
-    private static Claim decide(Tx tx, Key key, String fingerprint, Held held) {
+    private static Claim decide(Tx tx, Key key, String fingerprint, String messageId, Held held) {
         if (held.expired()) {
-            return takeOver(tx, key, fingerprint);
+            return takeOver(tx, key, fingerprint, messageId);
         }
         if (!held.fingerprint().equals(fingerprint)) {
             return new Claim.Reused();
         }
         if (held.finished()) {
-            return held.streamed() == null ? new Claim.Finished(held.status(), held.body()) : new Claim.Streamed(held.streamed());
+            if (held.message() == null) {
+                return new Claim.Finished(held.status(), held.body());
+            }
+            tx.update(RETRIED, key.tenantId(), key.applicationId(), key.value());
+            return new Claim.Answer(held.message());
         }
-        return held.abandoned() ? takeOver(tx, key, fingerprint) : new Claim.InUse();
+        return held.abandoned() ? takeOver(tx, key, fingerprint, messageId) : new Claim.InUse();
     }
 
-    private static Claim takeOver(Tx tx, Key key, String fingerprint) {
-        tx.update(TAKE_OVER, fingerprint, key.tenantId(), key.applicationId(), key.value());
+    private static Claim takeOver(Tx tx, Key key, String fingerprint, String messageId) {
+        tx.update(TAKE_OVER, fingerprint, messageId == null ? null : OK, messageId, key.tenantId(), key.applicationId(), key.value());
         return new Claim.Acquired();
     }
 
@@ -99,12 +131,9 @@ public final class DatabaseIdempotencyKeys implements IdempotencyKeys {
     }
 
     @Override
-    public void finishStreamed(Key key, String messageId) {
-        if (messageId == null || messageId.isEmpty()) {
-            throw new IllegalArgumentException("A streamed answer needs the ID of its message");
-        }
-        database.inTenantTx(key.tenantId(), DatabasePort.UNDER_WAY, tx -> tx.update(
-                FINISH_STREAMED, messageId, key.tenantId(), key.applicationId(), key.value()));
+    public void refuse(Key key, String messageId, int status, String body) {
+        database.inTenantTx(key.tenantId(), DatabasePort.UNDER_WAY,
+                tx -> tx.update(REFUSE, status, body, key.tenantId(), key.applicationId(), key.value(), messageId));
     }
 
     @Override
@@ -113,8 +142,8 @@ public final class DatabaseIdempotencyKeys implements IdempotencyKeys {
                 tx -> tx.update(RELEASE, key.tenantId(), key.applicationId(), key.value()));
     }
 
-    /** What a key holds. A streamed answer has the ID of its message, and no body. */
-    private record Held(String fingerprint, boolean finished, int status, String body, String streamed, boolean expired,
+    /** What a key holds. An answer that is a message has its ID, and no body. */
+    private record Held(String fingerprint, boolean finished, int status, String body, String message, boolean expired,
             boolean abandoned) {
 
         static Held of(Row row) {

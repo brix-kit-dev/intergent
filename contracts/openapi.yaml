@@ -14,7 +14,7 @@ info:
     While the engine's database is busy, a request fails with `internal_error` (503) and
     `Retry-After`. It has done nothing then, so the same request may come again, with the same
     `Idempotency-Key` if it had one. Should the database stay busy for long, that key can stay
-    `idempotency_key_in_use` for up to 5 minutes.
+    `idempotency_key_in_use` for up to 5 minutes, unless the request asks for an answer.
     A request body may be at most 1 MiB, or 64 KiB to create an anonymous session, or the
     request fails with `invalid_request` (413). A body must arrive within 10 seconds of when
     the engine starts to read it, without a pause of 5 seconds, or the request fails with 408.
@@ -284,8 +284,14 @@ paths:
         An answer that takes longer comes back with `status: in_progress` and its text so far.
         It goes on, and can be read later or followed through its events.
 
-        A retry with the same `Idempotency-Key` does not generate again. It joins the stream
-        while the answer is being generated, and replays the same events once it has ended.
+        A retry with the same `Idempotency-Key` does not generate again, and never fails with
+        `idempotency_key_in_use`. It gets the same answer: a stream joins it while it is being
+        generated and replays the same events once it has ended, and JSON waits for it to end, as
+        the first request does. While several retries wait for JSON, all but the last can come back
+        early, with `status: in_progress`. An answer that failed is the answer too, and so is the
+        first request's refusal (400, 402, 403, 404, 406, 415 or 422): to ask again, send another
+        key. A refusal that a retry got is not kept. When no answer came, or after 401, 408, 429,
+        500 or 503, send the same request with the same key: the question is asked once all the same.
 
         Input checks, budget and model eligibility fail before the first event, as plain HTTP
         errors. A failure after the first event is an `error` event. A lost connection does not
@@ -294,7 +300,7 @@ paths:
         The end user of a session token may have only a few streams open at once. With that many
         open, one more fails with `rate_limited` and `Retry-After`, and nothing is asked. A retry
         that joins or replays a stream fails so too while the tenant or the instance has too many
-        such streams open, and its `Idempotency-Key` stays good for later.
+        of them open, and its `Idempotency-Key` stays good for later.
       tags: [conversations]
       x-callers: [server, browser]
       security:
@@ -331,8 +337,6 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "422":
           $ref: "#/components/responses/Unprocessable"
         "429":
@@ -867,7 +871,7 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
     Conflict:
-      description: "`idempotency_key_in_use`"
+      description: "`idempotency_key_in_use`, for any request but one that asks for an answer"
       headers:
         Request-Id:
           $ref: "#/components/headers/RequestId"

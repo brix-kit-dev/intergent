@@ -1,5 +1,6 @@
 package aie.http;
 
+import aie.core.Ids;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.IdempotencyKeys.Claim;
 import aie.core.tenancy.api.IdempotencyKeys.Key;
@@ -21,6 +22,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,6 +30,7 @@ import org.slf4j.MDC;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -50,11 +53,13 @@ import tools.jackson.databind.node.ObjectNode;
  * in an exception no controller turned into an answer, leaves the key claimed until its lease runs out; then a retry
  * runs the request again (see {@link IdempotencyKeys}).
  *
- * <p>An answer that streams cannot be stored as a body, since a retry may come while it is still being written
- * (M2-10-2). The controller hands its message to {@link #STREAMING} before the first event: the key keeps that message,
- * and the stream goes out unbuffered. A retry then sends that message's events again from the first, following the
- * answer while it is written, and runs nothing. A request that asks for a stream is another request than the same one
- * asking for JSON, so the same key on both is refused.
+ * <p>A request that asks a model is answered once whatever happens (point 81). Its key names the answer's message from
+ * the moment it is taken, before anything is asked, and {@link #ANSWER} tells the controller that ID, to ask under it. A
+ * retry gets the same ID, whether the first request is still waiting, was answered or died on the way: the controller
+ * follows that message, or asks for it when it was never asked for, which only one request can do. So nothing of the
+ * answer is stored here, however it goes out; only a refusal made before anything was asked is, for a retry to get it
+ * again. A stream goes out unbuffered, through {@link #STREAMING}. A request that asks for a stream is another request
+ * than the same one asking for JSON (M2-10-2), so the same key on both is refused.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 6)
@@ -76,10 +81,20 @@ class IdempotencyFilter extends OncePerRequestFilter {
      */
     static final String STREAMING = "aie.http.idempotency.streaming";
     /**
-     * A request attribute this filter sets for a retry of a request whose answer streamed: the ID of that message, whose
-     * events the controller sends again, from the first, instead of running the request.
+     * A request attribute this filter sets to the {@link Named} answer of a request that asks for one: the message its key
+     * names (point 81).
      */
-    static final String RESEND = "aie.http.idempotency.resend";
+    static final String ANSWER = "aie.http.idempotency.answer";
+    /** The operation that asks a model: POST .../messages of a conversation. */
+    private static final Pattern ASKS = Pattern.compile("/v1/conversations/[^/]+/messages");
+
+    /**
+     * The message that is the answer to a request with a key.
+     *
+     * @param retry whether the same request came before, so that the message may be there already
+     */
+    record Named(String messageId, boolean retry) {
+    }
 
     /** How long a caller who is turned away waits for its key to be let go: a few milliseconds do, unless the database is busy. */
     private static final Duration A_MOMENT = Duration.ofMillis(200);
@@ -112,14 +127,16 @@ class IdempotencyFilter extends OncePerRequestFilter {
         CachedBodyRequest body = BodyLimitFilter.cached(request);
         Owner caller = Objects.requireNonNull((Owner) request.getAttribute(ApiKeyFilter.CALLER), "No caller on a /v1 request");
         Key key = new Key(caller.tenantId(), caller.applicationId(), values.getFirst());
-        switch (keys.claim(key, fingerprint(request, body.body(), StreamedRequests.wanted(request), endUser(request)))) {
-            case Claim.Acquired acquired -> run(body, response, chain, key);
+        String fingerprint = fingerprint(request, body.body(), StreamedRequests.wanted(request), endUser(request));
+        String answerId = ASKS.matcher(request.getServletPath()).matches() ? Ids.next("msg") : null;
+        switch (answerId == null ? keys.claim(key, fingerprint) : keys.claim(key, fingerprint, answerId)) {
+            case Claim.Acquired acquired -> run(body, response, chain, key, answerId);
             case Claim.InUse inUse -> refuse(request, response, HttpServletResponse.SC_CONFLICT,
                     "idempotency_key_in_use", "A request with this " + HEADER + " is still running");
             case Claim.Reused reused -> refuse(request, response, 422,
                     "idempotency_key_reused", "This " + HEADER + " belongs to a different request");
             case Claim.Finished(int status, String answer) -> replay(response, status, answer);
-            case Claim.Streamed(String messageId) -> resend(body, response, chain, messageId);
+            case Claim.Answer(String messageId) -> retry(body, response, chain, messageId);
         }
     }
 
@@ -127,42 +144,52 @@ class IdempotencyFilter extends OncePerRequestFilter {
      * What the rest of the chain answers is stored first, then sent. A failure to store still sends it. A 429 or a 503 lets
      * the key go first, for a caller who comes again at once. That may wait for the very database that turned the caller
      * away, so it has a thread of its own, and the caller is told after a moment all the same (point 82). An answer that
-     * streams is kept as its message instead, and goes out as it is written.
+     * streams goes out as it is written.
+     *
+     * <p>A key that names its answer keeps naming it: of what such a request is answered, only a refusal is stored, which
+     * a client's error made before anything was asked, and only while no retry has come. After a 429, a 503 or a failure
+     * the answer may still be asked for, by a retry with the same key, or be there already.
+     *
+     * @param answerId the message the key names, or null when the request asks no model
      */
-    private void run(HttpServletRequest request, HttpServletResponse response, FilterChain chain, Key key)
-            throws ServletException, IOException {
+    private void run(HttpServletRequest request, HttpServletResponse response, FilterChain chain, Key key,
+            @Nullable String answerId) throws ServletException, IOException {
         ContentCachingResponseWrapper answer = new ContentCachingResponseWrapper(response);
         AtomicBoolean streamed = new AtomicBoolean();
-        request.setAttribute(STREAMING, (Streaming) messageId -> {
+        request.setAttribute(STREAMING, (Streaming) () -> {
             streamed.set(true);
-            try {
-                keys.finishStreamed(key, messageId);
-            } catch (RuntimeException e) {
-                LOG.error("The streamed answer to an {} could not be stored, so a retry after the lease runs the request again",
-                        HEADER, e);
-            }
             return response;
         });
+        if (answerId != null) {
+            request.setAttribute(ANSWER, new Named(answerId, false));
+        }
         chain.doFilter(request, answer);
         if (streamed.get()) {
             return;
         }
-        if (COME_AGAIN.contains(answer.getStatus())) {
-            Map<String, String> logContext = MDC.getCopyOfContextMap();
-            try {
-                Thread.startVirtualThread(() -> letGo(key, logContext)).join(A_MOMENT);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            } catch (RuntimeException | Error e) {
-                // With no thread to be had, the caller is told all the same, and the key's lease lets it go later.
-                LOG.error("An {} could not be let go, so a retry gets 409 until its lease runs out, and then runs the request",
-                        HEADER, e);
+        int status = answer.getStatus();
+        if (COME_AGAIN.contains(status)) {
+            if (answerId == null) {
+                Map<String, String> logContext = MDC.getCopyOfContextMap();
+                try {
+                    Thread.startVirtualThread(() -> letGo(key, logContext)).join(A_MOMENT);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } catch (RuntimeException | Error e) {
+                    // With no thread to be had, the caller is told all the same, and the key's lease lets it go later.
+                    LOG.error("An {} could not be let go, so a retry gets 409 until its lease runs out, and then runs the"
+                            + " request", HEADER, e);
+                }
             }
             answer.copyBodyToResponse();
             return;
         }
         try {
-            keys.finish(key, answer.getStatus(), storable(request, answer.getContentAsByteArray()));
+            if (answerId == null) {
+                keys.finish(key, status, storable(request, answer.getContentAsByteArray()));
+            } else if (HttpStatus.valueOf(status).is4xxClientError()) {
+                keys.refuse(key, answerId, status, storable(request, answer.getContentAsByteArray()));
+            }
         } catch (RuntimeException e) {
             LOG.error("The answer to an {} could not be stored, so a retry after the lease runs the request again", HEADER, e);
         }
@@ -200,12 +227,12 @@ class IdempotencyFilter extends OncePerRequestFilter {
     }
 
     /**
-     * A retry of a request whose answer streamed: the controller sends that message's events again, from the first, and
-     * follows the answer while it is still written. Nothing runs again, nothing is stored, and nothing is buffered.
+     * A retry of a request that asks a model: the controller answers with the message the key names, and asks for it only
+     * if it was never asked for. The key stays as it is, whatever comes of the retry, and nothing is buffered.
      */
-    private static void resend(HttpServletRequest request, HttpServletResponse response, FilterChain chain, String messageId)
+    private static void retry(HttpServletRequest request, HttpServletResponse response, FilterChain chain, String messageId)
             throws ServletException, IOException {
-        request.setAttribute(RESEND, messageId);
+        request.setAttribute(ANSWER, new Named(messageId, true));
         chain.doFilter(request, response);
     }
 
@@ -235,11 +262,8 @@ class IdempotencyFilter extends OncePerRequestFilter {
     @FunctionalInterface
     interface Streaming {
 
-        /**
-         * Keeps the answer's message with the key, and returns the response to stream it through, unbuffered. A failure to
-         * keep it is logged, and the stream goes out all the same.
-         */
-        HttpServletResponse start(String messageId);
+        /** The response to stream the answer through, unbuffered. The filter stores nothing of it. */
+        HttpServletResponse start();
     }
 
     /** The end user of a request made with a browser's token, or null for one made with a server key. */

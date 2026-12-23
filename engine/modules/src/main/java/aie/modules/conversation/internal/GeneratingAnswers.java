@@ -180,7 +180,7 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
      * tells how it is to be handled even when the request fails on the way. The answer's thread gets that context.
      */
     @Override
-    public Start ask(Owner caller, String conversationId, String text, DataClass floor) {
+    public Start ask(Owner caller, String conversationId, String text, DataClass floor, String answerId) {
         MDC.put(LogContext.DATA_CLASS, floor.wireName());
         // A full instance says so before it reads anything. It is asked again once the text is checked, as it may fill up.
         if (closing.get() || slots.availablePermits() == 0) {
@@ -216,8 +216,11 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
             DataClass least = question.dataClass().compareTo(floor) > 0 ? question.dataClass() : floor;
             MDC.put(LogContext.DATA_CLASS, least.wireName());
             Asked asked;
-            switch (messages.ask(caller, conversationId, text, least, ceiling)) {
+            switch (messages.ask(caller, conversationId, text, least, ceiling, answerId)) {
                 case Asked stored -> asked = stored;
+                case Ask.AlreadyAsked before -> {
+                    return new Start.AlreadyAsked();
+                }
                 case Ask.NotFound missing -> {
                     return new Start.NotFound();
                 }
