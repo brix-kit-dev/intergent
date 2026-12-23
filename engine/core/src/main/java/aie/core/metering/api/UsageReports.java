@@ -22,20 +22,36 @@ public interface UsageReports {
     Report report(String tenantId, String applicationId, Instant from, Instant to);
 
     /**
-     * The usage of a window, in all and for each model called in it, in the order of the models' IDs. The costs are US
-     * dollars, exact: the sums of what the calls cost.
+     * The usage of a window, in all, for each model called in it, in the order of the models' IDs, and for each who paid
+     * for calls in it, the platform first (point 53-6-2). The costs are US dollars, exact: the sums of what the calls cost.
      *
      * @param from where the window starts, included
      * @param to where the window ends, left out
      */
-    record Report(Instant from, Instant to, long inputTokens, long outputTokens, BigDecimal cost, List<ModelUse> byModel) {
+    record Report(Instant from, Instant to, long inputTokens, long outputTokens, BigDecimal cost, List<ModelUse> byModel,
+            List<PayerUse> byPayer) {
 
         /** @throws IllegalArgumentException for a field that is missing */
         public Report {
-            if (from == null || to == null || cost == null || byModel == null) {
-                throw new IllegalArgumentException("A report has its window, its cost and its models");
+            if (from == null || to == null || cost == null || byModel == null || byPayer == null) {
+                throw new IllegalArgumentException("A report has its window, its cost, its models and its payers");
             }
             byModel = List.copyOf(byModel);
+            byPayer = List.copyOf(byPayer);
+        }
+    }
+
+    /**
+     * What the calls that the platform, or the tenant with the application's own keys, paid for used and cost in the
+     * window. The tenant's are at the region pack's prices, while its provider charges it by its own contract.
+     */
+    record PayerUse(Metering.Payer paidBy, long inputTokens, long outputTokens, BigDecimal cost) {
+
+        /** @throws IllegalArgumentException for a field that is missing */
+        public PayerUse {
+            if (paidBy == null || cost == null) {
+                throw new IllegalArgumentException("A payer's use names the payer and its cost");
+            }
         }
     }
 

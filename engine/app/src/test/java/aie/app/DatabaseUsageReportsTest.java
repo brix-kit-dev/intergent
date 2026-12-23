@@ -87,6 +87,8 @@ class DatabaseUsageReportsTest {
                 + report.outputTokens() + " " + report.cost().toPlainString());
         report.byModel().forEach(use -> line.append(" | ").append(use.model()).append(' ').append(use.inputTokens()).append(' ')
                 .append(use.outputTokens()).append(' ').append(use.cost().toPlainString()));
+        report.byPayer().forEach(use -> line.append(" | by ").append(use.paidBy()).append(' ').append(use.inputTokens()).append(' ')
+                .append(use.outputTokens()).append(' ').append(use.cost().toPlainString()));
         return line.toString();
     }
 
@@ -94,7 +96,7 @@ class DatabaseUsageReportsTest {
      * A report sums the application's uses of its window by model, in the order of the models' IDs, and in all, every
      * token and every place of every cost. The window holds its first moment and leaves out its last. Another application
      * of the same tenant, and another tenant, are not in it. A use that the tenant paid for with the application's own key
-     * is in it as well, until point 53-6 reports who paid.
+     * is in it as well, and each who paid has a sum of its own, the platform first (point 53-6-2).
      */
     @Test
     void aReportIsTheExactSumOfTheApplicationsUsesInItsWindow() throws SQLException {
@@ -111,7 +113,8 @@ class DatabaseUsageReportsTest {
                 Instant.parse("2026-11-10T00:00:00Z"), Instant.parse("2026-11-13T00:00:00Z"));
 
         assertThat(line(report)).isEqualTo("2026-11-10T00:00:00Z 2026-11-13T00:00:00Z 1240 580 0.012225376"
-                + " | cheap 5 12 0.000000376 | dear 1235 568 0.012225");
+                + " | cheap 5 12 0.000000376 | dear 1235 568 0.012225"
+                + " | by PLATFORM 1238 575 0.012225001 | by TENANT 2 5 0.000000375");
     }
 
     /**
@@ -127,15 +130,15 @@ class DatabaseUsageReportsTest {
         UsageReports tokyo = reports(TOKYO, "2026-11-30T14:59:59Z");
 
         assertThat(line(tokyo.report("ten_a", "app_a", null, null)))
-                .isEqualTo("2026-10-31T15:00:00Z 2026-11-30T15:00:00Z 6 0 6 | m 6 0 6");
+                .isEqualTo("2026-10-31T15:00:00Z 2026-11-30T15:00:00Z 6 0 6 | m 6 0 6 | by PLATFORM 6 0 6");
         assertThat(line(reports(ZoneOffset.UTC, "2026-11-30T14:59:59Z").report("ten_a", "app_a", null, null)))
-                .isEqualTo("2026-11-01T00:00:00Z 2026-12-01T00:00:00Z 12 0 12 | m 12 0 12");
+                .isEqualTo("2026-11-01T00:00:00Z 2026-12-01T00:00:00Z 12 0 12 | m 12 0 12 | by PLATFORM 12 0 12");
         assertThat(line(reports(TOKYO, "2026-11-30T15:00:00Z").report("ten_a", "app_a", null, null)))
-                .isEqualTo("2026-11-30T15:00:00Z 2026-12-31T15:00:00Z 8 0 8 | m 8 0 8");
+                .isEqualTo("2026-11-30T15:00:00Z 2026-12-31T15:00:00Z 8 0 8 | m 8 0 8 | by PLATFORM 8 0 8");
         assertThat(line(tokyo.report("ten_a", "app_a", Instant.parse("2026-10-01T00:00:00Z"), null)))
-                .isEqualTo("2026-10-01T00:00:00Z 2026-11-30T15:00:00Z 7 0 7 | m 7 0 7");
+                .isEqualTo("2026-10-01T00:00:00Z 2026-11-30T15:00:00Z 7 0 7 | m 7 0 7 | by PLATFORM 7 0 7");
         assertThat(line(tokyo.report("ten_a", "app_a", null, Instant.parse("2026-11-30T14:59:59.999999Z"))))
-                .isEqualTo("2026-10-31T15:00:00Z 2026-11-30T14:59:59.999999Z 2 0 2 | m 2 0 2");
+                .isEqualTo("2026-10-31T15:00:00Z 2026-11-30T14:59:59.999999Z 2 0 2 | m 2 0 2 | by PLATFORM 2 0 2");
     }
 
     /** A window without uses reports nothing used, at no cost, and no model. */
@@ -147,6 +150,7 @@ class DatabaseUsageReportsTest {
         assertThat(report.outputTokens()).isZero();
         assertThat(report.cost()).isEqualByComparingTo(BigDecimal.ZERO);
         assertThat(report.byModel()).isEmpty();
+        assertThat(report.byPayer()).isEmpty();
     }
 
     /** A window ends after it starts, however its ends were given, and a report is of a tenant's application. */

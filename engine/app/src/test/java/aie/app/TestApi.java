@@ -332,7 +332,7 @@ final class TestApi {
                 throw new IllegalArgumentException("from must come before to");
             }
             Report set = next;
-            return set != null ? set : new Report(start, end, 0, 0, BigDecimal.ZERO, List.of());
+            return set != null ? set : new Report(start, end, 0, 0, BigDecimal.ZERO, List.of(), List.of());
         }
 
         void reset() {

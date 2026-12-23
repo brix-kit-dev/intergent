@@ -2,6 +2,7 @@ package aie.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import aie.core.metering.api.Metering;
 import aie.core.metering.api.UsageReports;
 import aie.http.api.model.Problem;
 import aie.http.api.model.UsageReport;
@@ -81,8 +82,8 @@ class UsageControllerTest {
     }
 
     /**
-     * M3-6-4: the report of the key's own application, as one JSON object: the window written in UTC, the totals, and each model,
-     * its fields as the contract names them. A cost is an exact decimal in a string with its currency, with six places at
+     * M3-6-4: the report of the key's own application, as one JSON object: the window written in UTC, the totals, each model
+     * and each who paid (point 53-6-2), its fields as the contract names them. A cost is an exact decimal in a string with its currency, with six places at
      * least and none taken away, so nothing is rounded.
      */
     @Test
@@ -91,7 +92,9 @@ class UsageControllerTest {
                 1239, 579, new BigDecimal("0.012207375"), List.of(
                         new UsageReports.ModelUse("cheap", 5, 12, new BigDecimal("0.000000375")),
                         new UsageReports.ModelUse("dear", 1234, 567, new BigDecimal("0.012207")),
-                        new UsageReports.ModelUse("free", 0, 0, BigDecimal.ZERO)));
+                        new UsageReports.ModelUse("free", 0, 0, BigDecimal.ZERO)), List.of(
+                        new UsageReports.PayerUse(Metering.Payer.PLATFORM, 1234, 567, new BigDecimal("0.012207")),
+                        new UsageReports.PayerUse(Metering.Payer.TENANT, 5, 12, new BigDecimal("0.000000375"))));
 
         HttpResponse<String> response = usage("");
 
@@ -101,7 +104,8 @@ class UsageControllerTest {
         assertThat(response.headers().firstValue("Request-Id")).isPresent();
         Map<String, Object> body = JSON.readValue(response.body(), new TypeReference<LinkedHashMap<String, Object>>() {
         });
-        assertThat(body.keySet()).containsExactlyInAnyOrder("from", "to", "input_tokens", "output_tokens", "cost", "by_model");
+        assertThat(body.keySet()).containsExactlyInAnyOrder("from", "to", "input_tokens", "output_tokens", "cost", "by_model",
+                "by_payer");
         assertThat(body).containsEntry("from", "2026-10-31T15:00:00Z").containsEntry("to", "2026-11-30T15:00:00Z");
         UsageReport report = JSON.readValue(response.body(), UsageReport.class);
         assertThat(report.getFrom()).isEqualTo(OffsetDateTime.parse("2026-10-31T15:00:00Z"));
@@ -113,6 +117,9 @@ class UsageControllerTest {
         assertThat(report.getByModel()).extracting(use -> use.getModel() + " " + use.getInputTokens() + " " + use.getOutputTokens()
                 + " " + use.getCost().getAmount() + " " + use.getCost().getCurrency())
                 .containsExactly("cheap 5 12 0.000000375 USD", "dear 1234 567 0.012207 USD", "free 0 0 0.000000 USD");
+        assertThat(report.getByPayer()).extracting(use -> use.getPaidBy() + " " + use.getInputTokens() + " " + use.getOutputTokens()
+                + " " + use.getCost().getAmount() + " " + use.getCost().getCurrency())
+                .containsExactly("platform 1234 567 0.012207 USD", "tenant 5 12 0.000000375 USD");
         assertThat(TestApi.USAGE.asked).containsExactly("ten_test/app_test null null");
     }
 
@@ -128,6 +135,7 @@ class UsageControllerTest {
         assertThat(report.getTo()).isEqualTo(OffsetDateTime.parse("2026-11-15T12:30:00.5Z"));
         assertThat(report.getCost().getAmount()).isEqualTo("0.000000");
         assertThat(report.getByModel()).isEmpty();
+        assertThat(report.getByPayer()).isEmpty();
         assertThat(TestApi.USAGE.asked).containsExactly("ten_test/app_test 2026-10-31T15:00:00Z 2026-11-15T12:30:00.500Z");
     }
 

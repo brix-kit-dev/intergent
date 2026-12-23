@@ -1,5 +1,6 @@
 package aie.core.metering.internal;
 
+import aie.core.metering.api.Metering;
 import aie.core.metering.api.UsageReports;
 import aie.ports.DatabasePort;
 import java.math.BigDecimal;
@@ -7,23 +8,41 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
  * {@link UsageReports} on the database: the application's rows of {@code metering_usage} in the window, summed by model
- * in one query of the tenant's transaction, and the totals summed from those, exactly. A month starts at midnight on its
+ * and by who paid in one query of the tenant's transaction, and the rest summed from those, exactly. A month starts at midnight on its
  * first day in the region's time zone, as a budget's does (M3-6-2).
  */
 public final class DatabaseUsageReports implements UsageReports {
 
-    private static final String BY_MODEL = """
-            SELECT model, sum(input_tokens)::text AS input_tokens, sum(output_tokens)::text AS output_tokens,
+    private static final String BY_MODEL_AND_PAYER = """
+            SELECT model, paid_by, sum(input_tokens)::text AS input_tokens, sum(output_tokens)::text AS output_tokens,
                 sum(cost_usd)::text AS cost
             FROM metering_usage
             WHERE tenant_id = ? AND application_id = ? AND created_at >= ? AND created_at < ?
-            GROUP BY model ORDER BY model
+            GROUP BY model, paid_by ORDER BY model
             """;
+
+    /** What the calls of one model that one payer paid for used and cost. */
+    private record Use(String model, String paidBy, Sum sum) {
+    }
+
+    /** What calls used and cost together. */
+    private record Sum(long inputTokens, long outputTokens, BigDecimal cost) {
+
+        static final Sum NONE = new Sum(0, 0, BigDecimal.ZERO);
+
+        Sum plus(Sum other) {
+            return new Sum(Math.addExact(inputTokens, other.inputTokens), Math.addExact(outputTokens, other.outputTokens),
+                    cost.add(other.cost));
+        }
+    }
 
     private final DatabasePort database;
     private final ZoneId zone;
@@ -51,17 +70,20 @@ public final class DatabaseUsageReports implements UsageReports {
             throw new IllegalArgumentException("from must come before to; without from the window starts with this month, and"
                     + " without to it ends with this month");
         }
-        List<ModelUse> byModel = database.inTenantTx(tenantId, tx -> tx.query(BY_MODEL, row -> new ModelUse(row.string("model"),
-                Long.parseLong(row.string("input_tokens")), Long.parseLong(row.string("output_tokens")),
-                new BigDecimal(row.string("cost"))), tenantId, applicationId, start, end));
-        long inputTokens = 0;
-        long outputTokens = 0;
-        BigDecimal cost = BigDecimal.ZERO;
-        for (ModelUse use : byModel) {
-            inputTokens = Math.addExact(inputTokens, use.inputTokens());
-            outputTokens = Math.addExact(outputTokens, use.outputTokens());
-            cost = cost.add(use.cost());
+        List<Use> uses = database.inTenantTx(tenantId, tx -> tx.query(BY_MODEL_AND_PAYER, row -> new Use(row.string("model"),
+                row.string("paid_by"), new Sum(Long.parseLong(row.string("input_tokens")),
+                Long.parseLong(row.string("output_tokens")), new BigDecimal(row.string("cost")))),
+                tenantId, applicationId, start, end));
+        Map<String, Sum> byModel = new LinkedHashMap<>();
+        uses.forEach(use -> byModel.merge(use.model(), use.sum(), Sum::plus));
+        List<PayerUse> byPayer = new ArrayList<>();
+        for (Metering.Payer payer : Metering.Payer.values()) {
+            uses.stream().filter(use -> use.paidBy().equals(payer.wireName())).map(Use::sum).reduce(Sum::plus)
+                    .ifPresent(sum -> byPayer.add(new PayerUse(payer, sum.inputTokens(), sum.outputTokens(), sum.cost())));
         }
-        return new Report(start, end, inputTokens, outputTokens, cost, byModel);
+        Sum all = uses.stream().map(Use::sum).reduce(Sum.NONE, Sum::plus);
+        return new Report(start, end, all.inputTokens(), all.outputTokens(), all.cost(), byModel.entrySet().stream()
+                .map(use -> new ModelUse(use.getKey(), use.getValue().inputTokens(), use.getValue().outputTokens(),
+                        use.getValue().cost())).toList(), byPayer);
     }
 }

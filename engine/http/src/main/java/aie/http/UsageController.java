@@ -4,6 +4,7 @@ import aie.core.metering.api.UsageReports;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.http.api.UsageApi;
 import aie.http.api.model.ModelUsage;
+import aie.http.api.model.PayerUsage;
 import aie.http.api.model.Money;
 import aie.http.api.model.UsageReport;
 import jakarta.servlet.http.HttpServletRequest;
@@ -59,6 +60,8 @@ class UsageController implements UsageApi {
         return ResponseEntity.ok(new UsageReport(utc(report.from()), utc(report.to()), report.inputTokens(), report.outputTokens(),
                 money(report.cost()), report.byModel().stream()
                         .map(use -> new ModelUsage(use.model(), use.inputTokens(), use.outputTokens(), money(use.cost())))
+                        .toList(), report.byPayer().stream()
+                        .map(use -> new PayerUsage(use.paidBy().wireName(), use.inputTokens(), use.outputTokens(), money(use.cost())))
                         .toList()));
     }
 
