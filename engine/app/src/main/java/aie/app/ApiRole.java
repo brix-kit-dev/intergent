@@ -182,7 +182,10 @@ class ApiRole {
                 context.registerBean(EventSignals.class, () -> signals);
                 context.registerBean(Messages.class, () -> messages);
                 context.registerBean(GeneratingAnswers.class, () -> new GeneratingAnswers(messages, conversations, gateway));
-                context.registerBean(AnswersShutdown.class, () -> new AnswersShutdown(context.getBean(GeneratingAnswers.class)::close));
+                // Once the answers left after the drain are stopped, the database waits no longer than it must, so that
+                // writes that hang end and what their models used is metered before the instance goes (point 106).
+                context.registerBean(AnswersShutdown.class, () -> new AnswersShutdown(
+                        () -> context.getBean(GeneratingAnswers.class).close(database::stopWaiting)));
             }, args);
         } catch (RuntimeException e) {
             database.close();

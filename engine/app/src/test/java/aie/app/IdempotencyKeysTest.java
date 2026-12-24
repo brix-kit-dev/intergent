@@ -11,6 +11,7 @@ import aie.core.tenancy.api.IdempotencyKeys;
 import aie.core.tenancy.api.IdempotencyKeys.Claim;
 import aie.core.tenancy.api.IdempotencyKeys.Key;
 import aie.core.tenancy.internal.DatabaseIdempotencyKeys;
+import aie.ports.DatabaseBusyException;
 import aie.ports.DatabaseException;
 import java.io.IOException;
 import java.sql.Connection;
@@ -110,6 +111,84 @@ class IdempotencyKeysTest {
         keys.claim(KEY, REQUEST);
 
         assertThat(keys.claim(KEY, REQUEST)).isEqualTo(IN_USE);
+    }
+
+    /**
+     * Point 106: the result a key keeps of a request that has run is written even as the instance stops: it goes on trying
+     * while the key is locked; a key left without it would be refused for a while, and the request then run again.
+     */
+    @Test
+    void aResultIsKeptThoughTheInstanceStopsWhileTheKeyIsLocked() throws Exception {
+        PgDatabase stopping = new PgDatabase(
+                new DriverManagerDataSource(DATABASE.getJdbcUrl(), "engine_app", TestDatabase.APP_PASSWORD), Duration.ofSeconds(30));
+        IdempotencyKeys ofAStoppingInstance = new DatabaseIdempotencyKeys(stopping);
+        keys.claim(KEY, REQUEST);
+        stopping.stopWaiting();
+        try (Connection holder = TestDatabase.admin(DATABASE)) {
+            holder.setAutoCommit(false);
+            try (Statement lock = holder.createStatement()) {
+                lock.executeQuery("SELECT 1 FROM engine.tenancy_idempotency_keys FOR UPDATE").next();
+            }
+            ExecutorService finisher = Executors.newSingleThreadExecutor();
+            Future<?> finishing = finisher.submit(() -> ofAStoppingInstance.finish(KEY, 201, "{\"id\":\"conv_1\"}"));
+            Thread.sleep(1_000);
+            holder.rollback();
+            finishing.get(10, TimeUnit.SECONDS);
+            finisher.shutdown();
+        }
+
+        assertThat(keys.claim(KEY, REQUEST)).isEqualTo(new Claim.Finished(201, "{\"id\":\"conv_1\"}"));
+    }
+
+    /**
+     * Point 106: so is the refusal of a request that named its answer, as when its input was blocked: a retry gets that
+     * refusal, and asks no model.
+     */
+    @Test
+    void aRefusalIsKeptThoughTheInstanceStopsWhileTheKeyIsLocked() throws Exception {
+        PgDatabase stopping = new PgDatabase(
+                new DriverManagerDataSource(DATABASE.getJdbcUrl(), "engine_app", TestDatabase.APP_PASSWORD), Duration.ofSeconds(30));
+        IdempotencyKeys ofAStoppingInstance = new DatabaseIdempotencyKeys(stopping);
+        keys.claim(KEY, REQUEST, "msg_1");
+        stopping.stopWaiting();
+        try (Connection holder = TestDatabase.admin(DATABASE)) {
+            holder.setAutoCommit(false);
+            try (Statement lock = holder.createStatement()) {
+                lock.executeQuery("SELECT 1 FROM engine.tenancy_idempotency_keys FOR UPDATE").next();
+            }
+            ExecutorService refuser = Executors.newSingleThreadExecutor();
+            Future<?> refusing = refuser.submit(() -> ofAStoppingInstance.refuse(KEY, "msg_1", 422, "{\"code\":\"input_blocked\"}"));
+            Thread.sleep(1_000);
+            holder.rollback();
+            refusing.get(10, TimeUnit.SECONDS);
+            refuser.shutdown();
+        }
+
+        assertThat(keys.claim(KEY, REQUEST, "msg_3")).isEqualTo(new Claim.Finished(422, "{\"code\":\"input_blocked\"}"));
+    }
+
+    /**
+     * Point 106: releasing a key keeps no result, so once the instance stops it is tried once only, as other writes are: a
+     * key it could not release stays claimed for its lock's minutes, as when the database stays busy.
+     */
+    @Test
+    void aReleaseIsTriedOnceOnlyOnceTheInstanceStops() throws Exception {
+        PgDatabase stopping = new PgDatabase(
+                new DriverManagerDataSource(DATABASE.getJdbcUrl(), "engine_app", TestDatabase.APP_PASSWORD), Duration.ofSeconds(30));
+        IdempotencyKeys ofAStoppingInstance = new DatabaseIdempotencyKeys(stopping);
+        keys.claim(KEY, REQUEST);
+        stopping.stopWaiting();
+        try (Connection holder = TestDatabase.admin(DATABASE)) {
+            holder.setAutoCommit(false);
+            try (Statement lock = holder.createStatement()) {
+                lock.executeQuery("SELECT 1 FROM engine.tenancy_idempotency_keys FOR UPDATE").next();
+            }
+            ExecutorService releaser = Executors.newSingleThreadExecutor();
+            Future<?> releasing = releaser.submit(() -> ofAStoppingInstance.release(KEY));
+            assertThatThrownBy(() -> releasing.get(1, TimeUnit.SECONDS)).hasCauseInstanceOf(DatabaseBusyException.class);
+            holder.rollback();
+            releaser.shutdown();
+        }
     }
 
     @Test

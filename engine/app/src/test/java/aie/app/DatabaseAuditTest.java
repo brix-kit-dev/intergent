@@ -496,6 +496,16 @@ class DatabaseAuditTest {
             public boolean insideTx() {
                 return pool.insideTx();
             }
+
+            @Override
+            public <T> T inTenantTxEvenWhenStopped(String tenantId, Duration trying, Function<Tx, T> work) {
+                return inTenantTx(tenantId, work);
+            }
+
+            @Override
+            public void stopWaiting() {
+                pool.stopWaiting();
+            }
         };
     }
 

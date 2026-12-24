@@ -891,6 +891,11 @@ final class TestApi {
         }
 
         @Override
+        public Written addLastDelta(Owner caller, String conversationId, String messageId, String text) {
+            throw notNeeded();
+        }
+
+        @Override
         public Written complete(Owner caller, String conversationId, String messageId, Usage usage) {
             throw notNeeded();
         }

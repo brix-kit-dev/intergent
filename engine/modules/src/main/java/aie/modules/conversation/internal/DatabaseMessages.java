@@ -10,7 +10,6 @@ import aie.ports.DatabaseException;
 import aie.ports.DatabasePort;
 import aie.ports.Row;
 import aie.ports.Tx;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -323,18 +322,27 @@ public final class DatabaseMessages implements Messages {
 
     @Override
     public Written addDelta(Owner caller, String conversationId, String messageId, String text) {
+        return write(caller, conversationId, messageId, EventType.MESSAGE_DELTA, delta(text), null, null, false);
+    }
+
+    @Override
+    public Written addLastDelta(Owner caller, String conversationId, String messageId, String text) {
+        return write(caller, conversationId, messageId, EventType.MESSAGE_DELTA, delta(text), null, null, true);
+    }
+
+    private static String delta(String text) {
         if (text == null || text.isEmpty()) {
             throw new IllegalArgumentException("A delta must have text");
         }
         if (text.indexOf('\0') >= 0) {
             throw new IllegalArgumentException("A delta cannot hold a NUL character");
         }
-        return write(caller, conversationId, messageId, EventType.MESSAGE_DELTA, text, null, null);
+        return text;
     }
 
     @Override
     public Written complete(Owner caller, String conversationId, String messageId, Usage usage) {
-        return write(caller, conversationId, messageId, EventType.MESSAGE_COMPLETED, null, required(usage), null);
+        return write(caller, conversationId, messageId, EventType.MESSAGE_COMPLETED, null, required(usage), null, true);
     }
 
     /**
@@ -343,13 +351,13 @@ public final class DatabaseMessages implements Messages {
      */
     @Override
     public Written cancel(Owner caller, String conversationId, String messageId, Usage usage) {
-        return write(caller, conversationId, messageId, EventType.MESSAGE_CANCELLED, null, required(usage), null);
+        return write(caller, conversationId, messageId, EventType.MESSAGE_CANCELLED, null, required(usage), null, true);
     }
 
     /** The database writes the ending, then deletes the answer's deltas, in the statement that adds the event (V9). */
     @Override
     public Written block(Owner caller, String conversationId, String messageId, Usage usage) {
-        return write(caller, conversationId, messageId, EventType.MESSAGE_BLOCKED, null, required(usage), ErrorCode.OUTPUT_BLOCKED);
+        return write(caller, conversationId, messageId, EventType.MESSAGE_BLOCKED, null, required(usage), ErrorCode.OUTPUT_BLOCKED, true);
     }
 
     @Override
@@ -357,7 +365,7 @@ public final class DatabaseMessages implements Messages {
         if (code == null) {
             throw new IllegalArgumentException("A failed answer needs its code");
         }
-        return write(caller, conversationId, messageId, EventType.ERROR, null, null, code);
+        return write(caller, conversationId, messageId, EventType.ERROR, null, null, code, false);
     }
 
     private static Usage required(Usage usage) {
@@ -371,18 +379,25 @@ public final class DatabaseMessages implements Messages {
      * Adds an event, or says why it could not. An answer that ended, or had a cancel request that refuses this event,
      * before this write began is left out by the statement. One that ends or gets a request while this write waits for
      * its lock makes the database refuse the event; a fresh look at the answer then tells that refusal from any other
-     * failure. While the database is busy it goes on trying, since the answer was taken on (point 82).
+     * failure. While the database is busy it goes on trying, since the answer was taken on (point 82). Once the instance
+     * stops, only a write that keeps what the model gave goes on so, with the looks it takes: the last delta of a completed
+     * answer, which the output check held until the model's end, and the endings completed, blocked and cancelled, with
+     * what the model used, or a completed answer would be stored as interrupted. Any other write is tried once more at most
+     * (point 106).
      */
     private Written write(Owner caller, String conversationId, String messageId, EventType type, String text, Usage usage,
-            ErrorCode code) {
+            ErrorCode code, boolean keepsTheModelsResult) {
+        Function<Tx, List<Long>> adding = tx -> tx.query(ADD_EVENT, row -> row.number("seq"),
+                type.wireName(), text, usage == null ? null : usage.inputTokens(),
+                usage == null ? null : usage.outputTokens(), code == null ? null : code.wireName(),
+                caller.applicationId(), conversationId, messageId, type.wireName());
         List<Long> numbers;
         try {
-            numbers = database.inTenantTx(caller.tenantId(), DatabasePort.UNDER_WAY, tx -> tx.query(ADD_EVENT, row -> row.number("seq"),
-                    type.wireName(), text, usage == null ? null : usage.inputTokens(),
-                    usage == null ? null : usage.outputTokens(), code == null ? null : code.wireName(),
-                    caller.applicationId(), conversationId, messageId, type.wireName()));
+            numbers = keepsTheModelsResult
+                    ? database.inTenantTxEvenWhenStopped(caller.tenantId(), DatabasePort.UNDER_WAY, adding)
+                    : database.inTenantTx(caller.tenantId(), DatabasePort.UNDER_WAY, adding);
         } catch (DatabaseException refused) {
-            Optional<Written> why = stateOf(caller, conversationId, messageId, DatabasePort.UNDER_WAY).flatMap(state -> state.refusal(type));
+            Optional<Written> why = stateOf(caller, conversationId, messageId, keepsTheModelsResult).flatMap(state -> state.refusal(type));
             if (why.isPresent()) {
                 return why.get();
             }
@@ -393,7 +408,7 @@ public final class DatabaseMessages implements Messages {
             return new Written.Added(numbers.getFirst());
         }
         // As patient as the write: a writer that gave up here would learn of no cancel, and what its model used would be lost.
-        Optional<AnswerState> state = stateOf(caller, conversationId, messageId, DatabasePort.UNDER_WAY);
+        Optional<AnswerState> state = stateOf(caller, conversationId, messageId, keepsTheModelsResult);
         if (state.isEmpty()) {
             return new Written.NotFound();
         }
@@ -566,17 +581,21 @@ public final class DatabaseMessages implements Messages {
         }
     }
 
+    /** One look, as patient as the request it serves. */
     private Optional<AnswerState> stateOf(Owner caller, String conversationId, String messageId) {
-        return stateOf(caller, conversationId, messageId, Duration.ZERO);
+        return database.inTenantTx(caller.tenantId(), look(caller, conversationId, messageId)).stream().findFirst();
     }
 
-    /** @param trying how long it goes on trying a busy database after its first try */
-    private Optional<AnswerState> stateOf(Owner caller, String conversationId, String messageId, Duration trying) {
-        Function<Tx, List<AnswerState>> look = tx -> tx.query(ANSWER_STATE,
-                row -> new AnswerState(status(row.string("status")), row.flag("cancel_requested")),
+    /** A look as patient as a write under way, and as much spared by a stopping instance as the write it follows. */
+    private Optional<AnswerState> stateOf(Owner caller, String conversationId, String messageId, boolean keepsTheModelsResult) {
+        Function<Tx, List<AnswerState>> look = look(caller, conversationId, messageId);
+        return (keepsTheModelsResult ? database.inTenantTxEvenWhenStopped(caller.tenantId(), DatabasePort.UNDER_WAY, look)
+                : database.inTenantTx(caller.tenantId(), DatabasePort.UNDER_WAY, look)).stream().findFirst();
+    }
+
+    private static Function<Tx, List<AnswerState>> look(Owner caller, String conversationId, String messageId) {
+        return tx -> tx.query(ANSWER_STATE, row -> new AnswerState(status(row.string("status")), row.flag("cancel_requested")),
                 caller.applicationId(), conversationId, messageId);
-        return (trying.isZero() ? database.inTenantTx(caller.tenantId(), look)
-                : database.inTenantTx(caller.tenantId(), trying, look)).stream().findFirst();
     }
 
     /** Where an answer stands, as a fresh look finds it. */

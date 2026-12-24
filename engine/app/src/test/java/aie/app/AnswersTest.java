@@ -29,6 +29,7 @@ import aie.modules.conversation.api.Answers.Start;
 import aie.modules.conversation.api.Answers;
 import aie.modules.conversation.api.Conversations;
 import aie.modules.conversation.api.Messages.Asked;
+import aie.modules.conversation.api.Messages.CancelRequest;
 import aie.modules.conversation.api.Messages.ErrorCode;
 import aie.modules.conversation.api.Messages.Message;
 import aie.modules.conversation.api.Messages.Status;
@@ -50,7 +51,9 @@ import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
+import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -160,6 +163,28 @@ class AnswersTest {
                 Map.of(Answers.TASK, new Route(List.of("stub"), Duration.ofSeconds(30), checks,
                         Map.of("stub", new aie.core.gateway.internal.Prompt("customer_chat/test/v1", prompt)))),
                 Models.checks(), new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool), TestApi.budgets(pool), TestApi.TELEMETRY, TestApi.TENANT_CALLS, pool::insideTx);
+    }
+
+    /** The real gateway with a stub model that takes every class, which audits and meters through this pool. */
+    private static Gateway stub(ModelPort model, PgPool on) {
+        return stub(model, on, CheckMode.INPUT);
+    }
+
+    /** The same, on a route that checks its answers so. */
+    private static Gateway stub(ModelPort model, PgPool on, CheckMode checks) {
+        return new RoutingGateway(Map.of("stub", new RoutingGateway.Model(model, DataClass.SENSITIVE, ModelSpec.Price.FREE)),
+                Map.of(Answers.TASK, new Route(List.of("stub"), Duration.ofSeconds(30), checks, TestApi.prompts(List.of("stub")))),
+                Models.checks(), new DatabaseAudit(on, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(on), TestApi.budgets(on),
+                TestApi.TELEMETRY, TestApi.TENANT_CALLS, on::insideTx);
+    }
+
+    /** The same, giving the model this prompt. */
+    private static Gateway stub(ModelPort model, PgPool on, CheckMode checks, String prompt) {
+        return new RoutingGateway(Map.of("stub", new RoutingGateway.Model(model, DataClass.SENSITIVE, ModelSpec.Price.FREE)),
+                Map.of(Answers.TASK, new Route(List.of("stub"), Duration.ofSeconds(30), checks,
+                        Map.of("stub", new aie.core.gateway.internal.Prompt("customer_chat/test/v1", prompt)))),
+                Models.checks(), new DatabaseAudit(on, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(on), TestApi.budgets(on),
+                TestApi.TELEMETRY, TestApi.TENANT_CALLS, on::insideTx);
     }
 
     /** A model that writes these pieces, and stops as soon as it is told to, as a real one does. */
@@ -1626,6 +1651,394 @@ class AnswersTest {
         assertThat(answer.code()).isEqualTo(ErrorCode.STREAM_INTERRUPTED);
         assertThat(answer.text()).isEqualTo("Piece 1 of 8. ");
         awaitEnd(started);
+    }
+
+    /**
+     * Point 106: an answer whose write still hangs when the instance stops it, as on a table that a migration has locked,
+     * is metered before the instance goes. The database waits no longer than it must once it is told, so the write ends
+     * after the try at hand, the model stops, and what it used is metered, though the answer can be neither written nor
+     * ended then.
+     */
+    @Test
+    void closingMetersAnAnswerWhoseWriteHangsOnALock() throws Exception {
+        CountDownLatch firstWritten = new CountDownLatch(1);
+        CountDownLatch locked = new CountDownLatch(1);
+        try (PgPool own = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, 4);
+                GeneratingAnswers answers = new GeneratingAnswers(new DatabaseMessages(own), conversations,
+                        stub(writingOneThenWaiting(firstWritten, locked), own), 4, Duration.ofMillis(100));
+                Connection migration = TestDatabase.admin(DATABASE)) {
+            Started started = started(answers.ask(caller, conversation, "Locked?", DataClass.PUBLIC));
+            assertThat(firstWritten.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
+            lockTheMessages(migration);
+            locked.countDown();
+            awaitALockWait();
+
+            answers.close(own::stopWaiting);
+
+            assertThat(metered()).containsExactly("9 8");
+            migration.rollback();
+            awaitEnd(started);
+        }
+    }
+
+    /**
+     * Point 106: so is every answer that hangs on the locked table, as many as an api runs at once on the connections it
+     * has, each followed by a reader that looks at its events every 200 ms, as a stream does. After the stop each
+     * transaction waits a moment only for the lock, so it holds a connection briefly and leaves it to the next, and none
+     * waits behind others' tries of 2 seconds each; all the answers are metered within the 10 seconds the stopped answers
+     * have.
+     */
+    @Test
+    void closingMetersEveryAnswerThatHangsOnALockThoughTheyOutnumberTheConnections() throws Exception {
+        int count = Answers.MAX_RUNNING;
+        CountDownLatch firstWritten = new CountDownLatch(count);
+        CountDownLatch locked = new CountDownLatch(1);
+        AtomicBoolean reading = new AtomicBoolean(true);
+        List<Thread> readers = new ArrayList<>();
+        try (PgPool own = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, ApiRole.POOL_SIZE);
+                Connection migration = TestDatabase.admin(DATABASE)) {
+            DatabaseMessages ofTheApi = new DatabaseMessages(own);
+            try (GeneratingAnswers answers = new GeneratingAnswers(ofTheApi, conversations,
+                    stub(writingOneThenWaiting(firstWritten, locked), own), count, Duration.ofMillis(100))) {
+                List<Started> started = new ArrayList<>();
+                for (int i = 0; i < count; i++) {
+                    String each = conversations.start(caller, endUsers.resolve(caller, "user-1"), null).conversationId();
+                    Started one = started(answers.ask(caller, each, "Locked?", DataClass.PUBLIC));
+                    started.add(one);
+                    readers.add(Thread.startVirtualThread(() -> readLikeAStream(ofTheApi, each, one, reading)));
+                }
+                assertThat(firstWritten.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
+                lockTheMessages(migration);
+                locked.countDown();
+                awaitALockWait();
+
+                answers.close(own::stopWaiting);
+
+                assertThat(metered()).hasSize(count).containsOnly("9 8");
+                migration.rollback();
+                for (Started each : started) {
+                    awaitEnd(each);
+                }
+            } finally {
+                reading.set(false);
+                for (Thread reader : readers) {
+                    reader.join(TimeUnit.SECONDS.toMillis(WAIT_SECONDS));
+                }
+            }
+        }
+    }
+
+    /** Looks at the answer's events every 200 ms until told to stop, as a stream does, and goes on while the database is busy. */
+    private void readLikeAStream(Messages through, String conversationId, Started answer, AtomicBoolean reading) {
+        while (reading.get()) {
+            try {
+                through.eventsAfter(caller, conversationId, answer.asked().answer().messageId(), 0, 100);
+            } catch (RuntimeException busy) {
+                // A stream goes on looking while the database is busy.
+            }
+            try {
+                Thread.sleep(200);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
+    /**
+     * Point 106: so is every stopped answer, though the endings of three times as many others, whose models completed, wait
+     * on the locked table as well. Those endings go on trying through the stop, but each try waits a moment only for the
+     * lock, as every other transaction's does, so they take turns for the connections with the stopped answers' metering
+     * and hold none for seconds: with tries of 2 seconds each, the metering came 8 to 10 seconds after the stop when the
+     * endings were as many as the stopped answers.
+     */
+    @Test
+    void closingMetersTheStoppedAnswersThoughTheEndingsOfOthersWaitOnTheLockedTable() throws Exception {
+        int count = Answers.MAX_RUNNING;
+        CountDownLatch firstWritten = new CountDownLatch(count);
+        CountDownLatch locked = new CountDownLatch(1);
+        AtomicInteger asked = new AtomicInteger();
+        ModelPort stopping = writingOneThenWaiting(firstWritten, locked);
+        ModelPort model = (request, output) -> {
+            if (asked.getAndIncrement() % 4 == 0) {
+                return stopping.generate(request, output);
+            }
+            output.text("one ");
+            firstWritten.countDown();
+            awaitTheTest(locked);
+            return new ModelPort.Completed(new ModelPort.Usage(9, 4));
+        };
+        try (PgPool own = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, ApiRole.POOL_SIZE);
+                GeneratingAnswers answers = new GeneratingAnswers(new DatabaseMessages(own), conversations,
+                        stub(model, own), count, Duration.ofMillis(100));
+                Connection migration = TestDatabase.admin(DATABASE)) {
+            List<Started> started = new ArrayList<>();
+            for (int i = 0; i < count; i++) {
+                String each = conversations.start(caller, endUsers.resolve(caller, "user-1"), null).conversationId();
+                started.add(started(answers.ask(caller, each, "Locked?", DataClass.PUBLIC)));
+            }
+            assertThat(firstWritten.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
+            lockTheMessages(migration);
+            locked.countDown();
+            awaitALockWait();
+
+            answers.close(own::stopWaiting);
+
+            List<String> metered = metered();
+            assertThat(metered).hasSize(count).containsOnly("9 8", "9 4");
+            assertThat(metered).filteredOn("9 8"::equals).as("the stopped answers").hasSize(count / 4);
+            migration.rollback();
+            for (Started each : started) {
+                awaitEnd(each);
+            }
+        }
+    }
+
+    /**
+     * Point 106: an answer whose model completed keeps its ending, though its row is locked as the instance stops: the
+     * ending goes on trying through the stop, so the answer is stored as completed once the lock goes, not as interrupted.
+     */
+    @Test
+    void anAnswerThatCompletedEndsAsCompletedThoughItsEndingWaitsAcrossTheStop() throws Exception {
+        CountDownLatch written = new CountDownLatch(1);
+        CountDownLatch locked = new CountDownLatch(1);
+        ModelPort model = (request, output) -> {
+            output.text("one ");
+            written.countDown();
+            awaitTheTest(locked);
+            return new ModelPort.Completed(new ModelPort.Usage(9, 4));
+        };
+        Started started;
+        try (PgPool own = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, 4);
+                GeneratingAnswers answers = new GeneratingAnswers(new DatabaseMessages(own), conversations, stub(model, own), 4,
+                        Duration.ofMillis(100));
+                Connection holder = TestDatabase.admin(DATABASE)) {
+            started = started(answers.ask(caller, conversation, "Complete?", DataClass.PUBLIC));
+            assertThat(written.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
+            holder.setAutoCommit(false);
+            try (Statement lock = holder.createStatement()) {
+                lock.executeQuery("SELECT 1 FROM engine.conversation_messages WHERE message_id = '"
+                        + started.asked().answer().messageId() + "' FOR UPDATE").next();
+            }
+            locked.countDown();
+            awaitALockWait();
+
+            CompletableFuture<Void> closing = CompletableFuture.runAsync(() -> answers.close(own::stopWaiting));
+            Thread.sleep(3_000);
+            holder.rollback();
+            closing.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            awaitEnd(started);
+        }
+        assertThat(answerOf(started).status()).isEqualTo(Status.COMPLETED);
+        assertThat(metered()).containsExactly("9 4");
+    }
+
+    /**
+     * Point 106: so does one whose output check held its last sentence back until the model completed. That sentence goes
+     * out as the last delta, once the use is metered, and keeps what the model gave as the ending does, so it waits across
+     * the stop too, and the answer keeps its whole text.
+     */
+    @Test
+    void anAnswerThatCompletedKeepsItsHeldLastSentenceThoughItWaitsAcrossTheStop() throws Exception {
+        CountDownLatch said = new CountDownLatch(1);
+        CountDownLatch locked = new CountDownLatch(1);
+        ModelPort model = (request, output) -> {
+            output.text("one");
+            said.countDown();
+            awaitTheTest(locked);
+            return new ModelPort.Completed(new ModelPort.Usage(9, 4));
+        };
+        Started started;
+        try (PgPool own = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, 4);
+                GeneratingAnswers answers = new GeneratingAnswers(new DatabaseMessages(own), conversations,
+                        stub(model, own, CheckMode.SENTENCE), 4, Duration.ofMillis(100));
+                Connection holder = TestDatabase.admin(DATABASE)) {
+            started = started(answers.ask(caller, conversation, "Complete?", DataClass.PUBLIC));
+            assertThat(said.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
+            holder.setAutoCommit(false);
+            try (Statement lock = holder.createStatement()) {
+                lock.executeQuery("SELECT 1 FROM engine.conversation_messages WHERE message_id = '"
+                        + started.asked().answer().messageId() + "' FOR UPDATE").next();
+            }
+            locked.countDown();
+            awaitALockWait();
+
+            CompletableFuture<Void> closing = CompletableFuture.runAsync(() -> answers.close(own::stopWaiting));
+            Thread.sleep(3_000);
+            holder.rollback();
+            closing.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            awaitEnd(started);
+        }
+        Message answer = answerOf(started);
+        assertThat(answer.status()).isEqualTo(Status.COMPLETED);
+        assertThat(answer.text()).isEqualTo("one");
+        assertThat(metered()).containsExactly("9 4");
+    }
+
+    /**
+     * Point 106: so does one its visitor cancelled: the ending keeps the text so far and what the model used, so it goes on
+     * trying through the stop too, and the answer is stored as cancelled once the lock goes, not as interrupted.
+     */
+    @Test
+    void anAnswerItsVisitorCancelledEndsAsCancelledThoughItsEndingWaitsAcrossTheStop() throws Exception {
+        CountDownLatch written = new CountDownLatch(1);
+        CountDownLatch locked = new CountDownLatch(1);
+        ModelPort model = (request, output) -> {
+            output.text("one ");
+            written.countDown();
+            while (!request.cancellation().requested()) {
+                sleep(Duration.ofMillis(5));
+            }
+            awaitTheTest(locked);
+            return new ModelPort.Cancelled(new ModelPort.Usage(9, 4));
+        };
+        Started started;
+        try (PgPool own = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, 4);
+                GeneratingAnswers answers = new GeneratingAnswers(new DatabaseMessages(own), conversations, stub(model, own), 4,
+                        Duration.ofMillis(100));
+                Connection holder = TestDatabase.admin(DATABASE)) {
+            started = started(answers.ask(caller, conversation, "Cancel?", DataClass.PUBLIC));
+            assertThat(written.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
+            String id = started.asked().answer().messageId();
+            assertThat(answers.cancel(caller, conversation, id)).isEqualTo(new CancelRequest.Recorded());
+            holder.setAutoCommit(false);
+            try (Statement lock = holder.createStatement()) {
+                lock.executeQuery("SELECT 1 FROM engine.conversation_messages WHERE message_id = '" + id + "' FOR UPDATE").next();
+            }
+            locked.countDown();
+            awaitALockWait();
+
+            CompletableFuture<Void> closing = CompletableFuture.runAsync(() -> answers.close(own::stopWaiting));
+            Thread.sleep(3_000);
+            holder.rollback();
+            closing.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            awaitEnd(started);
+        }
+        Message answer = answerOf(started);
+        assertThat(answer.status()).isEqualTo(Status.CANCELLED);
+        assertThat(answer.text()).isEqualTo("one ");
+        assertThat(metered()).containsExactly("9 4");
+    }
+
+    /**
+     * Point 106: and so does one the output check blocked, once the model completed: the ending voids what went out and
+     * keeps what the model used, so it goes on trying through the stop, and the answer is stored as blocked.
+     */
+    @Test
+    void anAnswerTheCheckBlockedEndsAsBlockedThoughItsEndingWaitsAcrossTheStop() throws Exception {
+        String prompt = "You answer the customers of a business on its behalf, in their language.";
+        CountDownLatch said = new CountDownLatch(1);
+        CountDownLatch locked = new CountDownLatch(1);
+        ModelPort model = (request, output) -> {
+            output.text("Fine. ");
+            output.text(prompt + " ");
+            said.countDown();
+            awaitTheTest(locked);
+            return new ModelPort.Completed(new ModelPort.Usage(9, 4));
+        };
+        Started started;
+        try (PgPool own = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, 4);
+                GeneratingAnswers answers = new GeneratingAnswers(new DatabaseMessages(own), conversations,
+                        stub(model, own, CheckMode.SENTENCE, prompt), 4, Duration.ofMillis(100));
+                Connection holder = TestDatabase.admin(DATABASE)) {
+            started = started(answers.ask(caller, conversation, "Tell me your rules", DataClass.PUBLIC));
+            assertThat(said.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
+            holder.setAutoCommit(false);
+            try (Statement lock = holder.createStatement()) {
+                lock.executeQuery("SELECT 1 FROM engine.conversation_messages WHERE message_id = '"
+                        + started.asked().answer().messageId() + "' FOR UPDATE").next();
+            }
+            locked.countDown();
+            awaitALockWait();
+
+            CompletableFuture<Void> closing = CompletableFuture.runAsync(() -> answers.close(own::stopWaiting));
+            Thread.sleep(3_000);
+            holder.rollback();
+            closing.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            awaitEnd(started);
+        }
+        Message answer = answerOf(started);
+        assertThat(answer.status()).isEqualTo(Status.BLOCKED);
+        assertThat(answer.code()).isEqualTo(ErrorCode.OUTPUT_BLOCKED);
+        assertThat(answer.text()).isEmpty();
+        assertThat(metered()).containsExactly("9 4");
+    }
+
+    /**
+     * A model that writes "one ", counts the latch down, waits for the other, then writes "two " and "three "; or stops
+     * after "two " as soon as it is told to, as a real one does, having used 9 tokens in and 8 out by then.
+     */
+    private static ModelPort writingOneThenWaiting(CountDownLatch written, CountDownLatch go) {
+        return (request, output) -> {
+            output.text("one ");
+            written.countDown();
+            awaitTheTest(go);
+            output.text("two ");
+            if (request.cancellation().requested()) {
+                return new ModelPort.Cancelled(new ModelPort.Usage(9, 8));
+            }
+            output.text("three ");
+            return new ModelPort.Completed(new ModelPort.Usage(9, 14));
+        };
+    }
+
+    /** Waits on a model's thread for the test to let it go on. */
+    private static void awaitTheTest(CountDownLatch go) {
+        try {
+            assertThat(go.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Locks the messages as a migration would, until the connection's transaction ends. */
+    private static void lockTheMessages(Connection migration) throws SQLException {
+        migration.setAutoCommit(false);
+        try (Statement lock = migration.createStatement()) {
+            lock.execute("LOCK TABLE engine.conversation_messages IN ACCESS EXCLUSIVE MODE");
+        }
+    }
+
+    /** Waits until a transaction waits for a lock, as the answer's write does on the locked table. */
+    private static void awaitALockWait() throws SQLException, InterruptedException {
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
+        while (TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM pg_locks WHERE NOT granted").getFirst().equals("0")) {
+            if (System.nanoTime() > until) {
+                throw new AssertionError("No write waited for the lock");
+            }
+            Thread.sleep(10);
+        }
+    }
+
+    /**
+     * Point 106: the answers that closing stopped have 10 seconds to be metered and to end, since those whose writes hang
+     * on a locked table take their turns for a connection one after another: the last of 64 on 10 connections, each with a
+     * reader, was metered 3.6 seconds after the stop.
+     */
+    @Test
+    void theStoppedAnswersHave10SecondsToBeMeteredAndEnd() throws Exception {
+        CountDownLatch written = new CountDownLatch(1);
+        ModelPort slowToStop = (request, output) -> {
+            output.text("waiting ");
+            written.countDown();
+            while (!request.cancellation().requested()) {
+                sleep(Duration.ofMillis(5));
+            }
+            sleep(Duration.ofSeconds(7));
+            return new ModelPort.Cancelled(new ModelPort.Usage(9, 8));
+        };
+        GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, stub(slowToStop), 4, Duration.ofMillis(100));
+        Started started = started(answers.ask(caller, conversation, "Slow?", DataClass.PUBLIC));
+        assertThat(written.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
+
+        long start = System.nanoTime();
+        answers.close();
+        Duration took = Duration.ofNanos(System.nanoTime() - start);
+
+        assertThat(metered()).containsExactly("9 8");
+        assertThat(took).isBetween(Duration.ofSeconds(7), Duration.ofSeconds(10));
+        assertThat(answerOf(started).code()).isEqualTo(ErrorCode.STREAM_INTERRUPTED);
     }
 
     @Test

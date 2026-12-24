@@ -202,6 +202,15 @@ public interface Gateway {
 
         /** The next piece of text, in order. */
         void text(String piece);
+
+        /**
+         * The last piece of an answer the model completed: what the output check held back until the end, given once the
+         * use is metered. It keeps what the model gave, so a writer may take more care with it, as a stopping instance does
+         * (point 106). Unless told apart, it is the next piece.
+         */
+        default void lastText(String piece) {
+            text(piece);
+        }
     }
 
     /** Lets the caller stop an answer that is under way. */

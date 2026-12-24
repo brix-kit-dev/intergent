@@ -36,6 +36,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 public final class PgDatabase implements DatabasePort {
 
     private static final String SET_TENANT = "SELECT set_config('app.tenant_id', ?, true)";
+    /** Once the instance stops, a lock is waited for this long at most, for the rest of the transaction (point 106). */
+    private static final String STOPPED_LOCK_TIMEOUT =
+            "SELECT set_config('lock_timeout', '" + DatabasePort.STOPPED_LOCK_WAIT.toMillis() + "ms', true)";
     /** PostgreSQL's code of a statement that waited for a lock as long as it may. */
     private static final String LOCK_NOT_AVAILABLE = "55P03";
     /** Its code of a statement that ran as long as it may, or was cancelled. */
@@ -53,6 +56,8 @@ public final class PgDatabase implements DatabasePort {
     /** One for each connection of the pool, or null without a pool. */
     private final Semaphore turns;
     private final Duration patience;
+    /** Set once the instance stops, after which a transaction waits no longer than it must (point 106). */
+    private volatile boolean stopped;
 
     /** With a new connection for each transaction, so that none waits for another's. */
     public PgDatabase(DataSource dataSource, Duration transactionTimeout) {
@@ -75,7 +80,7 @@ public final class PgDatabase implements DatabasePort {
 
     @Override
     public <T> T inTenantTx(String tenantId, Function<Tx, T> work) {
-        return inTurn(patience, ofTheTenant(tenantId, work));
+        return inTurn(patience, ofTheTenant(tenantId, waitingBrieflyOnceStopped(work)));
     }
 
     /**
@@ -84,14 +89,23 @@ public final class PgDatabase implements DatabasePort {
      */
     @Override
     public <T> T inTenantTx(String tenantId, Duration trying, Function<Tx, T> work) {
-        Function<Tx, T> ofTheTenant = ofTheTenant(tenantId, work);
+        return underWay(ofTheTenant(tenantId, waitingBrieflyOnceStopped(work)), trying, true);
+    }
+
+    @Override
+    public <T> T inTenantTxEvenWhenStopped(String tenantId, Duration trying, Function<Tx, T> work) {
+        return underWay(ofTheTenant(tenantId, waitingBrieflyOnceStopped(work)), trying, false);
+    }
+
+    /** Tries the work again while the database is busy, for as long as {@code trying}, or once only after the stop if it may stop. */
+    private <T> T underWay(Function<Tx, T> work, Duration trying, boolean stops) {
         long start = System.nanoTime();
         while (true) {
             Duration left = trying.minusNanos(System.nanoTime() - start);
             try {
-                return inTurn(left, ofTheTenant);
+                return inTurn(left, work);
             } catch (DatabaseBusyException busy) {
-                if (System.nanoTime() - start >= trying.toNanos()) {
+                if ((stops && stopped) || System.nanoTime() - start >= trying.toNanos()) {
                     throw busy;
                 }
                 try {
@@ -100,13 +114,35 @@ public final class PgDatabase implements DatabasePort {
                     Thread.currentThread().interrupt();
                     throw busy;
                 }
+                if (stops && stopped) {
+                    throw busy;
+                }
             }
         }
     }
 
     @Override
+    public void stopWaiting() {
+        stopped = true;
+    }
+
+    @Override
     public <T> T inSystemTx(Function<Tx, T> work) {
-        return inTurn(patience, work);
+        return inTurn(patience, waitingBrieflyOnceStopped(work));
+    }
+
+    /**
+     * Work that waits {@link DatabasePort#STOPPED_LOCK_WAIT} at most for a lock once the instance stops, whether it goes on
+     * trying or not. It is told as the transaction begins, so a try that waited for its turn across the stop waits for a
+     * lock no longer either.
+     */
+    private <T> Function<Tx, T> waitingBrieflyOnceStopped(Function<Tx, T> work) {
+        return tx -> {
+            if (stopped) {
+                jdbc.sql(STOPPED_LOCK_TIMEOUT).query().singleValue();
+            }
+            return work.apply(tx);
+        };
     }
 
     private <T> Function<Tx, T> ofTheTenant(String tenantId, Function<Tx, T> work) {

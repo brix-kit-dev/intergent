@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
@@ -191,6 +192,96 @@ class BusyDatabaseTest {
                     .isInstanceOf(DatabaseException.class).isNotInstanceOf(DatabaseBusyException.class);
             assertThat(since(wrong)).isLessThan(Duration.ofSeconds(2));
         }
+    }
+
+    /**
+     * Point 106: once the instance stops, work under way tries no more. It ends after the try at hand, which waits 2 s at
+     * most for the lock, so that an answer's model is stopped and what it used is metered before the instance goes. Work
+     * that comes after still runs, once.
+     */
+    @Test
+    void workUnderWayTriesNoMoreOnceTheInstanceStops() throws Exception {
+        try (PgPool pool = pool(1, PgTimes.RUNTIME); Connection stuck = holdTheRow()) {
+            CompletableFuture<Integer> work = CompletableFuture.supplyAsync(() -> take(pool, Duration.ofSeconds(20)));
+            Thread.sleep(3_000);
+            assertThat(work).as("one try is over by now, and the work goes on").isNotDone();
+
+            long told = System.nanoTime();
+            pool.stopWaiting();
+            assertThatThrownBy(() -> work.get(10, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class).hasCauseInstanceOf(DatabaseBusyException.class);
+            assertThat(since(told)).isLessThan(Duration.ofSeconds(3));
+
+            stuck.rollback();
+            assertThat(take(pool, Duration.ofSeconds(20))).isEqualTo(1);
+        }
+        assertThat(taken()).isEqualTo(1);
+    }
+
+    /**
+     * Point 106: once the instance stops, every transaction waits a moment at most for a lock, a request as work under way,
+     * so that answers whose writes hang on a locked table each take a connection only a moment, however many.
+     */
+    @Test
+    void onceTheInstanceStopsALockIsWaitedForAMomentOnly() throws Exception {
+        try (PgPool pool = pool(1, PgTimes.RUNTIME); Connection stuck = holdTheRow()) {
+            pool.stopWaiting();
+
+            long asked = System.nanoTime();
+            assertThatThrownBy(() -> take(pool)).isInstanceOf(DatabaseBusyException.class);
+            assertThat(since(asked)).isLessThan(Duration.ofSeconds(1));
+            long underWay = System.nanoTime();
+            assertThatThrownBy(() -> take(pool, Duration.ofSeconds(20))).isInstanceOf(DatabaseBusyException.class);
+            assertThat(since(underWay)).isLessThan(Duration.ofSeconds(1));
+            long system = System.nanoTime();
+            assertThatThrownBy(() -> pool.inSystemTx(tx -> tx.update(TAKE))).isInstanceOf(DatabaseBusyException.class);
+            assertThat(since(system)).isLessThan(Duration.ofSeconds(1));
+
+            stuck.rollback();
+            assertThat(take(pool)).isEqualTo(1);
+        }
+        assertThat(taken()).isEqualTo(1);
+    }
+
+    /**
+     * Point 106: what keeps a result its model gave, such as the ending of a completed answer, goes on trying after the
+     * stop, so that a completed answer is not stored as interrupted because its row was locked for a moment then.
+     */
+    @Test
+    void whatKeepsAModelsResultGoesOnTryingAfterTheStop() throws Exception {
+        try (PgPool pool = pool(1, PgTimes.RUNTIME); Connection stuck = holdTheRow()) {
+            CompletableFuture<Integer> ending = CompletableFuture.supplyAsync(
+                    () -> pool.inTenantTxEvenWhenStopped("ten_a", Duration.ofSeconds(20), tx -> tx.update(TAKE)));
+            Thread.sleep(500);
+            pool.stopWaiting();
+            Thread.sleep(3_000);
+            assertThat(ending).as("its first try is over by now, and it goes on").isNotDone();
+
+            stuck.rollback();
+            assertThat(ending.get(10, TimeUnit.SECONDS)).isEqualTo(1);
+        }
+        assertThat(taken()).isEqualTo(1);
+    }
+
+    /**
+     * Point 106: once the instance stops, it waits a moment only for each lock, as every other transaction does, and goes
+     * on trying: so it holds a connection a moment at a time and takes turns with the stopped answers' metering, however
+     * many wait so, and none of them for seconds.
+     */
+    @Test
+    void whatKeepsAResultWaitsAMomentForEachLockOnceTheInstanceStops() throws Exception {
+        try (PgPool pool = pool(1, PgTimes.RUNTIME); Connection stuck = holdTheRow()) {
+            pool.stopWaiting();
+
+            long trying = System.nanoTime();
+            assertThatThrownBy(() -> pool.inTenantTxEvenWhenStopped("ten_a", Duration.ofMillis(600), tx -> tx.update(TAKE)))
+                    .isInstanceOf(DatabaseBusyException.class);
+            assertThat(since(trying)).as("tries of a moment each, for as long as it may try")
+                    .isBetween(Duration.ofMillis(600), Duration.ofMillis(1_500));
+
+            stuck.rollback();
+        }
+        assertThat(taken()).isZero();
     }
 
     /**

@@ -613,17 +613,21 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
 
     /**
      * One model call, with its model's prompt and an output check of its own, so that a later call starts its check
-     * afresh, and what a failed call left held never goes out (M3-12-1). Its time is what the answer has left. Its
-     * span (M3-7-3-2) starts right before the model is asked and ends once the answer's end is known, so its length is
-     * the call's. It holds what the call was and how it went: the task, the model, the prompt's version, the class, who
-     * pays for it, the ending, a failure's kind, the tokens, the cost, and how long the first piece took, when one came. A
-     * call that throws leaves the class of what it threw. Never a text, nor a failure's reason, which may quote one. The
-     * model's request carries the span as its traceparent header, so that the model's service can join the trace
-     * (M3-7-3-3). The call counts in the metrics as it ends, by its tenant, task, model and who pays for it (M3-7-4-1,
-     * point 53-5-3-1); one that throws counts as failed, by the class of what it threw, with no use, as metering records
-     * none for it. A call with the application's own key sends it in place of the adapter's (point 53-5-3-3): the tenant
-     * pays for it, and its entries name the key by its ID. A model that is silent for too long is stopped as a cancel
-     * stops it, and the call ends as failed for its silence (point 84); its input counts, as the model read it.
+     * afresh, and what a failed call left held never goes out (M3-12-1). Its time is what the answer has left. Its span
+     * (M3-7-3-2) starts right before the model is asked and ends once the answer's end is known, so it holds the
+     * metering and the writing of what the check held that follow the model. It holds what the call was and how it
+     * went: the task, the model, the prompt's version, the class, who pays for it, the ending, a failure's kind, the
+     * tokens, the cost, and how long the first piece took, when one came. A call that throws leaves the class of what
+     * it threw. Never a text, nor a failure's reason, which may quote one. The model's request carries the span as its
+     * traceparent header, so that the model's service can join the trace (M3-7-3-3). The call counts in the metrics as
+     * it ends, by its tenant, task, model and who pays for it (M3-7-4-1, point 53-5-3-1); one that throws counts as
+     * failed, by the class of what it threw, with no use. Either way its time there is the model's alone, up to its
+     * return, not the metering's nor the writes' after it (point 106). Metering records the model's use as soon as the
+     * model returned, before what the check held until the end goes out as the output's last piece (point 106): so a
+     * check that throws at that end leaves the use metered, though the metrics count none, and a model that throws
+     * leaves none. A call with the application's own key sends it in place of the adapter's (point 53-5-3-3): the
+     * tenant pays for it, and its entries name the key by its ID. A model that is silent for too long is stopped as a
+     * cancel stops it, and the call ends as failed for its silence (point 84); its input counts, as the model read it.
      *
      * @param key the application's own key the call goes with, or null for the adapter's own, the platform's
      * @param silence how long the model may send nothing
@@ -652,6 +656,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
             span.set(PAID_BY, paidBy.wireName());
             long started = System.nanoTime();
             AtomicLong firstPiece = new AtomicLong(NO_PIECE);
+            Duration took = null;
             silence.begins();
             try {
                 outcome = silence.of(request, models.get(model).port().generate(call, piece -> {
@@ -662,25 +667,29 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
                     }
                     silence.begins(released.length() > 0);
                 }));
+                // The call's time is the model's, not that of the metering and the writes that follow it.
+                took = since(started);
+                // What the model used is metered as soon as it returned, before the held end goes out: a writer that waits
+                // for that end, as a stopping instance's may, holds up no metering (point 106).
+                cost = models.get(model).price().cost(outcome.usage().inputTokens(), outcome.usage().outputTokens());
+                meter(new Metering.Use(requestId(), caller.tenantId(), caller.applicationId(), request.messageId(), request.task(),
+                        model, outcome.usage().inputTokens(), outcome.usage().outputTokens(), cost, paidBy));
                 if (stopped.get() == null && outcome instanceof ModelPort.Completed) {
-                    release(check.end(), output, stopped, released);
+                    release(check.end(), output::lastText, stopped, released);
                 }
                 result = ending(request, model, prompt, outcome, stopped.get());
-                cost = models.get(model).price().cost(result.usage().inputTokens(), result.usage().outputTokens());
                 described(span, result, outcome, cost, firstPiece.get());
                 telemetry.modelCallEnded(new TelemetryPort.ModelCall(caller.tenantId(), request.task(), model,
-                        paidBy.wireName(), ended(result).wireName(), errorType(result, outcome), since(started),
+                        paidBy.wireName(), ended(result).wireName(), errorType(result, outcome), took,
                         firstPiece(firstPiece.get()), result.usage().inputTokens(), result.usage().outputTokens(), cost));
             } catch (RuntimeException | Error e) {
                 span.set(ERROR_TYPE, e.getClass().getName());
                 telemetry.modelCallEnded(new TelemetryPort.ModelCall(caller.tenantId(), request.task(), model,
-                        paidBy.wireName(), Audit.Event.FAILED.wireName(), e.getClass().getName(), since(started),
-                        firstPiece(firstPiece.get()), 0, 0, BigDecimal.ZERO));
+                        paidBy.wireName(), Audit.Event.FAILED.wireName(), e.getClass().getName(),
+                        took == null ? since(started) : took, firstPiece(firstPiece.get()), 0, 0, BigDecimal.ZERO));
                 throw e;
             }
         }
-        meter(new Metering.Use(requestId(), caller.tenantId(), caller.applicationId(), request.messageId(), request.task(), model,
-                result.usage().inputTokens(), result.usage().outputTokens(), cost, paidBy));
         tell(entry(caller, request, ended(result), model, prompt, result instanceof OutputBlocked blocked ? blocked.rule() : null,
                 modelKeyId), new Audit.Content(null, released.toString()));
         return new Call(result, outcome, released.length() > 0);

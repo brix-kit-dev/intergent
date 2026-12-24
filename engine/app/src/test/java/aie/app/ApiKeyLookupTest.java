@@ -204,6 +204,16 @@ class ApiKeyLookupTest {
             public boolean insideTx() {
                 throw new AssertionError("A malformed key reached the database");
             }
+
+            @Override
+            public <T> T inTenantTxEvenWhenStopped(String tenantId, Duration trying, Function<Tx, T> work) {
+                throw new AssertionError("A malformed key reached the database");
+            }
+
+            @Override
+            public void stopWaiting() {
+                throw new AssertionError("A malformed key reached the database");
+            }
         };
 
         assertThat(new DatabaseApiKeyLookup(refusing).find(key)).isEmpty();

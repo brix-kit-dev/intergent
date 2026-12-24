@@ -402,6 +402,16 @@ class MessagePagesTest {
             return database.insideTx();
         }
 
+        @Override
+        public <T> T inTenantTxEvenWhenStopped(String tenantId, Duration trying, Function<Tx, T> work) {
+            return database.inTenantTxEvenWhenStopped(tenantId, trying, tx -> work.apply(recorded(tx)));
+        }
+
+        @Override
+        public void stopWaiting() {
+            database.stopWaiting();
+        }
+
         private Tx recorded(Tx tx) {
             return new Tx() {
 

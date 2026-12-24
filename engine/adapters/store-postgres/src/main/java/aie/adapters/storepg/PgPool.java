@@ -41,6 +41,16 @@ public final class PgPool implements DatabasePort, AutoCloseable {
         return database.insideTx();
     }
 
+    @Override
+    public <T> T inTenantTxEvenWhenStopped(String tenantId, Duration trying, Function<Tx, T> work) {
+        return database.inTenantTxEvenWhenStopped(tenantId, trying, work);
+    }
+
+    @Override
+    public void stopWaiting() {
+        database.stopWaiting();
+    }
+
     /** Closes every connection of the pool. Calling it again does nothing. */
     @Override
     public void close() {

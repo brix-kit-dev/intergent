@@ -1136,6 +1136,119 @@ class RoutingGatewayTest {
         assertThat(events).containsExactly("model breaks", "model stops");
     }
 
+    /**
+     * Point 106: what the check held until the end of a completed answer goes out as its last piece once the use is
+     * metered, so that a writer which waits for that piece, as a stopping instance's may, holds up no metering.
+     */
+    @Test
+    void theHeldEndOfACompletedAnswerGoesOutAsItsLastPieceOnceTheUseIsMetered() {
+        Metering noting = use -> {
+            events.add("metered " + use.inputTokens() + " " + use.outputTokens());
+            metered.add(use);
+        };
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a", "b")), Map.of("chat", route("m")),
+                outputs((task, mode, instructions) -> holding(new StringBuilder())), audit, noting, budgets, telemetry,
+                TENANT_CALLS, OUTSIDE);
+
+        Result result = gateway.answer(ask(gateway, "chat", "Hello"), new Gateway.Output() {
+            @Override
+            public void text(String piece) {
+                events.add("caller " + piece);
+            }
+
+            @Override
+            public void lastText(String piece) {
+                events.add("last " + piece);
+            }
+        });
+
+        assertThat(result).isEqualTo(new Completed(new Usage(5, 2)));
+        assertThat(events).containsExactly("model m", "metered 5 2", "last ab");
+    }
+
+    /** Point 106: the call's time in the metrics is the model's, not the metering's that follows it. */
+    @Test
+    void theCallsTimeIsTheModelsNotTheMeteringsAfterIt() {
+        Metering slow = use -> {
+            try {
+                Thread.sleep(300);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            metered.add(use);
+        };
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), PASSING, audit,
+                slow, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+
+        answer(gateway, ask(gateway, "chat", "Hello"));
+
+        assertThat(metered).hasSize(1);
+        assertThat(telemetry.counted).singleElement()
+                .satisfies(call -> assertThat(call.duration()).isLessThan(Duration.ofMillis(300)));
+    }
+
+    /**
+     * Point 106: a check that throws at the end, once the model completed, leaves what the model used metered, once, since
+     * the metering comes first; the call throws as before.
+     */
+    @Test
+    void aCheckThatThrowsAtTheEndLeavesTheUseMeteredOnce() {
+        Checks.Output throwsAtTheEnd = new Checks.Output() {
+            @Override
+            public Checks.Verdict piece(String piece) {
+                return new Checks.Release("");
+            }
+
+            @Override
+            public Checks.Verdict end() {
+                throw new IllegalStateException("the check broke");
+            }
+        };
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")),
+                outputs((task, mode, instructions) -> throwsAtTheEnd), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+        Request hello = ask(gateway, "chat", "Hello");
+
+        assertThatThrownBy(() -> answer(gateway, hello)).isInstanceOf(IllegalStateException.class).hasMessage("the check broke");
+        assertThat(metered).singleElement().satisfies(use -> {
+            assertThat(use.inputTokens()).isEqualTo(5);
+            assertThat(use.outputTokens()).isEqualTo(2);
+        });
+    }
+
+    /** Point 106: so does a call whose check throws at the end: it counts as failed, in the model's time alone. */
+    @Test
+    void aCheckThatThrowsAtTheEndCountsInTheModelsTimeToo() {
+        Checks.Output throwsAtTheEnd = new Checks.Output() {
+            @Override
+            public Checks.Verdict piece(String piece) {
+                return new Checks.Release("");
+            }
+
+            @Override
+            public Checks.Verdict end() {
+                throw new IllegalStateException("the check broke");
+            }
+        };
+        Metering slow = use -> {
+            try {
+                Thread.sleep(300);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            metered.add(use);
+        };
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")),
+                outputs((task, mode, instructions) -> throwsAtTheEnd), audit, slow, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+        Request hello = ask(gateway, "chat", "Hello");
+
+        assertThatThrownBy(() -> answer(gateway, hello)).isInstanceOf(IllegalStateException.class);
+        assertThat(metered).hasSize(1);
+        assertThat(telemetry.counted).singleElement().satisfies(call -> {
+            assertThat(call.ending()).isEqualTo("failed");
+            assertThat(call.duration()).isLessThan(Duration.ofMillis(300));
+        });
+    }
+
     /** M3-4-3: a check that stops the answer at its end, once the model completed, ends it blocked with the usage. */
     @Test
     void aStopAtTheEndEndsTheAnswerBlocked() {

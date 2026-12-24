@@ -195,6 +195,16 @@ class SiteKeyLookupTest {
             public boolean insideTx() {
                 throw new AssertionError("A malformed site key reached the database");
             }
+
+            @Override
+            public <T> T inTenantTxEvenWhenStopped(String tenantId, Duration trying, Function<Tx, T> work) {
+                throw new AssertionError("A malformed site key reached the database");
+            }
+
+            @Override
+            public void stopWaiting() {
+                throw new AssertionError("A malformed site key reached the database");
+            }
         };
 
         assertThat(new DatabaseSiteKeyLookup(refusing).check(key, SHOP)).isEqualTo(new Checked.Unknown());

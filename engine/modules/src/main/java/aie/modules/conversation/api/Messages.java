@@ -99,6 +99,14 @@ public interface Messages {
      */
     Written addDelta(Owner caller, String conversationId, String messageId, String text);
 
+    /**
+     * Adds the last message.delta of an answer the model completed, as {@link #addDelta} does. It keeps what the model gave,
+     * as the ending does, so a stopping instance does not cut its write short (point 106).
+     *
+     * @throws IllegalArgumentException for text that is empty or holds a NUL
+     */
+    Written addLastDelta(Owner caller, String conversationId, String messageId, String text);
+
     /** Ends an answer with message.completed and its usage. */
     Written complete(Owner caller, String conversationId, String messageId, Usage usage);
 

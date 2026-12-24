@@ -69,8 +69,12 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
 
     /** How long {@link #close} lets the answers under way finish before it stops them. */
     public static final Duration DRAIN = Duration.ofSeconds(10);
-    /** How long the answers that {@link #close} stopped have to write their ending. */
-    static final Duration STOPPING = Duration.ofSeconds(5);
+    /**
+     * How long the answers that {@link #close} stopped have to be metered and to write their ending. Answers whose writes
+     * hang on a locked table take their turns for a connection one after another once stopped: 64 of them on 10 connections
+     * were all metered after 4 to 6 seconds, so 5 were too few (point 106).
+     */
+    static final Duration STOPPING = Duration.ofSeconds(10);
     /**
      * How often the lease of each answer under way is renewed (M2 decision 3). The lease is far longer, so a renewal that
      * comes late, or fails once, costs nothing.
@@ -269,7 +273,7 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
             answer.writer = Thread.currentThread();
             answer.logAs();
             Gateway.Result result = gateway.answer(new Gateway.Request(TASK, turns(answer), answer::stopRequested,
-                    answer.asked.dataClass(), answer.question, answer.id()), answer::write);
+                    answer.asked.dataClass(), answer.question, answer.id()), answer);
             if (answer.unwritten != null) {
                 LOG.error(WENT_WRONG, answer.id(), answer.unwritten);
                 answer.interrupt(result);
@@ -403,6 +407,17 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
      */
     @Override
     public void close() {
+        close(() -> { });
+    }
+
+    /**
+     * Closes as {@link #close()} does, and runs this as it stops the answers left after the drain. The application tells
+     * the database there to wait no longer than it must (point 106): answers whose writes hang on a lock then end after the
+     * try at hand, so their models are stopped and what they used is metered before the instance goes. Before, each write
+     * went on trying for 25 seconds, the instance went first, and what the models used was neither metered nor logged.
+     */
+    public void close(Runnable stoppingAnswers) {
+        Objects.requireNonNull(stoppingAnswers, "Say what stopping the answers also does, if only nothing");
         if (!closing.compareAndSet(false, true)) {
             return;
         }
@@ -410,6 +425,7 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
             if (!slots.tryAcquire(maxRunning, drain.toNanos(), TimeUnit.NANOSECONDS)) {
                 stopping = true;
                 running.values().forEach(Answer::stop);
+                stoppingAnswers.run();
                 if (!slots.tryAcquire(maxRunning, STOPPING.toNanos(), TimeUnit.NANOSECONDS)) {
                     LOG.warn("{} answer(s) did not end in time, so they stay in progress until a reader ends them",
                             running.size());
@@ -424,8 +440,8 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
         }
     }
 
-    /** One answer under way, and what its writer knows of it. */
-    private final class Answer {
+    /** One answer under way, and what its writer knows of it; the gateway hands it the answer's text. */
+    private final class Answer implements Gateway.Output {
 
         private final Owner caller;
         private final String conversationId;
@@ -514,17 +530,29 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
             endedElsewhere = true;
         }
 
+        @Override
+        public void text(String piece) {
+            write(piece, false);
+        }
+
+        /** The last piece of an answer the model completed keeps what the model gave, as the ending does (point 106). */
+        @Override
+        public void lastText(String piece) {
+            write(piece, true);
+        }
+
         /**
          * The next piece, as a delta. An empty piece adds nothing, and the database takes no empty delta. A delta refused
          * for a cancel request tells this writer of the request. After one that could not be written, the answer has a gap,
          * so no other follows.
          */
-        void write(String piece) {
+        private void write(String piece, boolean last) {
             if (piece.isEmpty() || endedElsewhere || unwritten != null) {
                 return;
             }
             try {
-                switch (messages.addDelta(caller, conversationId, id(), piece)) {
+                switch (last ? messages.addLastDelta(caller, conversationId, id(), piece)
+                        : messages.addDelta(caller, conversationId, id(), piece)) {
                     case Written.Added added -> {
                     }
                     case Written.CancelRequested refused -> cancelRequested = true;

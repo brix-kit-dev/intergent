@@ -124,20 +124,26 @@ public final class DatabaseIdempotencyKeys implements IdempotencyKeys {
         return new Claim.Acquired();
     }
 
+    /**
+     * Keeps what the request did, even as the instance stops, as it keeps the result of a request that has run (point 106):
+     * a key left without it would be refused for a while, and the request then run again. So does refusing.
+     */
     @Override
     public void finish(Key key, int status, String body) {
-        database.inTenantTx(key.tenantId(), DatabasePort.UNDER_WAY,
+        database.inTenantTxEvenWhenStopped(key.tenantId(), DatabasePort.UNDER_WAY,
                 tx -> tx.update(FINISH, status, body, key.tenantId(), key.applicationId(), key.value()));
     }
 
     @Override
     public void refuse(Key key, String messageId, int status, String body) {
-        database.inTenantTx(key.tenantId(), DatabasePort.UNDER_WAY,
+        database.inTenantTxEvenWhenStopped(key.tenantId(), DatabasePort.UNDER_WAY,
                 tx -> tx.update(REFUSE, status, body, key.tenantId(), key.applicationId(), key.value(), messageId));
     }
 
     @Override
     public void release(Key key) {
+        // Keeps no result: a key not released once the instance stops stays claimed until its lock runs out, as when the
+        // database stays busy, and the request did nothing, so a retry after that runs it once (point 106).
         database.inTenantTx(key.tenantId(), DatabasePort.UNDER_WAY,
                 tx -> tx.update(RELEASE, key.tenantId(), key.applicationId(), key.value()));
     }

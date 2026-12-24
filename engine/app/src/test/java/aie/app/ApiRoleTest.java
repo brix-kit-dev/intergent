@@ -19,6 +19,7 @@ import aie.core.tenancy.api.Provisioning.IssuedKey;
 import aie.core.tenancy.api.SessionTokens;
 import aie.core.tenancy.api.SessionTokens.IdentityLevel;
 import aie.core.tenancy.api.SessionTokens.Session;
+import aie.core.tenancy.internal.DatabaseEndUsers;
 import aie.core.tenancy.internal.DatabaseModelKeys;
 import aie.core.tenancy.internal.DatabaseProvisioning;
 import aie.core.tenancy.internal.SignedSessionTokens;
@@ -32,8 +33,11 @@ import aie.http.api.model.Problem;
 import aie.http.api.model.UsageReport;
 import aie.http.api.model.Usage;
 import aie.modules.conversation.api.Answers;
+import aie.modules.conversation.api.Answers.Start.Started;
 import aie.modules.conversation.api.Messages;
+import aie.modules.conversation.internal.DatabaseConversations;
 import aie.modules.conversation.internal.DatabaseMessages;
+import aie.modules.conversation.internal.GeneratingAnswers;
 import aie.ports.DatabasePort;
 import aie.ports.ModelPort;
 import java.io.BufferedReader;
@@ -303,6 +307,42 @@ class ApiRoleTest {
         second.close();
 
         awaitOnlyTheClassPool();
+    }
+
+    /**
+     * Point 106: stopping the api tells its database to wait no longer than it must, once the answers left after the drain
+     * are stopped, so that an answer whose write hangs on a locked table is metered before the api is gone. It takes the
+     * drain's 10 seconds and some more.
+     */
+    @Test
+    void stoppingTheApiMetersAnAnswerWhoseWriteHangsOnALock() throws Exception {
+        PgPool pool = context.getBean(PgPool.class);
+        Provisioning provisioning = new DatabaseProvisioning(pool);
+        String tenant = provisioning.createTenant("jp1", null);
+        Owner caller = new Owner("key_unused", tenant, provisioning.createApplication(tenant, "test", "internal"));
+        String conversation = new DatabaseConversations(pool)
+                .start(caller, new DatabaseEndUsers(pool).resolve(caller, "user-1"), null).conversationId();
+        ConfigurableApplicationContext second =
+                ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.ANTHROPIC_ADDRESS_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING);
+        try (Connection migration = TestDatabase.admin(DATABASE)) {
+            Started started = (Started) second.getBean(GeneratingAnswers.class)
+                    .ask(caller, conversation, "Count [fake pieces=8 delay=500ms]", DataClass.PUBLIC);
+            String answer = started.asked().answer().messageId();
+            await().atMost(SETTLES).until(() -> Integer.parseInt(TestDatabase.firstColumn(DATABASE,
+                    "SELECT count(*) FROM engine.conversation_events WHERE message_id = '" + answer + "'").getFirst()) >= 2);
+            migration.setAutoCommit(false);
+            try (Statement lock = migration.createStatement()) {
+                lock.execute("LOCK TABLE engine.conversation_messages IN ACCESS EXCLUSIVE MODE");
+            }
+
+            second.close();
+
+            assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.metering_usage WHERE message_id = '"
+                    + answer + "'")).containsExactly("1");
+            migration.rollback();
+        } finally {
+            second.close();
+        }
     }
 
     /**
