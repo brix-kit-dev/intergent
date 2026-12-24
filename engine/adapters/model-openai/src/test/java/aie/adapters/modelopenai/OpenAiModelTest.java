@@ -292,7 +292,7 @@ class OpenAiModelTest {
 
     @Test
     void aCancelBetweenPiecesStopsTheAnswerThere() throws Exception {
-        api.then(Script.stream("1", "2", "3", "4", "5", "6").delay(Duration.ofMillis(100)));
+        api.then(Script.stream("1", "2", "3", "4", "5", "6").delay(Duration.ofSeconds(1)));
         AtomicBoolean cancel = new AtomicBoolean();
         List<String> said = new ArrayList<>();
 
@@ -308,10 +308,17 @@ class OpenAiModelTest {
         assertThat(seen.sent()).isLessThan(6);
     }
 
-    /** Pieces that came at once are read from the buffer before the watcher can look, so the reading thread looks too. */
+    /**
+     * Point 106: what keeps coming after a stop is read on for a while at most, handed on to no one, counted, and then the
+     * answer is closed.
+     */
     @Test
-    void aCancelAlsoStopsThePiecesThatHaveComeAlready() {
-        api.then(Script.stream("1", "2", "3", "4", "5", "6"));
+    void aStoppedCallReadsOnForAWhileAtMostAndCountsWhatItRead() throws Exception {
+        String[] many = new String[60];
+        for (int i = 0; i < many.length; i++) {
+            many[i] = Integer.toString(i + 1);
+        }
+        api.then(Script.stream(many).delay(Duration.ofMillis(50)));
         AtomicBoolean cancel = new AtomicBoolean();
         List<String> said = new ArrayList<>();
 
@@ -321,11 +328,85 @@ class OpenAiModelTest {
         });
 
         assertThat(said).containsExactly("1", "2");
-        assertThat(result).isEqualTo(new Cancelled(new Usage(estimated("Hi"), 2)));
+        assertThat(result).isInstanceOfSatisfying(Cancelled.class,
+                cancelled -> assertThat(cancelled.usage().outputTokens()).isGreaterThan(2).isLessThan(60));
+        Exchange seen = api.exchange(0, WAIT);
+        assertThat(seen.awaitGone(SOON)).as("the connection closed").isTrue();
+        assertThat(seen.sent()).isLessThan(60);
+    }
+
+    /**
+     * Pieces that came at once are read from the buffer before the watcher can look, so the reading thread looks too. It
+     * hands none of them on, but reads on to their end, which counts what the answer used (point 106).
+     */
+    @Test
+    void aCancelAlsoStopsThePiecesThatHaveComeAlready() {
+        api.then(Script.stream("1", "2", "3", "4", "5", "6").usage(40, 14));
+        AtomicBoolean cancel = new AtomicBoolean();
+        List<String> said = new ArrayList<>();
+
+        Result result = model.generate(ask("Hi", WAIT, cancel::get), piece -> {
+            said.add(piece);
+            cancel.set(said.size() == 2);
+        });
+
+        assertThat(said).containsExactly("1", "2");
+        assertThat(result).isEqualTo(new Cancelled(new Usage(40, 14)));
+    }
+
+    /**
+     * Point 106: while the reading thread hands a piece on, as when its write hangs, the service writes on into the
+     * connection and charges for it. So a call stopped meanwhile reads on what came, handing none of it on, and has what the
+     * end counted, not an estimate of what it read.
+     */
+    @Test
+    void aStopWhileAPieceIsHandedOnReadsOnToTheEndThatCame() {
+        api.then(Script.stream("1", "2", "3").usage(40, 9));
+        AtomicBoolean cancel = new AtomicBoolean();
+        List<String> said = new ArrayList<>();
+
+        Result result = model.generate(ask("Hi", WAIT, cancel::get), piece -> {
+            said.add(piece);
+            cancel.set(true);
+            try {
+                Thread.sleep(OpenAiModel.DRAIN.plusMillis(300).toMillis());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        assertThat(said).containsExactly("1");
+        assertThat(result).isEqualTo(new Cancelled(new Usage(40, 9)));
+    }
+
+    /**
+     * Point 106: the half second of reading on counts from when the piece is handed on, not from the stop, as the reading
+     * thread could read nothing meanwhile. So an end that comes soon after a long hand-on is still read.
+     */
+    @Test
+    void anEndThatComesSoonAfterALongHandOnIsStillRead() {
+        Duration handOn = OpenAiModel.DRAIN.plusMillis(300);
+        // The end comes half a DRAIN after the hand-on: a DRAIN after the stop, but well within one after the hand-on.
+        api.then(Script.stream("1", "2").delay(handOn.plus(OpenAiModel.DRAIN.dividedBy(2)).dividedBy(2)).usage(40, 9));
+        AtomicBoolean cancel = new AtomicBoolean();
+        List<String> said = new ArrayList<>();
+
+        Result result = model.generate(ask("Hi", WAIT, cancel::get), piece -> {
+            said.add(piece);
+            cancel.set(true);
+            try {
+                Thread.sleep(handOn.toMillis());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        assertThat(said).containsExactly("1");
+        assertThat(result).isEqualTo(new Cancelled(new Usage(40, 9)));
     }
 
     @Test
-    void aCancelWhileTheAnswerStallsClosesTheConnectionAtOnce() throws Exception {
+    void aCancelWhileTheAnswerStallsClosesTheConnectionSoon() throws Exception {
         api.then(Script.stream("1", "2").stallAfter(1, LONG));
         CountDownLatch first = new CountDownLatch(1);
         AtomicBoolean cancel = new AtomicBoolean();

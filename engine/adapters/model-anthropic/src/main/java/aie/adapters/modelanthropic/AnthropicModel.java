@@ -44,6 +44,7 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * Claude, through Anthropic's own Messages API and Java library, as verification V-4 chose (blueprint 8.5). One adapter
@@ -55,7 +56,9 @@ import java.util.concurrent.Executors;
  *   <li><b>Stop:</b> a watcher looks at the cancel and the clock every {@link #LOOK}. It stops a call whose answer has not
  *       begun by cancelling its request, which closes the connection at once even while the service sends nothing; and
  *       a call whose answer has begun by closing its stream. Anthropic begins its answer before the model thinks, so
- *       closing the stream also stops a model that thinks (V-4). Between pieces the reading thread looks too.
+ *       closing the stream also stops a model that thinks (V-4). Between pieces the reading thread looks too. Before
+ *       the stream is closed, the reading thread reads on for {@link #DRAIN} what has come, handing none of it on, so
+ *       that a call stopped while it was behind has what the end counted (point 106).
  *   <li><b>Time:</b> the request's timeout bounds the whole call, here and in the library, also while the call waits in
  *       the library's line, as the library sends at most 64 requests of one adapter at once. The library never retries,
  *       since only the gateway does (blueprint 8.6). Only OkHttp, under it, sends a request once more at once when a 503
@@ -96,6 +99,13 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
 
     /** How often a call's watcher looks at the cancel and the clock, which bounds how late a stop comes. */
     static final Duration LOOK = Duration.ofMillis(10);
+    /**
+     * How long a call stopped after its answer began reads on what has come, handing none of it on, before it closes the
+     * answer: what came is soon read, and its end counts what the answer used, which the service charges for all the same
+     * (point 106). A piece handed on meanwhile, as one whose write hangs, is waited for, as the service writes on into the
+     * connection while it waits, and the time counts from then.
+     */
+    static final Duration DRAIN = Duration.ofMillis(500);
     /** The tokens an estimate adds for each message, the prompt's and each turn's. */
     static final int MESSAGE_TOKENS = 4;
     /** The tokens an estimate adds for the reply. */
@@ -483,7 +493,15 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
         private CompletableFuture<?> request;
         /** What closes the answer once there is one: first the response as it came, then the stream the library made of it. */
         private Runnable closing;
+        /** Whether the answer's stream has begun, which a stop then lets the reading thread read on for a while. */
+        private boolean begun;
         private Reason reason;
+        /** Whether the reading thread hands a piece on now. */
+        private boolean handing;
+        /** Since when, by {@link System#nanoTime}, the stopped answer has been read on: the stop, or the piece handed on after it. */
+        private long readOnSince;
+        /** Whether the stop has closed or cancelled what there was, so that nothing is left for it to close. */
+        private boolean closed;
 
         @Override
         public void track(CompletableFuture<?> sent) {
@@ -505,8 +523,9 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
         }
 
         /** The answer's stream has begun. False when the call was stopped already, so that nobody reads it. */
-        boolean began(StreamResponse<?> begun) {
-            return closesWith(begun::close);
+        synchronized boolean began(StreamResponse<?> stream) {
+            begun = true;
+            return closesWith(stream::close);
         }
 
         private synchronized boolean closesWith(Runnable close) {
@@ -514,6 +533,10 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
             return reason == null;
         }
 
+        /**
+         * Stops the call: at once while its answer has not begun; once it has, the reading thread reads on what has come,
+         * and {@link #closesOnceReadOn} closes the answer (point 106).
+         */
         void stop(Reason why) {
             CompletableFuture<?> sent;
             Runnable close;
@@ -522,6 +545,11 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
                     return;
                 }
                 reason = why;
+                readOnSince = System.nanoTime();
+                if (begun) {
+                    return;
+                }
+                closed = true;
                 sent = request;
                 close = closing;
             }
@@ -530,6 +558,34 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
             } else if (sent != null) {
                 sent.cancel(true);
             }
+        }
+
+        /** The reading thread starts or ends handing a piece on. */
+        synchronized void handing(boolean now) {
+            handing = now;
+            if (!now && reason != null) {
+                readOnSince = System.nanoTime();
+            }
+        }
+
+        /**
+         * Closes the answer of a stopped call once it has been read on for {@link #DRAIN}, though not while a piece is
+         * handed on. True once it is closed, or once there is nothing to close.
+         */
+        boolean closesOnceReadOn() {
+            Runnable close;
+            synchronized (this) {
+                if (closed) {
+                    return true;
+                }
+                if (reason == null || handing || System.nanoTime() - readOnSince < DRAIN.toNanos()) {
+                    return false;
+                }
+                closed = true;
+                close = closing;
+            }
+            close.run();
+            return true;
         }
 
         synchronized Reason reason() {
@@ -553,8 +609,12 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
         private final Request request;
         private final Output output;
         private final Stop stop = new Stop();
+        /** Set once the call has ended, so that its watcher ends too. */
+        private volatile boolean ended;
         private final long deadline;
         private int pieces;
+        /** The pieces read after the call was stopped, which nothing handed on (point 106). */
+        private int readOn;
         /**
          * The input the service counted, which comes with the start of the answer and may come again with its end; null
          * before it. What the model wrote to its cache or read from it, which the service counts apart, is input too.
@@ -601,19 +661,20 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
                 }
                 throw failed;
             } finally {
-                watcher.interrupt();
+                ended = true;
+                LockSupport.unpark(watcher);
             }
         }
 
-        /** Stops the call once the caller asks or the time is up, whatever the reading thread waits for. */
+        /**
+         * Stops the call once the caller asks or the time is up, whatever the reading thread waits for, and closes its answer
+         * once that has been read on for a while. Nothing interrupts it, as it may be writing to a connection that other
+         * calls share: a virtual thread interrupted while its write to a socket waits closes the socket (point 106).
+         */
         private void watch() {
-            try {
-                while (!stopsHere()) {
-                    long left = deadline - System.nanoTime();
-                    Thread.sleep(Duration.ofNanos(Math.max(1, Math.min(left, LOOK.toNanos()))));
-                }
-            } catch (InterruptedException ended) {
-                // The call has ended.
+            while (!ended && !(stopsHere() && stop.closesOnceReadOn())) {
+                long left = stop.reason() != null ? LOOK.toNanos() : Math.min(deadline - System.nanoTime(), LOOK.toNanos());
+                LockSupport.parkNanos(Math.max(1, left));
             }
         }
 
@@ -642,35 +703,34 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
                     outputTokensAtStart = counted.outputTokens();
                 } else if (event.contentBlockStart().isPresent()) {
                     // A text block starts empty as the API sends it; should it not, its text comes first.
-                    if (!piece(event.contentBlockStart().get().contentBlock().text().map(TextBlock::text).orElse(""))) {
-                        return;
-                    }
+                    piece(event.contentBlockStart().get().contentBlock().text().map(TextBlock::text).orElse(""));
                 } else if (event.contentBlockDelta().isPresent()) {
                     // Only text is the answer: a thinking model's thoughts and signatures are not.
-                    if (!piece(event.contentBlockDelta().get().delta().text().map(TextDelta::text).orElse(""))) {
-                        return;
-                    }
+                    piece(event.contentBlockDelta().get().delta().text().map(TextDelta::text).orElse(""));
                 } else if (event.messageDelta().isPresent()) {
                     ended(event.messageDelta().get());
                 }
             }
         }
 
-        /** Hands on a piece of the answer, unless it is empty. False when the call stops instead. */
-        private boolean piece(String text) {
+        /** Hands on a piece of the answer, unless it is empty; once the call is stopped, only counts it (point 106). */
+        private void piece(String text) {
             if (text.isEmpty()) {
-                return true;
+                return;
             }
             if (stopsHere()) {
-                return false;
+                readOn++;
+                return;
             }
+            stop.handing(true);
             try {
                 output.text(text);
             } catch (RuntimeException e) {
                 throw new FromOutput(e);
+            } finally {
+                stop.handing(false);
             }
             pieces++;
-            return true;
         }
 
         /**
@@ -758,7 +818,7 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
         private Usage spent(boolean reached) {
             long input = inputTokens != null ? inputTokens + cacheWrites + cacheReads
                     : reached ? estimatedInput(request.instructions(), request.turns()) : 0;
-            long output = outputTokens != null ? outputTokens : Math.max(pieces, outputTokensAtStart);
+            long output = outputTokens != null ? outputTokens : Math.max(pieces + readOn, outputTokensAtStart);
             return new Usage(input, output);
         }
     }

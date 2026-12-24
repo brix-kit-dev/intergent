@@ -396,11 +396,11 @@ class AnswersTest {
     }
 
     /**
-     * A write that fails leaves a gap, so no piece after it is written, and the answer ends as interrupted. The model is not
-     * stopped for it, as its provider would not stop either (point 82): it offers all its pieces.
+     * A write that fails leaves a gap, so no piece after it is written, and the answer ends as interrupted. The model is
+     * stopped for it, and a real one reads on what has come, to learn what it used (point 106).
      */
     @Test
-    void aWriteThatFailsLetsTheModelEndAndWritesNothingAfterIt() throws Exception {
+    void aWriteThatFailsStopsTheModelAndWritesNothingAfterIt() throws Exception {
         AtomicInteger deltas = new AtomicInteger();
         AtomicInteger offered = new AtomicInteger();
         ModelPort model = (request, output) -> {
@@ -418,16 +418,15 @@ class AnswersTest {
             assertThat(answer.status()).isEqualTo(Status.FAILED);
             assertThat(answer.code()).isEqualTo(ErrorCode.STREAM_INTERRUPTED);
             assertThat(answer.text()).isEqualTo("p1 ");
-            assertThat(offered).hasValue(5);
+            assertThat(offered).hasValue(2);
             assertThat(deltas).hasValue(2);
         }
     }
 
     /**
      * Point 82: what a model used is metered though a piece of its answer cannot be written, as when the database goes
-     * away, since the provider charges for it all the same. All of it: while a write hangs, the provider writes the rest of
-     * the answer into the connection's buffers, so the model is let go on to its end, which says what it used. Stopped,
-     * it could only count the pieces read by then, as this one does.
+     * away, since the provider charges for it all the same. The model is stopped, and what it says it used is metered: a
+     * real one reads on what has come to its end, which counts it all, though a write hung meanwhile (point 106).
      */
     @Test
     void whatTheModelUsedIsMeteredThoughAPieceCannotBeWritten() throws Exception {
@@ -438,7 +437,7 @@ class AnswersTest {
 
             assertThat(eventsOf(started)).containsExactly("1 message.started", "2 message.delta one ", "3 error");
             assertThat(answerOf(started).code()).isEqualTo(ErrorCode.STREAM_INTERRUPTED);
-            assertThat(metered()).containsExactly("9 14");
+            assertThat(metered()).containsExactly("9 8");
         }
     }
 

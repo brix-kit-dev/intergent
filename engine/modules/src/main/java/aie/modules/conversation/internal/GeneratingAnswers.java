@@ -447,9 +447,9 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
         /** Set once someone asked to cancel the answer, here or on another instance, so that the model stops too. */
         private volatile boolean cancelRequested;
         /**
-         * Why a piece could not be written, once one could not. The model is not stopped for it: its provider, which nothing
-         * holds back, goes on writing and charging for the answer all the same while a write hangs, and only its end says
-         * what it used, which a model stopped would not (point 82).
+         * Why a piece could not be written, once one could not. The model is stopped for it, and reads on what has come of
+         * its answer, which its provider went on writing and charging for while a write hung, so that its end says what it
+         * used (point 106).
          */
         private volatile RuntimeException unwritten;
 
@@ -499,7 +499,7 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
         }
 
         boolean stopRequested() {
-            return stopped || endedElsewhere || cancelRequested;
+            return stopped || endedElsewhere || cancelRequested || unwritten != null;
         }
 
         void stop() {
