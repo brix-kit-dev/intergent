@@ -422,6 +422,56 @@ class OpenAiModelTest {
         assertThat(Duration.ofNanos(seen.goneAt() - cancelledAt.get())).isLessThan(SOON);
     }
 
+    /**
+     * Point 106: a call stopped before the last chunk counted its usage has an estimate that would rather be high than
+     * low, as the input's: one piece may hold several tokens, so the text read counts as the input's does, each character
+     * that is not ASCII as a token and every four that are as one, when that is more than the pieces.
+     */
+    @Test
+    void anEstimateCountsTheTextReadAsTheInputsDoes() throws Exception {
+        api.then(Script.stream("Hello, \u3053\u3093\u306b\u3061\u306f", "again").stallAfter(1, LONG));
+        CountDownLatch first = new CountDownLatch(1);
+        AtomicBoolean cancel = new AtomicBoolean();
+        AtomicLong cancelledAt = new AtomicLong();
+        cancelLater(() -> first.await(WAIT.toNanos(), TimeUnit.NANOSECONDS), cancel, cancelledAt);
+
+        Result result = model.generate(ask("Hi", WAIT, cancel::get), piece -> first.countDown());
+
+        assertThat(result).as("2 for the 7 ASCII characters and 5 for the others")
+                .isEqualTo(new Cancelled(new Usage(estimated("Hi"), 7)));
+    }
+
+    /**
+     * Point 106: the pieces read after a stop, which nothing hands on, count by their text as well: 7 for the piece handed
+     * on, 6 for the 23 ASCII characters of the next and 5 for the last, not 3 for three pieces.
+     */
+    @Test
+    void anEstimateCountsTheTextReadOnAfterAStop() {
+        api.then(Script.stream("Hello, \u3053\u3093\u306b\u3061\u306f", "Good morning, everyone.",
+                "\u3042\u308a\u304c\u3068\u3046").stallAfter(3, LONG));
+        AtomicBoolean cancel = new AtomicBoolean();
+        List<String> said = new ArrayList<>();
+
+        Result result = model.generate(ask("Hi", WAIT, cancel::get), piece -> {
+            said.add(piece);
+            cancel.set(true);
+        });
+
+        assertThat(said).containsExactly("Hello, \u3053\u3093\u306b\u3061\u306f");
+        assertThat(result).isEqualTo(new Cancelled(new Usage(estimated("Hi"), 18)));
+    }
+
+    /** Point 106: a piece is estimated by its characters, a character outside the BMP as one, not as its two chars. */
+    @Test
+    void aPieceIsEstimatedByItsCharacters() {
+        assertThat(OpenAiModel.estimatedTokens("a")).isEqualTo(1);
+        assertThat(OpenAiModel.estimatedTokens("Hello world")).isEqualTo(3);
+        assertThat(OpenAiModel.estimatedTokens("\u3053\u3093\u306b\u3061\u306f")).isEqualTo(5);
+        assertThat(OpenAiModel.estimatedTokens("\uD83D\uDE00")).isEqualTo(1);
+        assertThat(OpenAiModel.estimatedTokens("\uD83D\uDE00 ok")).isEqualTo(2);
+        assertThat(OpenAiModel.estimatedTokens("")).isZero();
+    }
+
     @Test
     void aCancelWhileTheModelThinksClosesTheConnectionBeforeAnyAnswer() throws Exception {
         api.then(Script.stream("1").think(LONG));

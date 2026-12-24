@@ -71,8 +71,9 @@ import java.util.concurrent.locks.LockSupport;
  *   <li><b>Usage:</b> what the service counted. The input, with what the model wrote to its cache or read from it, comes
  *       with the start of the answer, before any text, so a call stopped or broken after that has it all the same; the
  *       output comes with the end. Without them, a call gets an
- *       estimate that would rather be high than low, as OpenAI's adapter makes it (M3-11): the pieces received as the
- *       output, or the few tokens the start counted when more; and the characters of the prompt and the turns as the
+ *       estimate that would rather be high than low, as OpenAI's adapter makes it (M3-11): the text received as the
+ *       output, counted as the input is and each piece a token at least (point 106), or the few tokens the start counted
+ *       when more; and the characters of the prompt and the turns as the
  *       input, each one that is not ASCII as a token and every four that are as one, with {@link #MESSAGE_TOKENS} more for
  *       each message and {@link #REPLY_TOKENS} for the reply. A request the service refused with a status, or that never
  *       reached it, used no input.
@@ -463,6 +464,26 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
     }
 
     /**
+     * The tokens of a piece of the output as an estimate that would rather be high than low, counted as
+     * {@link #estimatedInput} counts the input: each character that is not ASCII as a token, and every four that are as
+     * one, so a piece is a token at least (point 106).
+     */
+    static long estimatedTokens(String piece) {
+        long ascii = 0;
+        long other = 0;
+        for (int i = 0; i < piece.length(); ) {
+            int c = piece.codePointAt(i);
+            if (c < 0x80) {
+                ascii++;
+            } else {
+                other++;
+            }
+            i += Character.charCount(c);
+        }
+        return other + (ascii + 3) / 4;
+    }
+
+    /**
      * The kind of a status the service answered with, by the status and the service's error code. A 401, a 402 or a 403
      * is a key the service would not take (point 53-5-1), and so is the monthly spend limit: no call with the key goes
      * through before someone sees to its account, or the limit resets. A redirect is a request the service would not take
@@ -613,8 +634,8 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
         private volatile boolean ended;
         private final long deadline;
         private int pieces;
-        /** The pieces read after the call was stopped, which nothing handed on (point 106). */
-        private int readOn;
+        /** The output read, handed on or not, as {@link #estimatedTokens} counts it (point 106). */
+        private long tokensRead;
         /**
          * The input the service counted, which comes with the start of the answer and may come again with its end; null
          * before it. What the model wrote to its cache or read from it, which the service counts apart, is input too.
@@ -718,8 +739,8 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
             if (text.isEmpty()) {
                 return;
             }
+            tokensRead += estimatedTokens(text);
             if (stopsHere()) {
-                readOn++;
                 return;
             }
             stop.handing(true);
@@ -818,7 +839,7 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
         private Usage spent(boolean reached) {
             long input = inputTokens != null ? inputTokens + cacheWrites + cacheReads
                     : reached ? estimatedInput(request.instructions(), request.turns()) : 0;
-            long output = outputTokens != null ? outputTokens : Math.max(pieces + readOn, outputTokensAtStart);
+            long output = outputTokens != null ? outputTokens : Math.max(tokensRead, outputTokensAtStart);
             return new Usage(input, output);
         }
     }

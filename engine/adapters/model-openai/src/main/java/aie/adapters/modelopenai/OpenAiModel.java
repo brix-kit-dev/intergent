@@ -63,10 +63,11 @@ import java.util.concurrent.locks.LockSupport;
  *       the usage limit OpenAI gives the organization, none of which a retry gets past. A reason names the status, the
  *       codes and the exception's classes, never the service's message, which may quote the key.
  *   <li><b>Usage:</b> what the service counted, from the stream's last chunk. A call stopped or broken before that chunk
- *       has none, so it gets an estimate that would rather be high than low: the pieces received as the output, and the
- *       characters of the prompt and the turns as the input, each one that is not ASCII as a token and every four that
- *       are as one, with {@link #MESSAGE_TOKENS} more for each message and {@link #REPLY_TOKENS} for the reply. A request
- *       the service refused with a status, or that never reached it, used no input.
+ *       has none, so it gets an estimate that would rather be high than low: the text received as the output, counted as
+ *       the input is and each piece a token at least (point 106); and the characters of the prompt and the turns as the
+ *       input, each one that is not ASCII as a token and every four that are as one, with {@link #MESSAGE_TOKENS} more
+ *       for each message and {@link #REPLY_TOKENS} for the reply. A request the service refused with a status, or that
+ *       never reached it, used no input.
  * </ul>
  * It also checks the keys that applications bring (point 53-4). A check asks the API for its list of models with the
  * key as the bearer token and no other key: the platform's goes only with the calls that have none of their own. It has
@@ -453,6 +454,26 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
     }
 
     /**
+     * The tokens of a piece of the output as an estimate that would rather be high than low, counted as
+     * {@link #estimatedInput} counts the input: each character that is not ASCII as a token, and every four that are as
+     * one, so a piece is a token at least (point 106).
+     */
+    static long estimatedTokens(String piece) {
+        long ascii = 0;
+        long other = 0;
+        for (int i = 0; i < piece.length(); ) {
+            int c = piece.codePointAt(i);
+            if (c < 0x80) {
+                ascii++;
+            } else {
+                other++;
+            }
+            i += Character.charCount(c);
+        }
+        return other + (ascii + 3) / 4;
+    }
+
+    /**
      * The kind of a status the service answered with, by the status and the service's error code or type. A 401, a 402
      * or a 403 is a key the service would not take (point 53-5-2), and so is a 429 that says the money behind the key has
      * run out: no call with the key goes through before someone sees to its account, or the limit resets. Any other 429
@@ -604,8 +625,8 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
         private volatile boolean ended;
         private final long deadline;
         private int pieces;
-        /** The pieces read after the call was stopped, which nothing handed on (point 106). */
-        private int readOn;
+        /** The output read, handed on or not, as {@link #estimatedTokens} counts it (point 106). */
+        private long tokensRead;
         private CompletionUsage usage;
         private ChatCompletionChunk.Choice.FinishReason finish;
 
@@ -679,11 +700,11 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
                         continue;
                     }
                     String piece = choice.delta().content().orElse("");
-                    if (piece.isEmpty()) {
-                        // Nothing to hand on.
-                    } else if (stopsHere()) {
-                        // Once the call is stopped, a piece is only counted (point 106).
-                        readOn++;
+                    if (!piece.isEmpty()) {
+                        tokensRead += estimatedTokens(piece);
+                    }
+                    if (piece.isEmpty() || stopsHere()) {
+                        // Nothing to hand on, or the call is stopped and a piece is only counted (point 106).
                     } else {
                         stop.handing(true);
                         try {
@@ -767,7 +788,7 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
             if (usage != null) {
                 return new Usage(usage.promptTokens(), usage.completionTokens());
             }
-            return new Usage(reached ? estimatedInput(request.instructions(), request.turns()) : 0, pieces + readOn);
+            return new Usage(reached ? estimatedInput(request.instructions(), request.turns()) : 0, tokensRead);
         }
     }
 
