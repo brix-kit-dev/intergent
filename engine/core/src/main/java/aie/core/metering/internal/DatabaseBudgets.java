@@ -7,7 +7,6 @@ import aie.ports.Tx;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.List;
@@ -18,35 +17,29 @@ import java.util.function.Function;
 
 /**
  * {@link Budgets} on the database: a tenant's limit is its row of {@code metering_budgets}, an application's for its own
- * keys its row of {@code metering_own_key_budgets}. What was spent is the sum of the rows of {@code metering_usage} that
- * the platform, or the application, pays for, from the first of this month at midnight in the region's time zone on, and
- * before the first of the next. A limit and what was spent are read in one short tenant transaction.
+ * keys its row of {@code metering_own_key_budgets}. What was spent is the sum of the uses that the platform, or the
+ * application, pays for, from the first of this month at midnight in the region's time zone on, and before the first of
+ * the next, read by the month's hours as {@link UsageWindow} says (point 55-1). A limit and what was spent are read in one
+ * short tenant transaction.
  */
 public final class DatabaseBudgets implements Budgets {
 
     private static final String LIMIT = "SELECT monthly_limit_usd::text AS monthly_limit FROM metering_budgets WHERE tenant_id = ?";
-    private static final String SPENT = """
-            SELECT coalesce(sum(cost_usd), 0)::text AS spent FROM metering_usage
-            WHERE tenant_id = ? AND created_at >= ? AND created_at < ? AND paid_by = 'platform'
-            """;
+    /** What the uses of a month cost that the platform pays for. The month's {@link UsageWindow#rows} go in at %s, as below. */
+    private static final String SPENT = "SELECT coalesce(sum(cost_usd), 0)::text AS spent FROM %s WHERE paid_by = 'platform'";
     private static final String OWN_KEY_LIMIT = """
             SELECT monthly_limit_usd::text AS monthly_limit FROM metering_own_key_budgets
             WHERE tenant_id = ? AND application_id = ?
             """;
-    private static final String SPENT_WITH_OWN_KEYS = """
-            SELECT coalesce(sum(cost_usd), 0)::text AS spent FROM metering_usage
-            WHERE tenant_id = ? AND created_at >= ? AND created_at < ? AND paid_by = 'tenant' AND application_id = ?
-            """;
+    private static final String SPENT_WITH_OWN_KEYS =
+            "SELECT coalesce(sum(cost_usd), 0)::text AS spent FROM %s WHERE paid_by = 'tenant' AND application_id = ?";
     /** Every application that has a limit for its own keys, or spent anything with them, each with both. */
     private static final String OWN_KEYS_BY_APPLICATION = """
             SELECT application_id, b.monthly_limit_usd IS NOT NULL AS own, coalesce(b.monthly_limit_usd, 0)::text AS monthly_limit,
                 coalesce(u.spent, 0)::text AS spent
-            FROM (SELECT application_id, monthly_limit_usd FROM metering_own_key_budgets WHERE tenant_id = ?) b
-            FULL JOIN (
-                SELECT application_id, sum(cost_usd) AS spent FROM metering_usage
-                WHERE tenant_id = ? AND created_at >= ? AND created_at < ? AND paid_by = 'tenant'
-                GROUP BY application_id
-            ) u USING (application_id)
+            FROM (SELECT application_id, sum(cost_usd) AS spent FROM %s WHERE paid_by = 'tenant' GROUP BY application_id) u
+            FULL JOIN (SELECT application_id, monthly_limit_usd FROM metering_own_key_budgets WHERE tenant_id = ?) b
+                USING (application_id)
             """;
     private static final String SET = """
             INSERT INTO metering_budgets (tenant_id, monthly_limit_usd) VALUES (?, ?)
@@ -109,13 +102,14 @@ public final class DatabaseBudgets implements Budgets {
     /** The tenant's limit and what the platform paid for its calls this month, read in one transaction. */
     private Function<Tx, Standing> tenantsStanding(String tenantId, Month month) {
         return tx -> standing(month, tx.query(LIMIT, DatabaseBudgets::limit, tenantId),
-                tx.query(SPENT, DatabaseBudgets::spent, tenantId, month.from(), month.to()));
+                tx.query(SPENT.formatted(month.uses().rows()), DatabaseBudgets::spent, month.uses().arguments(tenantId)));
     }
 
     /** The application's limit for its own keys and what its calls with them cost this month, read in one transaction. */
     private Function<Tx, Standing> applicationsStanding(String tenantId, String applicationId, Month month) {
         return tx -> standing(month, tx.query(OWN_KEY_LIMIT, DatabaseBudgets::limit, tenantId, applicationId),
-                tx.query(SPENT_WITH_OWN_KEYS, DatabaseBudgets::spent, tenantId, month.from(), month.to(), applicationId));
+                tx.query(SPENT_WITH_OWN_KEYS.formatted(month.uses().rows()), DatabaseBudgets::spent,
+                        month.uses().arguments(tenantId, applicationId)));
     }
 
     private static void checkTenant(String tenantId) {
@@ -137,20 +131,21 @@ public final class DatabaseBudgets implements Budgets {
         }
         Month month = month();
         SortedMap<String, Standing> standings = new TreeMap<>();
-        database.inTenantTx(tenantId, tx -> tx.query(OWN_KEYS_BY_APPLICATION, row -> standings.put(row.string("application_id"),
-                new Standing(month.of(), row.flag("own") ? limit(row) : defaultLimit, row.flag("own"), spent(row))),
-                tenantId, tenantId, month.from(), month.to()));
+        database.inTenantTx(tenantId, tx -> tx.query(OWN_KEYS_BY_APPLICATION.formatted(month.uses().rows()),
+                row -> standings.put(row.string("application_id"),
+                        new Standing(month.of(), row.flag("own") ? limit(row) : defaultLimit, row.flag("own"), spent(row))),
+                month.uses().arguments(tenantId, tenantId)));
         return standings;
     }
 
-    /** This month and the instants it starts at and ends before, in the region's time zone. */
-    private record Month(YearMonth of, Instant from, Instant to) {
+    /** This month, and its uses, from when it starts to when it ends in the region's time zone. */
+    private record Month(YearMonth of, UsageWindow uses) {
     }
 
     private Month month() {
         YearMonth month = YearMonth.now(clock.withZone(zone));
-        return new Month(month, month.atDay(1).atStartOfDay(zone).toInstant(),
-                month.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant());
+        return new Month(month, new UsageWindow(month.atDay(1).atStartOfDay(zone).toInstant(),
+                month.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant()));
     }
 
     /** @param own the limit that was set, or none */

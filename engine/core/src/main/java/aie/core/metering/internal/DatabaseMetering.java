@@ -8,7 +8,8 @@ import java.util.Objects;
 /**
  * {@link Metering} on the database: each model call is a row of {@code metering_usage}, added in a tenant transaction of
  * its own. The table lets the engine read and add rows, never change or delete them, and keeps each cost as the exact
- * decimal it was given, and who pays by its name, platform or tenant (point 53-5-3-1).
+ * decimal it was given, and who pays by its name, platform or tenant (point 53-5-3-1). The database adds each to the sum
+ * of its hour in the same transaction, so budgets need not read them all (point 55-1).
  */
 public final class DatabaseMetering implements Metering {
 

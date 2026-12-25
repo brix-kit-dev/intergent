@@ -70,7 +70,8 @@ class AdminRoleTest {
     void startEmpty() throws SQLException {
         TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.tenancy_tenants CASCADE");
         TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.trust_audit_records");
-        TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.metering_usage, engine.metering_budgets, engine.metering_own_key_budgets");
+        TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.metering_usage, engine.metering_usage_hours, engine.metering_budgets,"
+                + " engine.metering_own_key_budgets");
     }
 
     /** The settings a cell gives the role, then the command. A setting given in the command replaces the cell's. */

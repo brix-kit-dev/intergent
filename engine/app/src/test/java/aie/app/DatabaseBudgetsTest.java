@@ -27,6 +27,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -69,7 +70,8 @@ class DatabaseBudgetsTest {
 
     @BeforeEach
     void startEmpty() throws SQLException {
-        TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.metering_usage, engine.metering_budgets, engine.metering_own_key_budgets");
+        TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.metering_usage, engine.metering_usage_hours, engine.metering_budgets,"
+                + " engine.metering_own_key_budgets");
     }
 
     /** Budgets of this time zone, at this moment. */
@@ -134,6 +136,64 @@ class DatabaseBudgetsTest {
         assertThat(utc.month()).isEqualTo(YearMonth.of(2026, 11));
         assertThat(utc.spent().toPlainString()).isEqualTo("10.012207375");
         assertThat(budgets(TOKYO, "2026-11-20T00:00:00Z").standing("ten_b").spent()).isEqualByComparingTo("7");
+    }
+
+    /**
+     * Point 55-1: a month is read by its hours, so a question costs no more for the calls its tenant made before it. No use is
+     * read here, where every use of the month was: not for the tenant's budget nor for an application's own limit, whether a
+     * question asks or an answer under way, nor for the applications that admin budget lists.
+     */
+    @Test
+    void aMonthThatStartsOnTheHourIsReadWithoutItsUses() throws SQLException {
+        usedAt("ten_a", "app_a", "2026-10-31T15:00:00Z", "1", "platform");
+        usedAt("ten_a", "app_a", "2026-11-15T03:20:00Z", "2", "tenant");
+        usedAt("ten_a", "app_a", "2026-11-15T03:40:00Z", "4", "tenant");
+        usedAt("ten_a", "app_b", "2026-11-30T14:59:59.999999Z", "8", "platform");
+        AtomicLong read = new AtomicLong();
+        Budgets budgets = new DatabaseBudgets(UsageHours.countingTheUsesRead(pool, read), TOKYO, DEFAULT,
+                Clock.fixed(Instant.parse("2026-11-20T00:00:00Z"), ZoneOffset.UTC));
+
+        assertThat(budgets.standing("ten_a").spent()).isEqualByComparingTo("9");
+        assertThat(budgets.standing("ten_a", DatabasePort.UNDER_WAY).spent()).isEqualByComparingTo("9");
+        assertThat(budgets.ownKeys("ten_a", "app_a").spent()).isEqualByComparingTo("6");
+        assertThat(budgets.ownKeys("ten_a", "app_a", DatabasePort.UNDER_WAY).spent()).isEqualByComparingTo("6");
+        assertThat(budgets.ownKeysByApplication("ten_a").get("app_a").spent()).isEqualByComparingTo("6");
+
+        assertThat(read).as("uses read").hasValue(0);
+    }
+
+    /**
+     * Point 55-1: in a time zone half an hour off, a month starts within an hour, in Kolkata at 18:30 UTC, and yet it holds
+     * exactly its uses. Those of the half hour before it and of the one after it are in the same two hours, and in no sum of
+     * the month. The amounts are powers of two and of ten, so that every use missing or taken in too often shows; two hours
+     * have the same uses, and both count.
+     */
+    @Test
+    void aMonthThatStartsWithinAnHourHoldsExactlyItsUses() throws SQLException {
+        ZoneId kolkata = ZoneId.of("Asia/Kolkata");
+        for (String paidBy : List.of("platform", "tenant")) {
+            usedAt("ten_a", "2026-10-31T18:00:00Z", "100", paidBy);
+            usedAt("ten_a", "2026-10-31T18:29:59.999999Z", "1000", paidBy);
+            usedAt("ten_a", "2026-10-31T18:30:00Z", "1", paidBy);
+            usedAt("ten_a", "2026-10-31T18:59:59.999999Z", "2", paidBy);
+            usedAt("ten_a", "2026-10-31T19:00:00Z", "4", paidBy);
+            usedAt("ten_a", "2026-11-10T05:00:00Z", "64", paidBy);
+            usedAt("ten_a", "2026-11-20T05:00:00Z", "64", paidBy);
+            usedAt("ten_a", "2026-11-30T17:59:59.999999Z", "8", paidBy);
+            usedAt("ten_a", "2026-11-30T18:00:00Z", "16", paidBy);
+            usedAt("ten_a", "2026-11-30T18:29:59.999999Z", "32", paidBy);
+            usedAt("ten_a", "2026-11-30T18:30:00Z", "10000", paidBy);
+            usedAt("ten_a", "2026-11-30T19:00:00Z", "100000", paidBy);
+        }
+        Budgets november = budgets(kolkata, "2026-11-30T18:29:59.999999Z");
+        Budgets december = budgets(kolkata, "2026-11-30T18:30:00Z");
+
+        assertThat(november.standing("ten_a").spent()).isEqualByComparingTo("191");
+        assertThat(november.ownKeys("ten_a", "app_a").spent()).isEqualByComparingTo("191");
+        assertThat(november.ownKeysByApplication("ten_a").get("app_a").spent()).isEqualByComparingTo("191");
+        assertThat(december.standing("ten_a").spent()).isEqualByComparingTo("110000");
+        assertThat(december.ownKeys("ten_a", "app_a").spent()).isEqualByComparingTo("110000");
+        assertThat(december.ownKeysByApplication("ten_a").get("app_a").spent()).isEqualByComparingTo("110000");
     }
 
     /**
@@ -310,10 +370,16 @@ class DatabaseBudgetsTest {
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT tenant_id FROM engine.metering_own_key_budgets")).isEmpty();
     }
 
-    /** Every ask sums its tenant's uses of the month, so the uses are kept by tenant and time. */
+    /**
+     * Every ask sums its tenant's hours of the month (point 55-1), and the uses at a window's ends where it starts or ends
+     * within an hour, so both are kept by tenant and time.
+     */
     @Test
-    void theUsesAreKeptByTenantAndTime() throws SQLException {
-        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT indexdef FROM pg_indexes WHERE indexname = 'metering_usage_by_time'"))
-                .containsExactly("CREATE INDEX metering_usage_by_time ON engine.metering_usage USING btree (tenant_id, created_at)");
+    void theUsesAndTheirHoursAreKeptByTenantAndTime() throws SQLException {
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT indexdef FROM pg_indexes WHERE indexname IN ('metering_usage_by_time',"
+                + " 'metering_usage_hours_pkey') ORDER BY indexname"))
+                .containsExactly("CREATE INDEX metering_usage_by_time ON engine.metering_usage USING btree (tenant_id, created_at)",
+                        "CREATE UNIQUE INDEX metering_usage_hours_pkey ON engine.metering_usage_hours USING btree (tenant_id, hour,"
+                                + " application_id, paid_by, model, part)");
     }
 }

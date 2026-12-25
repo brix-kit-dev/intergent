@@ -56,7 +56,7 @@ class DatabaseUsageReportsTest {
 
     @BeforeEach
     void startEmpty() throws SQLException {
-        TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.metering_usage");
+        TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.metering_usage, engine.metering_usage_hours");
     }
 
     /** Reports of this time zone, at this moment. */

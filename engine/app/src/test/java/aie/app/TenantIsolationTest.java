@@ -105,6 +105,11 @@ class TenantIsolationTest {
                     VALUES ('use_{tenant}', '{tenant}', 'app_{tenant}', 'msg_{tenant}', 'customer_chat', 'fake', 5, 2, 0.000045,
                         'platform')
                     """),
+            Sample.withAnother("metering_usage_hours", """
+                    INSERT INTO metering_usage_hours (tenant_id, hour, application_id, paid_by, model, part, input_tokens,
+                        output_tokens, cost_usd)
+                    VALUES ('{tenant}', '2026-11-15T00:00:00Z', 'app_{tenant}', 'platform', 'fake', 0, 5, 2, 0.000045)
+                    """),
             Sample.keptAndChanged("metering_budgets", """
                     INSERT INTO metering_budgets (tenant_id, monthly_limit_usd) VALUES ('{tenant}', 100)
                     """),
@@ -157,6 +162,12 @@ class TenantIsolationTest {
          */
         VOIDS_ONLY,
         /**
+         * Neither by hand, nor adding one: its rows come with another table's, whose trigger writes them as engine_app. So the
+         * table grants INSERT, and UPDATE on the columns the trigger changes alone, but refuses what engine_app writes there
+         * itself. It grants no DELETE (point 55-1).
+         */
+        COMES_WITH_ANOTHER,
+        /**
          * Only wipe what they keep secret, its own rows only, and never move or delete them: the table grants engine_app
          * UPDATE on the columns that hold the secret alone, and no DELETE, so every row stays where it is (point 53-2-1).
          */
@@ -190,6 +201,11 @@ class TenantIsolationTest {
             return new Sample(table, insert, Writes.VOIDS_ONLY, "permission denied", deleteRefusal, null);
         }
 
+        /** Its rows come with another table's sample. This insert, by hand, is refused for engine_app, whoever's it is. */
+        static Sample withAnother(String table, String insert) {
+            return new Sample(table, insert, Writes.COMES_WITH_ANOTHER, "permission denied", "permission denied", null);
+        }
+
         /** UPDATE of some columns alone, such as a secret's, which this statement changes once in every row it reaches. */
         static Sample wipesOwnRows(String table, String insert, String wipe) {
             return new Sample(table, insert, Writes.WIPES_OWN_ROWS, "permission denied", "permission denied", wipe);
@@ -197,7 +213,8 @@ class TenantIsolationTest {
 
         /** Whether engine_app may update tenant_id, whether or not its rules then refuse the rows it reaches. */
         boolean grantsUpdateOfTenantId() {
-            return writes != Writes.ADD_ONLY && writes != Writes.VOIDS_ONLY && writes != Writes.WIPES_OWN_ROWS;
+            return writes != Writes.ADD_ONLY && writes != Writes.VOIDS_ONLY && writes != Writes.WIPES_OWN_ROWS
+                    && writes != Writes.COMES_WITH_ANOTHER;
         }
 
         /** Whether engine_app holds DELETE on the table at all, whether or not its rules then refuse the rows it reaches. */
@@ -207,6 +224,11 @@ class TenantIsolationTest {
 
         boolean grantsDelete() {
             return writes == Writes.OWN_ROWS;
+        }
+
+        /** Whether a row is added by its insert, and not with another table's row. */
+        boolean isAddedItself() {
+            return writes != Writes.COMES_WITH_ANOTHER;
         }
 
         String insertFor(String tenant) {
@@ -229,14 +251,17 @@ class TenantIsolationTest {
                 new DriverManagerDataSource(DATABASE.getJdbcUrl(), "engine_app", TestDatabase.APP_PASSWORD), timeout);
     }
 
-    /** The rows go in through the port as each tenant, so this also proves a tenant can add its own rows. */
+    /**
+     * The rows go in through the port as each tenant, so this also proves a tenant can add its own rows. A row that comes with
+     * another table's is there once that one is.
+     */
     @BeforeEach
     void giveBothTenantsARowInEveryTable() throws SQLException {
         for (String table : tenantTables()) {
             TestDatabase.asAdmin(DATABASE, "TRUNCATE engine." + table + " CASCADE");
         }
         for (String tenant : List.of(TENANT_A, TENANT_B)) {
-            for (Sample sample : SAMPLES) {
+            for (Sample sample : SAMPLES.stream().filter(Sample::isAddedItself).toList()) {
                 asTenant(tenant, sample.insertFor(tenant));
             }
         }
@@ -269,6 +294,11 @@ class TenantIsolationTest {
     /** The tenant tables whose rows engine_app may never delete, not even its own. */
     static List<String> undeletableTables() throws SQLException {
         return tenantTables().stream().filter(table -> !sampleOf(table).grantsDelete()).toList();
+    }
+
+    /** The tenant tables whose rows come with another table's, so that engine_app adds none itself. */
+    static List<String> tablesFilledWithAnother() throws SQLException {
+        return tenantTables().stream().filter(table -> !sampleOf(table).isAddedItself()).toList();
     }
 
     private static boolean isChangeable(Writes writes) {
@@ -343,7 +373,7 @@ class TenantIsolationTest {
 
     /** The rows go in as the superuser, because nothing else may write them. */
     private static void addRowsWithAnEmptyTenantId() throws SQLException {
-        for (Sample sample : SAMPLES) {
+        for (Sample sample : SAMPLES.stream().filter(Sample::isAddedItself).toList()) {
             TestDatabase.asAdmin(DATABASE, "SET search_path = engine; " + sample.insertFor(EMPTY_TENANT));
         }
     }
@@ -425,6 +455,15 @@ class TenantIsolationTest {
     @MethodSource("undeletableTables")
     void anUndeletableTableRefusesEveryDelete(String table) throws SQLException {
         assertRefused(() -> asTenant(TENANT_A, "DELETE FROM " + table), sampleOf(table).deleteRefusal());
+
+        assertThat(rowsIn(table)).containsExactly(TENANT_A, TENANT_B);
+    }
+
+    /** Not even for itself: the table's own rules refuse a row that did not come with the other table's (point 55-1). */
+    @ParameterizedTest
+    @MethodSource("tablesFilledWithAnother")
+    void aRowThatComesWithAnotherCannotBeAddedByHand(String table) throws SQLException {
+        assertRefused(() -> asTenant(TENANT_A, sampleOf(table).insertFor(TENANT_A)), "change only with its uses");
 
         assertThat(rowsIn(table)).containsExactly(TENANT_A, TENANT_B);
     }
