@@ -15,17 +15,18 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * {@link UsageReports} on the database: the application's rows of {@code metering_usage} in the window, summed by model
- * and by who paid in one query of the tenant's transaction, and the rest summed from those, exactly. A month starts at midnight on its
- * first day in the region's time zone, as a budget's does (M3-6-2).
+ * {@link UsageReports} on the database: the application's uses in the window, read by its hours as {@link UsageWindow} says
+ * (point 55-2), summed by model and by who paid in one query of the tenant's transaction, and the rest summed from those,
+ * exactly. A month starts at midnight on its first day in the region's time zone, as a budget's does (M3-6-2).
  */
 public final class DatabaseUsageReports implements UsageReports {
 
+    /** The window's {@link UsageWindow#rows} go in at %s. */
     private static final String BY_MODEL_AND_PAYER = """
             SELECT model, paid_by, sum(input_tokens)::text AS input_tokens, sum(output_tokens)::text AS output_tokens,
                 sum(cost_usd)::text AS cost
-            FROM metering_usage
-            WHERE tenant_id = ? AND application_id = ? AND created_at >= ? AND created_at < ?
+            FROM %s
+            WHERE application_id = ?
             GROUP BY model, paid_by ORDER BY model
             """;
 
@@ -70,10 +71,11 @@ public final class DatabaseUsageReports implements UsageReports {
             throw new IllegalArgumentException("from must come before to; without from the window starts with this month, and"
                     + " without to it ends with this month");
         }
-        List<Use> uses = database.inTenantTx(tenantId, tx -> tx.query(BY_MODEL_AND_PAYER, row -> new Use(row.string("model"),
-                row.string("paid_by"), new Sum(Long.parseLong(row.string("input_tokens")),
-                Long.parseLong(row.string("output_tokens")), new BigDecimal(row.string("cost")))),
-                tenantId, applicationId, start, end));
+        UsageWindow window = new UsageWindow(start, end);
+        List<Use> uses = database.inTenantTx(tenantId, tx -> tx.query(BY_MODEL_AND_PAYER.formatted(window.rows()),
+                row -> new Use(row.string("model"), row.string("paid_by"), new Sum(Long.parseLong(row.string("input_tokens")),
+                        Long.parseLong(row.string("output_tokens")), new BigDecimal(row.string("cost")))),
+                window.arguments(tenantId, applicationId)));
         Map<String, Sum> byModel = new LinkedHashMap<>();
         uses.forEach(use -> byModel.merge(use.model(), use.sum(), Sum::plus));
         List<PayerUse> byPayer = new ArrayList<>();

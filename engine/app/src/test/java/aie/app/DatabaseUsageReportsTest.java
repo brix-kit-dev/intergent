@@ -10,11 +10,15 @@ import aie.core.metering.api.UsageReports;
 import aie.core.metering.internal.DatabaseUsageReports;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -75,11 +79,16 @@ class DatabaseUsageReportsTest {
     /** The same, paid for by this payer: platform, or tenant for a call with an application's own key. */
     private static void used(String tenant, String application, String model, String time, long in, long out, String cost,
             String paidBy) throws SQLException {
-        TestDatabase.asAdmin(DATABASE, """
+        TestDatabase.asAdmin(DATABASE, use(tenant, application, model, time, in, out, cost, paidBy));
+    }
+
+    private static String use(String tenant, String application, String model, String time, long in, long out, String cost,
+            String paidBy) {
+        return """
                 INSERT INTO engine.metering_usage (use_id, tenant_id, application_id, message_id, task, model, input_tokens,
                     output_tokens, cost_usd, created_at, paid_by)
                 VALUES ('use_%d', '%s', '%s', 'msg_a', 'customer_chat', '%s', %d, %d, %s, '%s', '%s')
-                """.formatted(++uses, tenant, application, model, in, out, cost, time, paidBy));
+                """.formatted(++uses, tenant, application, model, in, out, cost, time, paidBy);
     }
 
     private static String line(UsageReports.Report report) {
@@ -139,6 +148,77 @@ class DatabaseUsageReportsTest {
                 .isEqualTo("2026-10-01T00:00:00Z 2026-11-30T15:00:00Z 7 0 7 | m 7 0 7 | by PLATFORM 7 0 7");
         assertThat(line(tokyo.report("ten_a", "app_a", null, Instant.parse("2026-11-30T14:59:59.999999Z"))))
                 .isEqualTo("2026-10-31T15:00:00Z 2026-11-30T14:59:59.999999Z 2 0 2 | m 2 0 2 | by PLATFORM 2 0 2");
+    }
+
+    /**
+     * Point 55-2: whole hours are read by their sums, so a report costs no more for the calls that its application made: this
+     * month, which starts on the hour in Tokyo, and any window whose ends are on the hour, are read without a use.
+     */
+    @Test
+    void aWindowOfWholeHoursIsReadWithoutItsUses() throws SQLException {
+        used("ten_a", "app_a", "m", "2026-11-10T00:10:00Z", 1, 2, "1");
+        used("ten_a", "app_a", "m", "2026-11-10T01:20:00Z", 10, 20, "10", "tenant");
+        AtomicLong read = new AtomicLong();
+        UsageReports reports = new DatabaseUsageReports(UsageHours.countingTheUsesRead(pool, read), TOKYO,
+                Clock.fixed(Instant.parse("2026-11-20T00:00:00Z"), ZoneOffset.UTC));
+
+        assertThat(reports.report("ten_a", "app_a", null, null).cost()).isEqualByComparingTo("11");
+        assertThat(reports.report("ten_a", "app_a", Instant.parse("2026-11-10T00:00:00Z"), Instant.parse("2026-11-10T01:00:00Z"))
+                .cost()).isEqualByComparingTo("1");
+        assertThat(read).as("uses read for windows of whole hours").hasValue(0);
+
+        assertThat(reports.report("ten_a", "app_a", Instant.parse("2026-11-10T00:10:00Z"), Instant.parse("2026-11-10T01:00:00Z"))
+                .cost()).isEqualByComparingTo("1");
+        assertThat(read).as("uses read for the part of an hour").hasPositiveValue();
+    }
+
+    /**
+     * Point 55-2: a report is the same as when it summed the uses themselves, wherever its window starts and ends: on the hour,
+     * within one, both within the same, or right at a use, which is in the window that it starts and not in the one it ends.
+     * The tenant's other application has a use at each of these moments too, and no report holds those.
+     */
+    @Test
+    void everyWindowHoldsExactlyItsUses() throws SQLException {
+        List<String> moments = List.of("2026-11-10T00:00:00Z", "2026-11-10T00:00:00.000001Z", "2026-11-10T00:20:00Z",
+                "2026-11-10T00:59:59.999999Z", "2026-11-10T01:00:00Z", "2026-11-10T01:40:00Z", "2026-11-10T03:00:00Z",
+                "2026-11-10T03:30:00Z");
+        for (int i = 0; i < moments.size(); i++) {
+            used("ten_a", "app_a", "m", moments.get(i), 1L << i, 0, "0.000001");
+            used("ten_a", "app_a", "m", moments.get(i), 0, 1L << i, "0.0000001", "tenant");
+            used("ten_a", "app_b", "m", moments.get(i), 1000, 1000, "1");
+        }
+        UsageReports tokyo = reports(TOKYO, "2026-11-20T00:00:00Z");
+
+        for (int from = 0; from < moments.size(); from++) {
+            for (int to = from + 1; to < moments.size(); to++) {
+                UsageReports.Report report = tokyo.report("ten_a", "app_a", Instant.parse(moments.get(from)),
+                        Instant.parse(moments.get(to)));
+                long uses = (1L << to) - (1L << from);
+                assertThat(line(report)).isEqualTo("%s %s %d %d %s | m %3$d %4$d %5$s | by PLATFORM %3$d 0 %s | by TENANT 0 %4$d %s"
+                        .formatted(moments.get(from), moments.get(to), uses, uses,
+                                new BigDecimal("0.0000011").multiply(BigDecimal.valueOf(to - from)).toPlainString(),
+                                new BigDecimal("0.000001").multiply(BigDecimal.valueOf(to - from)).toPlainString(),
+                                new BigDecimal("0.0000001").multiply(BigDecimal.valueOf(to - from)).toPlainString()));
+            }
+        }
+    }
+
+    /**
+     * Point 55-2: uses that were added at the same moment are in more than one row of their hour (point 55-1), and a report
+     * holds them all. Here the second use is added while the first one's transaction is still open.
+     */
+    @Test
+    void aReportHoldsEveryRowOfAnHour() throws SQLException {
+        try (Connection first = TestDatabase.admin(DATABASE); Statement statement = first.createStatement()) {
+            first.setAutoCommit(false);
+            statement.execute(use("ten_a", "app_a", "m", "2026-11-10T00:10:00Z", 1, 2, "1", "platform"));
+            used("ten_a", "app_a", "m", "2026-11-10T00:20:00Z", 10, 20, "10");
+            first.commit();
+        }
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.metering_usage_hours")).containsExactly("2");
+
+        assertThat(line(reports(TOKYO, "2026-11-20T00:00:00Z").report("ten_a", "app_a", null, null)))
+                .isEqualTo("2026-10-31T15:00:00Z 2026-11-30T15:00:00Z 11 22 11 | m 11 22 11 | by PLATFORM 11 22 11");
     }
 
     /** A window without uses reports nothing used, at no cost, and no model. */
