@@ -51,6 +51,7 @@ import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
+import java.net.URL;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpRequest.BodyPublishers;
@@ -88,9 +89,11 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.web.servlet.DispatcherServlet;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 @Testcontainers
@@ -1246,6 +1249,69 @@ class ApiRoleTest {
         assertThat(output.getErr().lines().filter(line -> line.startsWith("Startup refused: "))).hasSize(4)
                 .allSatisfy(line -> assertThat(line).isEqualTo("Startup refused: OTEL_EXPORTER_OTLP_ENDPOINT must be an http or "
                         + "https URL with a host, such as http://127.0.0.1:4318"));
+    }
+
+    /**
+     * Point 56, S-6: Spring's own switch that lets it write a request's headers to its log, with the key or the token in
+     * Authorization, refuses startup, before the pool opens, however a start argument gives it and with every word that
+     * Spring reads as on. A word that Spring does not know is not off, so it refuses too. The message says why, how to turn
+     * it off, and which argument gave it.
+     */
+    @Test
+    void springsSwitchForRequestHeadersInTheLogRefusesStartupBeforeTheDatabase(CapturedOutput output) {
+        List<String> on = List.of("--spring.mvc.log-request-details=true", "--spring.mvc.log-request-details= ON ",
+                "--spring.mvc.log-request-details=yes", "--spring.mvc.log-request-details=1",
+                "--spring.mvc.log-request-details=\"false\"", "--spring.mvc.logRequestDetails=true",
+                "--spring.application.json={\"spring\":{\"mvc\":{\"log-request-details\":true}}}");
+        for (String given : on) {
+            assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.ANTHROPIC_ADDRESS_SETTING,
+                    TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING, given)).isEqualTo(EngineApplication.EXIT_FAILED);
+        }
+
+        assertThat(output.getErr().lines().filter(line -> line.startsWith("Startup refused: "))).containsExactlyElementsOf(on.stream()
+                .map(given -> "Startup refused: spring.mvc.log-request-details must be off: it lets Spring write the headers of "
+                        + "requests to the log, with the API keys and session tokens in them. Remove it, or set it to false without "
+                        + "quotes. It was given by \"" + given.substring(2, given.indexOf('=')) + "\" from property source "
+                        + "\"commandLineArgs\"").toList());
+    }
+
+    /** The same switch turned off, in every word that Spring reads so: only the wrong password refuses then. */
+    @Test
+    void springsSwitchForRequestHeadersInTheLogMayBeGivenAsOff(CapturedOutput output) {
+        List<String> off = List.of("false", "OFF", " no ", "0");
+        for (String word : off) {
+            assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.ANTHROPIC_ADDRESS_SETTING,
+                    TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING, "--spring.mvc.log-request-details=" + word))
+                    .isEqualTo(EngineApplication.EXIT_FAILED);
+        }
+
+        assertThat(output.getErr().lines().filter(line -> line.startsWith("Startup refused: "))).hasSize(off.size())
+                .allSatisfy(line -> assertThat(line).contains("password authentication failed"));
+    }
+
+    /**
+     * The switch the api refuses is the one that Spring reads: the web layer alone, which does not check it, has it on
+     * then. And it is the only one of its kind among the settings that the libraries of Spring here list. A Spring that
+     * names it anew, as Spring Boot 2.3 did, fails here, and the api's check must follow.
+     */
+    @Test
+    void theSwitchForRequestHeadersInTheLogIsTheOnlyOneSpringReads() throws IOException {
+        try (ConfigurableApplicationContext web = TestApi.start("--server.port=0", "--spring.mvc.log-request-details=true")) {
+            assertThat(web.getBean(DispatcherServlet.class).isEnableLoggingRequestDetails()).isTrue();
+        }
+        List<String> switches = new ArrayList<>();
+        for (URL settings : Collections.list(getClass().getClassLoader().getResources("META-INF/spring-configuration-metadata.json"))) {
+            try (InputStream list = settings.openStream()) {
+                for (JsonNode setting : JSON.readTree(list).path("properties")) {
+                    String name = setting.path("name").asString();
+                    // A setting deprecated as an error is one that Spring no longer reads.
+                    if (name.contains("request-details") && !setting.at("/deprecation/level").asString("").equals("error")) {
+                        switches.add(name);
+                    }
+                }
+            }
+        }
+        assertThat(switches).containsExactly(RoleSettings.LOG_REQUEST_DETAILS);
     }
 
     private static HttpRequest askOn(int apiPort, String key, String conversationId, String text, String accept) {

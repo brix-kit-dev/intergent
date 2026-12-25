@@ -1,10 +1,14 @@
 package aie.app;
 
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.stream.StreamSupport;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.context.properties.source.ConfigurationPropertyName;
+import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.env.Environment;
 
@@ -26,6 +30,8 @@ final class RoleSettings {
      * without one.
      */
     static final String OTLP_ENDPOINT = "otel.exporter.otlp.endpoint";
+    /** Spring's own switch that lets it write the headers of requests to its log (point 56); an api refuses it. */
+    static final String LOG_REQUEST_DETAILS = "spring.mvc.log-request-details";
 
     private final Environment environment;
 
@@ -56,6 +62,17 @@ final class RoleSettings {
     /** The environment variable an operator sets for a setting, such as ENGINE_SESSION_KEY for engine.session.key. */
     static String variable(String name) {
         return name.toUpperCase(Locale.ROOT).replace('.', '_');
+    }
+
+    /**
+     * Where a setting that is not missing was given, as Spring Boot tells it, never its value: the variable, the start
+     * argument, or the file and the line. Of several, it is the one that counts.
+     */
+    String origin(String name) {
+        ConfigurationPropertyName setting = ConfigurationPropertyName.of(name);
+        return StreamSupport.stream(ConfigurationPropertySources.get(environment).spliterator(), false)
+                .map(source -> source.getConfigurationProperty(setting)).filter(Objects::nonNull).findFirst()
+                .map(given -> String.valueOf(given.getOrigin())).orElseThrow();
     }
 
     @SpringBootConfiguration(proxyBeanMethods = false)

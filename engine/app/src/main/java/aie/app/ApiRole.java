@@ -48,6 +48,8 @@ import aie.ports.SecretPort;
 import aie.ports.TelemetryPort;
 import java.math.BigDecimal;
 import java.time.Clock;
+import java.util.Locale;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import org.slf4j.Logger;
@@ -68,6 +70,8 @@ class ApiRole {
     static final int POOL_SIZE = 10;
     /** How many model calls one tenant may have under way on an instance at once, without a setting (M3-6 decision 5). */
     static final int DEFAULT_TENANT_CALLS = 8;
+    /** The words that Spring reads as off for a switch of its own. */
+    private static final Set<String> OFF = Set.of("false", "off", "no", "0");
 
     static int run(String... args) {
         try {
@@ -83,6 +87,7 @@ class ApiRole {
     }
 
     /**
+     * Spring's switch that would put keys and tokens in the log is refused first (point 56).
      * The session keys, the audit's master key (M3-5-3), the default monthly budget (M3-6-2), the stream limit, the
      * tenant limit (M3-6-3) and the region pack are checked before the pool opens, so a missing or weak key, a budget or a
      * limit that is no number, or a pack that is missing or does not pass its checks (M3-1) never gets as far as the
@@ -118,6 +123,7 @@ class ApiRole {
 
     private static ConfigurableApplicationContext startWith(UnaryOperator<RegionPack> routes, String... args) {
         RoleSettings settings = RoleSettings.read(args);
+        refuseRequestHeadersInTheLog(settings);
         String address = settings.required(RoleSettings.DATABASE_URL);
         String password = settings.required(RoleSettings.APP_PASSWORD);
         SessionTokens sessionTokens = SessionKeys.tokens(settings, Clock.systemUTC());
@@ -198,6 +204,20 @@ class ApiRole {
             adapters.closeAfter(e);
             telemetry.close();
             throw e;
+        }
+    }
+
+    /**
+     * With spring.mvc.log-request-details on, Spring's own lines at TRACE hold every header of a request, so the key or
+     * the token in Authorization would be in the log as it came (S-6, point 56). Unless it is missing or one of Spring's
+     * words for off, startup is refused; a blank one is left to Spring, which refuses it too.
+     */
+    private static void refuseRequestHeadersInTheLog(RoleSettings settings) {
+        String given = settings.optional(RoleSettings.LOG_REQUEST_DETAILS).orElse("false");
+        if (!OFF.contains(given.strip().toLowerCase(Locale.ROOT))) {
+            throw new IllegalArgumentException(RoleSettings.LOG_REQUEST_DETAILS + " must be off: it lets Spring write the headers"
+                    + " of requests to the log, with the API keys and session tokens in them. Remove it, or set it to false without"
+                    + " quotes. It was given by " + settings.origin(RoleSettings.LOG_REQUEST_DETAILS));
         }
     }
 

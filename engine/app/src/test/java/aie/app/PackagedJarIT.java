@@ -97,6 +97,24 @@ class PackagedJarIT {
     }
 
     /**
+     * Point 56, S-6: Spring's switch that lets it write the headers of requests to the log, keys and tokens included,
+     * refuses startup in every form the environment can give it: the variable as Spring Boot names it, the one with an
+     * underscore for each dash, and SPRING_APPLICATION_JSON. The message names the variable that gave it.
+     */
+    @Test
+    void theJarRefusesSpringsSwitchForRequestHeadersInTheLogFromTheEnvironment() throws IOException, InterruptedException {
+        for (Map.Entry<String, String> given : Map.of("SPRING_MVC_LOGREQUESTDETAILS", "true", "SPRING_MVC_LOG_REQUEST_DETAILS", "true",
+                "SPRING_APPLICATION_JSON", "{\"spring.mvc.log-request-details\":true}").entrySet()) {
+            Ran refused = run(Map.ofEntries(given), "--role=api");
+
+            assertThat(refused.exitCode()).as(refused::describe).isEqualTo(EngineApplication.EXIT_FAILED);
+            assertThat(refused.started().err()).as(refused::describe).content(StandardCharsets.UTF_8)
+                    .contains("Startup refused: spring.mvc.log-request-details must be off: ",
+                            "It was given by System Environment Property \"" + given.getKey() + "\"");
+        }
+    }
+
+    /**
      * The api role passes its self-check, answers on its port, refuses a call without a key, and stops on SIGTERM. It runs
      * the jp pack, so the jar makes the adapters of OpenAI's models and of Claude, each with its library and what that
      * brings, Kotlin among them (M3-11-2, M3-9-3); nothing listens at the models' addresses, and nothing calls them.
