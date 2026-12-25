@@ -113,6 +113,18 @@ class BuildLogKeysTest {
                 .as(kind).isFalse());
     }
 
+    /** Point 113: the api's log masks every key of the engine's own that this script finds, server keys and site keys. */
+    @Test
+    void theApisLogMasksEveryKeyOfTheEnginesItFinds() {
+        for (String environment : ENVIRONMENTS) {
+            for (String cell : CELLS) {
+                for (String key : List.of(ApiKeys.issue(environment, cell), SiteKeys.issue(environment, cell))) {
+                    assertThat(found(RedactingEncoder.redacted("created " + key + "."))).as("%s, %s", environment, cell).isFalse();
+                }
+            }
+        }
+    }
+
     /** Words in a build's output that hold sk- but are no key, and the stand-ins too short to be one. */
     @Test
     void itLeavesWhatOnlyLooksLikeAModelKeyAlone() {

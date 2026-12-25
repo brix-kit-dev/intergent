@@ -1,12 +1,22 @@
 package aie.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import ch.qos.logback.classic.LoggerContext;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.Appender;
 import ch.qos.logback.core.OutputStreamAppender;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.slf4j.Logger;
@@ -85,6 +95,46 @@ class RedactingLoggingSystemTest {
     }
 
     /**
+     * Point 113, S-6: over HTTP/2, which is off unless an operator turns it on, Tomcat writes the name and the value of
+     * each header to lines of its own at TRACE, and quotes one it refuses with nothing turned on. No header reaches the
+     * log: neither the key, nor the same key as a user name in Basic, which no longer has its shape, nor a refused one.
+     */
+    @Test
+    void noHeaderReachesTheLogOverHttp2(CapturedOutput output) throws Exception {
+        String basic = "Basic " + Base64.getEncoder().encodeToString((TestApi.KEY + ":").getBytes(StandardCharsets.UTF_8));
+        List<String> loggers = List.of("org.apache");
+        int from;
+        try (ConfigurableApplicationContext api = TestApi.start("--server.port=0", "--server.http2.enabled=true");
+                HttpClient client = HttpClient.newHttpClient()) {
+            HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + TestApi.port(api)
+                    + "/v1/conversations/conv_1")).timeout(Duration.ofSeconds(30));
+            from = output.getOut().length();
+            LogLevels.trace(loggers);
+            // The first request asks Tomcat to change to HTTP/2, and the others come in its frames.
+            client.send(request.setHeader("Authorization", TestApi.AUTHORIZATION).build(), HttpResponse.BodyHandlers.ofString());
+            for (String authorization : List.of(TestApi.AUTHORIZATION, basic)) {
+                assertThat(client.send(request.setHeader("Authorization", authorization).build(), HttpResponse.BodyHandlers.ofString())
+                        .version()).isEqualTo(HttpClient.Version.HTTP_2);
+            }
+            // Tomcat takes no brackets in a query, and says so with another logger than over HTTP/1.1.
+            HttpRequest brackets = request.copy().uri(URI.create("http://127.0.0.1:" + TestApi.port(api) + "/v1/conversations?a=[b]")).build();
+            assertThat(client.send(brackets, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(400);
+            HttpRequest refused = request.setHeader("te", PlantedData.ROW).build();
+            assertThatThrownBy(() -> client.send(refused, HttpResponse.BodyHandlers.ofString())).isInstanceOf(IOException.class);
+        } finally {
+            LogLevels.back(loggers);
+        }
+
+        String logged = output.getOut().substring(from);
+        assertThat(Map.of("the key", TestApi.KEY, "the key's end", TestApi.KEY.substring(TestApi.KEY.length() - 20), "the key in Basic", basic,
+                        "the refused header", PlantedData.ROW)
+                .entrySet().stream().filter(part -> logged.contains(part.getValue())).map(Map.Entry::getKey).sorted())
+                .as("what reached the log").isEmpty();
+        assertThat(logged).contains(".http2.Http2UpgradeHandler ", "\norg.apache.coyote.http2.StreamException\n")
+                .containsPattern("\\.http2\\.StreamProcessor +: Error state \\[withheld\\] reported while processing request");
+    }
+
+    /**
      * Decision 2 of M3-7: with Spring Boot's JSON, each line is still one JSON object, masked like the text. Spring Boot
      * keeps the format it was given in a system property after its context has gone, so the test takes it back, or every
      * later context of the process would write JSON too.
@@ -97,13 +147,13 @@ class RedactingLoggingSystemTest {
             assertThat(json.isActive()).isTrue();
             int from = output.getOut().length();
 
-            LOG.warn("Asked from {}", PlantedData.PHONE, new IllegalStateException("Mail " + PlantedData.EMAIL,
-                    new RuntimeException("Card " + PlantedData.CARD)));
+            LOG.warn("Asked from {} with\n{}", PlantedData.PHONE, FakeModelKeys.anthropic(61), new IllegalStateException("Mail "
+                    + PlantedData.EMAIL, new RuntimeException("Card " + PlantedData.CARD)));
 
             List<String> lines = output.getOut().substring(from).lines().filter(line -> line.contains("Asked from")).toList();
             assertThat(lines).singleElement().satisfies(line -> {
                 assertThat(JSON.readTree(line).isObject()).isTrue();
-                assertThat(line).contains("Asked from [phone]", "Mail [email]", "Card [card]")
+                assertThat(line).contains("Asked from [phone] with\\nsk-ant-api03-<masked>", "Mail [email]", "Card [card]")
                         .doesNotContain(PlantedData.PHONE, PlantedData.EMAIL, PlantedData.CARD);
             });
         } finally {

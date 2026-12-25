@@ -9,6 +9,7 @@ import ch.qos.logback.classic.spi.LoggerContextVO;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Marker;
 import org.slf4j.event.KeyValuePair;
 
@@ -16,56 +17,66 @@ import org.slf4j.event.KeyValuePair;
  * A line of a sensitive call as it is written (blueprint 7.3, S-6, M3-7-2-2): its metadata, which is its time, level,
  * thread, logger, log context and markers, and of its text only what the engine itself says, which is IDs, names and
  * numbers. What any other library says, Spring, Tomcat or the driver, is withheld, since nothing holds that to IDs, and
- * an exception keeps its classes and its frames, never its messages ({@link ClassNamesOnly}). Every other line goes as it
- * came. The call's class is the one its log context carries (M3-7-2-1).
+ * an exception keeps its classes and its frames, never its messages ({@link ClassNamesOnly}). The call's class is the one
+ * its log context carries (M3-7-2-1).
+ *
+ * <p>Of a line about a request that Tomcat reads, what Tomcat quotes of the request goes, whatever the call's class
+ * ({@link TomcatQuotes}, point 113). Every other line goes as it came.
  */
 final class MetadataOnly implements ILoggingEvent {
 
-    /** What a sensitive line of another library says instead of its text. */
+    /** What a line says in place of a text, or of the part of it, that is not written. */
     static final String WITHHELD = "[withheld]";
     /** The loggers of the engine itself, whose lines say only IDs, names and numbers. */
     private static final String ENGINE = "aie.";
 
     private final ILoggingEvent event;
-    private final boolean engine;
-    private final IThrowableProxy throwable;
+    private final @Nullable String text;
+    private final @Nullable IThrowableProxy throwable;
 
-    private MetadataOnly(ILoggingEvent event) {
+    /** @param text what the line says instead of its own text, or null for a line that keeps that */
+    private MetadataOnly(ILoggingEvent event, @Nullable String text) {
         this.event = event;
-        this.engine = event.getLoggerName() != null && event.getLoggerName().startsWith(ENGINE);
+        this.text = text;
         this.throwable = event.getThrowableProxy() == null ? null : ClassNamesOnly.of(event.getThrowableProxy());
     }
 
-    /** The line as it is to be written: its metadata only when it belongs to a sensitive call, else the line as it came. */
+    /** The line as it is to be written, which is the line as it came unless one of the two rules above holds for it. */
     static ILoggingEvent of(ILoggingEvent event) {
+        String logger = event.getLoggerName();
         Map<String, String> context = event.getMDCPropertyMap();
-        boolean sensitive = context != null && DataClass.SENSITIVE.wireName().equals(context.get(LogContext.DATA_CLASS));
-        return sensitive ? new MetadataOnly(event) : event;
+        if (context != null && DataClass.SENSITIVE.wireName().equals(context.get(LogContext.DATA_CLASS))) {
+            return new MetadataOnly(event, logger != null && logger.startsWith(ENGINE) ? null : WITHHELD);
+        }
+        if (TomcatQuotes.readsRequests(logger)) {
+            return new MetadataOnly(event, TomcatQuotes.without(String.valueOf(event.getFormattedMessage())));
+        }
+        return TomcatQuotes.in(event.getThrowableProxy()) ? new MetadataOnly(event, null) : event;
     }
 
     @Override
     public String getMessage() {
-        return engine ? event.getMessage() : WITHHELD;
+        return text == null ? event.getMessage() : text;
     }
 
     @Override
     public Object[] getArgumentArray() {
-        return engine ? event.getArgumentArray() : null;
+        return text == null ? event.getArgumentArray() : null;
     }
 
     @Override
     public String getFormattedMessage() {
-        return engine ? event.getFormattedMessage() : WITHHELD;
+        return text == null ? event.getFormattedMessage() : text;
     }
 
     @Override
-    public IThrowableProxy getThrowableProxy() {
+    public @Nullable IThrowableProxy getThrowableProxy() {
         return throwable;
     }
 
     @Override
     public List<KeyValuePair> getKeyValuePairs() {
-        return engine ? event.getKeyValuePairs() : null;
+        return text == null ? event.getKeyValuePairs() : null;
     }
 
     @Override

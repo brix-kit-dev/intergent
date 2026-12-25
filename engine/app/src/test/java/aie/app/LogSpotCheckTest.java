@@ -1,6 +1,7 @@
 package aie.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import aie.adapters.storepg.PgRuntime;
 import aie.adapters.storepg.TestDatabase;
@@ -8,16 +9,24 @@ import aie.core.tenancy.api.Provisioning;
 import aie.core.tenancy.internal.DatabaseProvisioning;
 import aie.http.api.model.Conversation;
 import aie.http.api.model.Message;
+import aie.http.api.model.Session;
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -49,6 +58,14 @@ class LogSpotCheckTest {
     private static final String BODY_LOGGER = "org.springframework.web.servlet.mvc.method.annotation";
     /** Spring JDBC writes each value it binds to a statement here, at TRACE, such as a message's text. */
     private static final String VALUES_LOGGER = "org.springframework.jdbc.core.StatementCreatorUtils";
+    /** A line that Tomcat writes at TRACE each time it reads from a connection, so its lines are there to look at. */
+    private static final String TOMCAT_READS = "], Read direct from socket: [";
+    /**
+     * Tomcat's line about a request it cannot read, with its reason. A client that closes a connection it has done with
+     * leaves the same line with another one, an EOFException, at any time.
+     */
+    private static final Pattern NOT_READ =
+            Pattern.compile("Error parsing HTTP request header\n(?: Note: .*\n)?\njava\\.lang\\.IllegalArgumentException\n");
 
     @Container
     private static final PostgreSQLContainer DATABASE = TestDatabase.container();
@@ -105,6 +122,15 @@ class LogSpotCheckTest {
         return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
+    /** What the api answers to a request sent as it is, which no HTTP client would send. */
+    private static String raw(String request) throws IOException {
+        try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), port)) {
+            socket.setSoTimeout(5_000);
+            socket.getOutputStream().write(request.getBytes(StandardCharsets.ISO_8859_1));
+            return new String(socket.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+        }
+    }
+
     private static String placing(String modelKey) {
         return "{\"api_key\":\"" + modelKey + "\",\"attestation_version\":\"" + ModelKeysControllerTest.ATTESTATION_VERSION + "\"}";
     }
@@ -149,29 +175,25 @@ class LogSpotCheckTest {
      * declares sensitive leaves nothing of what was said in any line, neither as it was nor masked, and no key: Spring's
      * lines with bodies and arguments and Tomcat's line with the request as it came are not written, which come before
      * the call's class is known, and every line of other libraries after that is withheld (M3-7-2-2). It found Tomcat's
-     * line, with the key in Authorization and the body; should a later Spring or Tomcat write such a line in a new way,
-     * it finds that too.
+     * line, with the key in Authorization and the body.
      */
     @Test
     void aSensitiveCallsWordsReachNoLineWithSpringAndTomcatAtTrace(CapturedOutput output) throws Exception {
         String id = conversation("spot-check-trace");
-        LoggingSystem logging = LoggingSystem.get(getClass().getClassLoader());
+        List<String> loggers = List.of("org.springframework", "org.apache");
         int from = output.getOut().length();
-        logging.setLogLevel("org.springframework", LogLevel.TRACE);
-        logging.setLogLevel("org.apache", LogLevel.TRACE);
+        LogLevels.trace(loggers);
         HttpResponse<String> answered;
         try {
             answered = post("/v1/conversations/" + id + "/messages", "{\"text\":\"" + PlantedData.ROW + ": card " + PlantedData.CARD
                     + ", call " + PlantedData.PHONE + " or write to " + PlantedData.EMAIL + " [fake pieces=1 delay=1ms]\","
                     + "\"data_class\":\"sensitive\"}");
         } finally {
-            logging.setLogLevel("org.springframework", null);
-            logging.setLogLevel("org.apache", null);
+            LogLevels.back(loggers);
         }
 
         assertThat(answered.statusCode()).as(answered.body()).isEqualTo(200);
         String logged = output.getOut().substring(from);
-        assertThat(logged).contains(" TRACE ", "[sensitive] o.s.", MetadataOnly.WITHHELD);
         // The message as the rules mask it, whole: a single placeholder is no proof, since Tomcat's TRACE lines hold
         // numbers that pass for a card. A failure names what it found, never the value, so a key cannot reach the build's log.
         Map<String, String> words = Map.of("the marker", PlantedData.ROW, "the phone", PlantedData.PHONE, "the email",
@@ -179,6 +201,7 @@ class LogSpotCheckTest {
                 "the key", key);
         assertThat(words.entrySet().stream().filter(word -> logged.contains(word.getValue())).map(Map.Entry::getKey).sorted())
                 .as("what reached the log").isEmpty();
+        assertThat(logged).contains(" TRACE ", TOMCAT_READS, "[sensitive] o.s.", MetadataOnly.WITHHELD);
     }
 
     /**
@@ -196,11 +219,10 @@ class LogSpotCheckTest {
                 "the key in a broken body", FakeModelKeys.anthropic(45), "the key Anthropic refused",
                 FakeModelKeys.anthropic("refused", 46), "the key Anthropic failed on", FakeModelKeys.anthropic("failing", 47),
                 "the key Anthropic limited", FakeModelKeys.anthropic("limited", 48));
-        LoggingSystem logging = LoggingSystem.get(getClass().getClassLoader());
         List<String> loggers = List.of("org.springframework", "org.apache", "aie", "com.anthropic", "okhttp3");
         List<Integer> statuses = new ArrayList<>();
         int from = output.getOut().length();
-        loggers.forEach(logger -> logging.setLogLevel(logger, LogLevel.TRACE));
+        LogLevels.trace(loggers);
         try {
             statuses.add(modelKeys("PUT", "/v1/model-keys/anthropic", placing(keys.get("the first key"))).statusCode());
             statuses.add(modelKeys("PUT", "/v1/model-keys/anthropic", placing(keys.get("the second key"))).statusCode());
@@ -214,16 +236,126 @@ class LogSpotCheckTest {
             statuses.add(modelKeys("GET", "/v1/model-keys", null).statusCode());
             statuses.add(modelKeys("DELETE", "/v1/model-keys/anthropic", null).statusCode());
         } finally {
-            loggers.forEach(logger -> logging.setLogLevel(logger, null));
+            LogLevels.back(loggers);
         }
 
         assertThat(statuses).containsExactly(200, 200, 422, 422, 400, 422, 503, 503, 200, 204);
         String logged = output.getOut().substring(from);
-        assertThat(logged).contains(" TRACE ", "tenancy_model_keys", "The provider anthropic took the key",
-                "The provider anthropic refused the key", "The provider anthropic said nothing about the key");
         assertThat(keys.entrySet().stream().filter(each -> logged.contains(each.getValue())).map(Map.Entry::getKey).sorted())
                 .as("what reached the log").isEmpty();
         assertThat(logged.contains("-<masked>")).as("a masked key reached the log").isFalse();
+        assertThat(logged).contains(" TRACE ", TOMCAT_READS, "tenancy_model_keys", "The provider anthropic took the key",
+                "The provider anthropic refused the key", "The provider anthropic said nothing about the key");
+    }
+
+    /**
+     * Point 113, S-6: Tomcat refuses a request it cannot read before the engine sees it, or while the engine reads it, and
+     * with nothing turned on quoted it in the log. Now no line holds a header or a body of one, with every logger at TRACE
+     * either: a key or a token with a carriage return behind it, as from a file with the line ends of Windows, or a space
+     * before the colon; a key broken in two, which no longer has its shape, also where the line break before the header is
+     * missing; the rest of a body longer than its Content-Length, which Tomcat reads as the next request; what stands
+     * behind a body sent in chunks; the cookies of the site the engine is part of; and an encoding there is none of. The
+     * lines still say what was wrong. A failure names what it found, never the value.
+     */
+    @Test
+    void aRequestTomcatCannotReadLeavesNothingOfItselfInTheLog(CapturedOutput output) throws Exception {
+        HttpResponse<String> session = post("/v1/sessions", "{\"external_user_id\":\"spot-check-unreadable\"}");
+        assertThat(session.statusCode()).isEqualTo(201);
+        String token = JSON.readValue(session.body(), Session.class).getToken();
+        int middle = key.length() - 20;
+        String half = "Authorization: Bearer " + key.substring(0, middle);
+        String rest = key.substring(middle);
+        String start = "GET /v1/conversations/conv_1 HTTP/1.1\r\nHost: x\r\n";
+        String end = "\r\nConnection: close\r\n\r\n";
+        List<String> unreadable = List.of(start + "Authorization: Bearer " + key + "\r" + end, start + "Authorization : Bearer " + key + end,
+                start + "Authorization: Bearer " + token + "\r" + end, start + half + "\r" + rest + end, start + half + "\r\n" + rest + end,
+                start + "Content-Length: 2\r\n\r\n{}{\"text\":\"" + PlantedData.ROW + "-body\"} \r\n\r\n");
+        List<String> loggers = List.of("org.springframework", "org.apache", "aie");
+        int from = output.getOut().length();
+        // Tomcat writes the first such line at INFO, and those of the next 24 hours at DEBUG.
+        LogLevels.trace(loggers);
+        try {
+            for (String request : unreadable) {
+                assertThat(raw(request)).contains("HTTP/1.1 400 ");
+            }
+            assertThat(raw("GET /v1/conversations/conv_1 HTTP/1.1\r\nHost: x\r\n " + half + "\r\n " + rest + end)).startsWith("HTTP/1.1 400 ");
+            assertThat(raw("POST /v1/anonymous-sessions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked"
+                    + end + "2\r\n{}\r\n0\r\n" + PlantedData.ROW + "-trailer no header\r\n\r\n")).startsWith("HTTP/1.1 400 ");
+            assertThat(raw(start + "Cookie: a={\"n\":\"" + PlantedData.ROW + "-cookie\"}; JSESSIONID=" + PlantedData.ROW + "-session" + end))
+                    .startsWith("HTTP/1.1 401 ");
+            assertThat(raw(start + "Transfer-Encoding: " + PlantedData.ROW + "-encoding" + end)).startsWith("HTTP/1.1 501 ");
+        } finally {
+            LogLevels.back(loggers);
+        }
+
+        String logged = output.getOut().substring(from);
+        assertThat(Map.of("the key's first half", key.substring(middle - 20, middle), "the key's second half", rest,
+                        "the token's claims", token.split("\\.")[1], "the token's signature", token.split("\\.")[2],
+                        "the body", PlantedData.ROW + "-body", "the trailer", PlantedData.ROW + "-trailer", "the cookie",
+                        PlantedData.ROW + "-cookie", "the session's cookie", PlantedData.ROW + "-session", "the encoding",
+                        PlantedData.ROW + "-encoding")
+                .entrySet().stream().filter(part -> logged.contains(part.getValue())).map(Map.Entry::getKey).sorted())
+                .as("what reached the log").isEmpty();
+        assertThat(NOT_READ.matcher(logged).results()).hasSize(unreadable.size());
+        assertThat(logged).contains("\njava.lang.IllegalArgumentException\n\tat org.apache.tomcat.util.http.parser.HttpHeaderParser.skipLine(",
+                "\njava.lang.IllegalArgumentException\n\tat org.apache.coyote.http11.Http11InputBuffer.parseRequestLine(",
+                "The host [withheld] is not valid", "\norg.apache.coyote.BadRequestException\n\tat org.apache.coyote.http11.filters.",
+                "A cookie header was received [withheld] that contained an invalid cookie", "unsupported transfer encoding [withheld]");
+    }
+
+    /**
+     * M3-7-2-3 and point 113, S-6: with every logger of Spring, Tomcat and the engine at TRACE, no line repeats what was
+     * sent or answered: a body with a class of data there is none of, a type there is none of, what Tomcat says of a form
+     * and of the end of a body it cannot read, which Spring repeats, and the messages of a conversation, a sensitive one
+     * among them, which Spring writes whole when the one who asked for them has hung up. The lines still tell a request's
+     * address, what handled it, its status, and by the classes of the exceptions why it was refused. A failure names what it
+     * found, never the value.
+     */
+    @Test
+    void whatWasSentOrAnsweredIsRepeatedInNoLineWithEverythingAtTrace(CapturedOutput output) throws Exception {
+        String messages = "/v1/conversations/" + conversation("spot-check-repeated") + "/messages";
+        assertThat(post(messages, "{\"text\":\"" + PlantedData.ROW + "-stored [fake pieces=1 delay=1ms]\",\"data_class\":\"sensitive\"}")
+                .statusCode()).isEqualTo(200);
+        String asked = " HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer " + key + "\r\n";
+        String form = "a=%zz" + PlantedData.ROW + "-form";
+        List<String> loggers = List.of("org.springframework", "org.apache", "aie");
+        int from = output.getOut().length();
+        LogLevels.trace(loggers);
+        try {
+            assertThat(post(messages, "{\"text\":\"Hi\",\"data_class\":\"" + PlantedData.ROW + "-body\"}").statusCode()).isEqualTo(400);
+            assertThat(raw("POST " + messages + asked + "Content-Type: " + PlantedData.ROW + "-type\r\nContent-Length: 2\r\n\r\n{}"))
+                    .startsWith("HTTP/1.1 415 ");
+            // The line break lets Tomcat, but not Spring, take the body for a form.
+            assertThat(raw("POST /v1/conversations HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Type:\r\n"
+                    + " application/x-www-form-urlencoded\r\nContent-Length: " + form.length() + "\r\n\r\n" + form)).startsWith("HTTP/1.1 401 ");
+            assertThat(raw("POST /v1/conversations" + asked + "Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n"
+                    + PlantedData.ROW + "-trailer no header\r\n\r\n")).startsWith("HTTP/1.1 400 ");
+            try (Connection migration = TestDatabase.admin(DATABASE); Statement lock = migration.createStatement()) {
+                migration.setAutoCommit(false);
+                lock.execute("LOCK TABLE engine.conversation_messages IN ACCESS EXCLUSIVE MODE");
+                try (Socket reader = new Socket(InetAddress.getLoopbackAddress(), port)) {
+                    // So that it closes at once, with a reset.
+                    reader.setSoLinger(true, 0);
+                    reader.getOutputStream().write(("GET " + messages + asked + "\r\n").getBytes(StandardCharsets.ISO_8859_1));
+                    // From here on the engine works on the answer, which it cannot read before the lock is gone.
+                    await().pollInterval(Duration.ofMillis(20)).until(() -> output.getOut().indexOf("GET \"" + messages + "\"", from) > 0);
+                }
+                migration.rollback();
+            }
+            await().until(() -> output.getOut().indexOf("Completed 200 OK", from) > 0);
+        } finally {
+            LogLevels.back(loggers);
+        }
+
+        String logged = output.getOut().substring(from);
+        assertThat(Stream.of("-body", "-type", "-form", "-trailer", "-stored").filter(part -> logged.contains(PlantedData.ROW + part)))
+                .as("what reached the log").isEmpty();
+        assertThat(logged).contains(TOMCAT_READS, "GET \"" + messages + "\", parameters={}", "Mapped to aie.http.",
+                "Using @ExceptionHandler aie.http.ProblemAdvice#", "Completed 400 BAD_REQUEST", "Completed 415 UNSUPPORTED_MEDIA_TYPE",
+                "Refused with 400: org.springframework.http.converter.HttpMessageNotReadableException, caused by tools.jackson.databind.exc.",
+                "Refused with 415: org.springframework.web.HttpMediaTypeNotSupportedException\n",
+                // The one who hung up was gone before the answer was written.
+                "Error state [withheld] reported while processing request\n\njava.io.IOException\n");
     }
 
     /**

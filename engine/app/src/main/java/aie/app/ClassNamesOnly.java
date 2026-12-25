@@ -6,9 +6,10 @@ import ch.qos.logback.classic.spi.ThrowableProxy;
 import java.util.Arrays;
 
 /**
- * An exception as a line of a sensitive call shows it (blueprint 7.3, M3-7-2-2): the names of its classes and its frames,
- * down its causes and suppressed ones, and none of its messages, which may quote what someone said. The frames are code,
- * not content, and they are what a fix needs.
+ * An exception as a line of a sensitive call shows it (blueprint 7.3, M3-7-2-2), and as any line shows one that quotes a
+ * request (point 113, {@link TomcatQuotes}): the names of its classes and its frames, down its causes and suppressed ones,
+ * and none of its messages, which may quote what someone said. The frames are code, not content, and they are what a fix
+ * needs.
  *
  * <p>It is a ThrowableProxy, and its throwable a stand-in that prints the same way, because Spring Boot's JSON takes the
  * throwable of a ThrowableProxy and prints that one when a stack trace printer is set.

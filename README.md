@@ -1324,16 +1324,24 @@ ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_K
   - **引擎自己的 ID 不遮（M3-7-3-1）：** 追踪号（32 位十六进制）和 `req_`、`msg_` 这类带前缀的 ID 原样写出，只遮 ID 以外的部分。追踪号是随机的，里面偶尔有一串像电话的数字，大约每 50 个有 1 个，遮了就对不上它的请求了。卡号和电话都比这些 ID 短，也没有前缀，不会被当成 ID 跳过。
   - **规则总会漏掉一些：** 比如被截断的邮箱认不出来。所以 `sensitive` 的行另有一道（下一条），日志的访问权限也还要另外做。
   - **厂商的密钥（第 53-2-2 点）：** 在这些规则之前，先把像 Anthropic、OpenAI 密钥的字符串遮成 `sk-ant-api03-<masked>` 这样，只留它是哪一种。样子和 `verify.sh` 查构建输出的一样，`BuildLogKeysTest` 查着两边对得上。引擎不写应用的模型密钥，这是第二道。
+  - **引擎自己的密钥和令牌（第 113 点）：** 服务端密钥、站点密钥和会话令牌也在这一步里遮，写成 `aie_live_jp1_<masked>`、`eyJ<masked>`，只留它是哪一种。引擎不写它们，Tomcat 引用的请求原文也不写（见下面），这是第二道。
 - **`sensitive` 的行只留元数据（M3-7-2-2，蓝图 7.3）：** 一行日志属于一次 `sensitive` 的调用时（看第三个方括号，即日志上下文里的等级，M3-7-2-1），写出前先换成只有元数据的样子，然后照样过上面那道遮盖：
   - **引擎自己写的行：** 照写。引擎的行只写号、名字和数字，不写谁说了什么；唯一会引用内容的是模型的失败原因，`sensitive` 时网关只写失败的类别。
   - **别的库写的行**（Spring、Tomcat、数据库驱动等，日志名不以 `aie.` 开头）：只留时间、级别、线程、日志名和日志上下文，内容写成 `[withheld]`，因为管不住它们写什么。
   - **异常：** 只写类名和代码位置，原因链和被抑制的异常也一样，不写说明。说明可能引用内容，比如数据库报错里的约束名和 SQL；代码位置不含内容，排查时用得上。文本、JSON，以及配了堆栈打印器的 JSON（`logging.structured.json.stacktrace.*`）都这样。
   - **别的等级不变：** `public`、`internal` 照写，`personal` 照上面的规则遮盖。
-- **写出请求和回答内容的库日志一律不写（M3-7-2-3）：** 这些行在引擎知道等级之前就写了（等级就写在请求正文里），或者写的是读消息、读历史的回答，里面有各种等级的消息。所以不管等级，一律不写：
-  - **Spring：** DEBUG、TRACE 下它读到的请求正文（`Read "..." to [...]`，DEBUG 写前 100 个字，TRACE 全写）、它写出的回答正文（`Writing [...]`，它的 HTTP 客户端也这样写），以及控制器拿到的参数（`Arguments: ...`）。请求头只有在 `spring.mvc.log-request-details` 打开时才写，那时 `api` 拒绝启动（第 56 点）。
-  - **Tomcat：** 它收到的原始请求（`Received [...]`），每个请求头都在里面，包括 `Authorization` 里的密钥，还有整个请求正文。Tomcat 用它自己的 trace 级别写这一行，所以要把它的日志开到 TRACE 才会写，写出来显示成 DEBUG。这一行是 M3-7-2-3 的抽检发现的。
-  - **怎么做到：** `aie.app.ContentLines` 是 Logback 的过滤器，挡下 `org.springframework.web.` 下面以那三种开头的行，和 `org.apache.coyote.` 下面以 `Received [` 开头的行。`RedactingLoggingSystem` 每次设置好日志以后加上它，只加一个。
-  - **它们别的调试行照写：** 比如 Spring 的“请求完成”、选了哪种格式，Tomcat 的连接状态。要看一条消息的内容，用请求号到数据库查。
+- **Tomcat 引用的请求原文一律不写（第 113 点）：** 请求格式不对时，Tomcat 自己就拒绝了，默认就把原文写进日志：写坏的请求头（比如密钥是从 Windows 换行的文件里读的，末尾多一个回车）、宿主网站的 cookie（引擎和网站用同一个域名时）、正文后面多出来的部分。断开的密钥认不出样子，遮不住，所以不管日志开到哪一级，原文都不写：
+  - **Tomcat 读请求时写的行：** 它自己的话是固定的，值都放在方括号里，所以从第一个方括号到最后一个，整段换成 `[withheld]`，比如 `The host [withheld] is not valid`；异常只写类名和代码位置。这样的行来自 `org.apache.coyote`、`org.apache.catalina.connector`、`org.apache.tomcat.util.http` 和 `org.apache.tomcat.util.buf`，HTTP/2 的也在里面。
+  - **别人记下的 Tomcat 异常：** 比如引擎的“请求失败”，只要是 Tomcat 读请求时抛的，也只写类名和代码位置。
+  - **看出错在哪：** 看异常下面第一个代码位置：`HttpHeaderParser` 是请求头不对，`parseRequestLine` 是第一行（方法、网址或协议）不对，`MimeHeaders` 是请求头太多，`Http11InputBuffer.fill` 或 `parseHeaders` 是太大：下一个位置是 `parseRequestLine` 时，是网址太长，否则是请求头太大。是哪个请求头，要到发请求的那一边查。开到 DEBUG 时，同一句话下面如果是 `java.io.EOFException`，只是客户端关掉了用完的连接，请求没有不对。
+  - **照写的：** Tomcat 说自己设置的行，比如端口被占用；JVM 自己抛的，比如内存不够。网址也照写：打开调试日志时，Spring 和 Tomcat 会写方法、路径和查询串，所以密钥和令牌从不放在网址里（M2-12 第 4 项）。
+  - `aie.app.TomcatQuotes` 做这件事。它靠两件事，`TomcatQuotesTest` 在现用的 Tomcat 里查着，升级以后有一件变了就失败：这几个包的文本把值都放在方括号里；会在 INFO 记下用户发来的东西的，只有 `Http11Processor`、`AbstractProcessor`、`Cookie` 和 `Http2UpgradeHandler` 四个类。`AbstractProcessor` 的行写在它的子类名下：HTTP/1.1 是 `Http11Processor`，HTTP/2 是 `StreamProcessor`。
+- **INFO 以下，Spring 的网页部分和 Tomcat 只写认得的几种行（M3-7-2-3，第 113 点）：** 日志开到 DEBUG 或 TRACE 时，它们会用很多种行写出请求和回答：正文、请求头、控制器拿到的参数，还有引用了这些的异常说明。按等级挡不住：这些行在引擎知道等级之前就写了（等级就写在请求正文里），或者写的是读消息的回答，里面有各种等级的消息。一种一种地挡总会漏掉几种，所以反过来，只写认得的、不含内容的，别的一律不写，以后的版本多出来的也一样（只有 Tomcat 管连接的那个包例外，见下面）：
+  - **Spring**（`org.springframework.web`、`org.springframework.http`）：请求的方法和网址（`GET "/v1/..."`）、由哪个方法处理（`Mapped to ...`）、出错时由哪个方法回答（`Using @ExceptionHandler ...`）、最后的状态（`Completed ...`、`Exiting ...`）。请求头只有在 `spring.mvc.log-request-details` 打开时才写，那时 `api` 拒绝启动（第 56 点）。请求为什么被拒，看引擎自己的一行（`aie.http.ProblemAdvice`，DEBUG）：状态和异常的类名，不带说明，比如 `Refused with 400: ...HttpMessageNotReadableException, caused by ...`。
+  - **Tomcat**（`org.apache`）：连接和 TLS 的行（`org.apache.tomcat.util.net`，整个包照写，以后的版本多出来的也会写；现在只有字节数、连接和 TLS 的名字），和说请求哪里不对的行，值都去掉。后一种来自四个日志名：`Http11Processor`、`StreamProcessor`、`Http2UpgradeHandler` 和 `Cookie`。它们第一次写在 INFO，之后 24 小时写在 DEBUG。前两个是每个处理请求的对象各算各的，所以同一种错一天里会在 INFO 出现很多次，但不是每次都在；要数次数，得开到 DEBUG。
+  - **INFO 和以上照写，** 只有一种不写：打开 `spring.mvc.log-resolved-exception` 以后，Spring 在 WARN 写它回答过的异常（`Resolved [...]`），说明里可能有正文。
+  - **怎么做到：** `aie.app.ContentLines` 是 Logback 的过滤器。`RedactingLoggingSystem` 每次设置好日志以后加上它，只加一个。
+  - **别的库不在这条里：** 比如 Spring JDBC 和 PostgreSQL 驱动在 TRACE 会写参数的值，由前面两条管：个人信息遮盖，`sensitive` 的调用不写内容。要看一条消息的内容，用请求号到数据库查。
 - **日志格式（M3-7 第 2 项）：** 默认还是现在的文本。部署时设 `LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs`，就是 Spring Boot 自带的 JSON 格式（Elastic Common Schema），一行一个 JSON，正式环境用它，满足蓝图 13.1 的“结构化”。脱敏照样生效。
 - **抽检（`S-6` 的“测试加抽检”）：** `LogSpotCheckTest` 在真实的 `api` 和数据库上，把专门埋下的个人信息（`PlantedData`：一个电话、一个邮箱、一个卡号）和一个非个人信息的标记送进会写日志的路：
   - 打开 Spring JDBC 记录参数值的日志（TRACE，`StatementCreatorUtils`），用那个电话当外部用户号建会话，再发一条带着电话、邮箱和卡号的消息，日志里只有 `[phone]`、`[email]`、`[card]`。同时打开 Spring MVC 记录正文的日志，这样的行一行都没有（M3-7-2-3）；
@@ -1341,7 +1349,9 @@ ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_K
   - 让模拟模型读不懂消息里的方括号而失败，回答带 `model_failed`。网关的警告写出模型的失败原因，原因引用了方括号里的电话，但只是 `[phone]`：发给模型之前已经遮盖（M3-4-2），写日志之前又遮一次，单靠哪一层都挡得住。消息的其余部分，包括旁边的邮箱、卡号和那个标记，都不在日志里；
   - 把 Spring、Tomcat 和引擎的日志都开到 TRACE，放一把模型密钥、换一把、放一个 OAuth 令牌和一个 JWT（都是 422）、发一个读不了的正文、查、删（第 53-2-2 点）：哪一行都没有这些密钥，遮盖过的也没有，因为没有一行写过它们；
   - 同样的消息声明为 `sensitive`，模型同样失败，再让数据库拒绝一条声明为 `sensitive` 的问题（M3-7-2-2）：网关那一行只写 `REJECTED`，报错那一行只有异常的类名，日志里既没有原样的电话、邮箱、卡号和那个标记，也没有遮盖后的 `[phone]` 这些；
-  - 把 Spring 和 Tomcat 的日志全开到 TRACE（`org.springframework`、`org.apache`），再发一条声明为 `sensitive` 的同样的消息（M3-7-2-3）：日志里有 TRACE 的行，也有 `[withheld]` 的行，但既没有原样的、也没有遮盖后的电话、邮箱、卡号和那个标记，也没有密钥。以后升级时，如果 Spring 或 Tomcat 用新的方式写出内容，这条抽检会发现。
+  - 把 Spring 和 Tomcat 的日志全开到 TRACE（`org.springframework`、`org.apache`），再发一条声明为 `sensitive` 的同样的消息（M3-7-2-3）：日志里有 TRACE 的行，也有 `[withheld]` 的行，但既没有原样的、也没有遮盖后的电话、邮箱、卡号和那个标记，也没有密钥；
+  - 日志同样全开，再发十种 Tomcat 读不了的请求（第 113 点）：多一个回车、断成两截的密钥、被并进 Host 的请求头、写坏的 cookie、正文后面多出来的部分等等，日志里写了哪里不对，但没有请求头和正文的原文。HTTP/2 的在 `RedactingLoggingSystemTest` 里；
+  - 日志同样全开，再走几条 Spring 会抄下内容的路（第 113 点）：等级写错的正文、不存在的类型、Spring 认不出而 Tomcat 认得的表单、结尾写坏的正文，还有要读消息、没等到就断开的客户端，那些消息里有一条 `sensitive` 的。日志里有网址、处理的方法和状态，没有内容。
 - **整个构建的日志也查：** `verify.sh`（CI 也跑它）在构建日志里找这些埋下的值，找到一个就让构建失败，即使构建本来就失败了；只报行数，不打印内容。它找的样式写在 `verify.sh` 的 `planted=`，`BuildLogPlantedTest` 核对它和 `PlantedData` 一致。
 
 **跨域预检：** 浏览器从宿主的网页调用引擎时，要先发 `OPTIONS` 预检请求，问能不能跨域。回答预检的有两类：`/v1/anonymous-sessions`，浏览器还没有令牌时只调它；以及收会话令牌的浏览器接口（M2-12-4）。只给服务端的接口不回答预检，因为服务端不发预检：这样的请求和普通请求一样要密钥，得到 401。
@@ -1376,7 +1386,7 @@ ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_K
 
 - **怎么查：** `aie_` 开头的当密钥：先看格式，格式不对就不查数据库。格式对的，按 SHA-256 哈希调用系统函数 `tenancy_find_api_key`，找到租户和应用。之后的处理都在这个租户的事务里做。别的都当会话令牌，只验签名和有效期，不查库（蓝图 7.6）。
 - **调用方：** `/v1` 的处理代码从请求属性 `aie.http.caller` 读调用方，里面有密钥号、租户号和应用号。
-- **密钥和令牌不进日志：** 不管对不对，请求成功还是失败，日志里都没有它们。
+- **密钥和令牌不进日志：** 不管对不对，请求成功还是失败，日志里都没有它们。格式不对、引擎还没看到就被 Tomcat 拒绝的请求也一样（第 113 点），见“日志脱敏”。
 - **不需要密钥：** `/healthz` 和 `/v1` 以外的路径。
 
 **会话令牌（`S-10`）：** 浏览器拿着宿主后端换来的令牌（`POST /v1/sessions`）或匿名令牌（`POST /v1/anonymous-sessions`）调用引擎。令牌写明了租户、应用和终端用户，所以不能代别的租户操作，带 `On-Behalf-Of` 回答 403。

@@ -16,7 +16,8 @@ import java.util.regex.Pattern;
  * with its causes, and any field of a pattern or of a structured format alike, whoever logged it. It reads the bytes in
  * the charset they were written in, so other text keeps its form, and when it finds nothing it writes them unchanged.
  *
- * <p>A line of a sensitive call goes to the appender's encoder as its metadata only (M3-7-2-2, {@link MetadataOnly}).
+ * <p>A line of a sensitive call goes to the appender's encoder as its metadata only (M3-7-2-2, {@link MetadataOnly}), and
+ * a line about a request that Tomcat read without what Tomcat quotes of it (point 113, {@link TomcatQuotes}).
  *
  * <p>The engine's IDs in a line stay as they are (M3-7-3-1): a trace ID, 32 hexadecimal digits, and an ID such as req_
  * or msg_ with its 26 characters. A run of digits inside one can look like a telephone number, and masked, the ID would
@@ -24,16 +25,21 @@ import java.util.regex.Pattern;
  * prefix.
  *
  * <p>A model provider's key that an application placed is masked after its kind, such as sk-ant-api03-, before anything
- * else is looked at (point 53-2-2, S-6): nothing logs one, and should anything ever do, the line still holds none.
+ * else is looked at (point 53-2-2, S-6): nothing logs one, and should anything ever do, the line still holds none. So are
+ * the engine's own server keys, site keys and session tokens (point 113), should a library log one with the headers of a
+ * request.
  */
 final class RedactingEncoder extends ContextAwareBase implements Encoder<ILoggingEvent> {
 
     private static final RuleRedaction RULES = new RuleRedaction();
     /**
      * A model provider's key, in the shape verify.sh looks for in a build's log, which BuildLogKeysTest holds to every
-     * kind of key the providers make. Its kind stays, so a line still says which kind of key was there.
+     * kind of key the providers make, also behind a line break or a control character as JSON writes it, whose last letter
+     * would pass for the start of a word; a server key or a site key of the engine's, of any length; and a session token,
+     * which starts as every JWT does. The start of each stays, so a line still says which kind it was.
      */
-    private static final Pattern MODEL_KEY = Pattern.compile("\\b(sk-(?:[a-z]+[0-9]*-){0,2})[A-Za-z0-9_-]{20,}");
+    private static final Pattern SECRETS = Pattern.compile("(?:\\b|(?<=\\\\[bfnrt])|(?<=\\\\u[0-9A-Fa-f]{4}))"
+            + "(sk-(?:[a-z]+[0-9]*-){0,2})[A-Za-z0-9_-]{20,}|(aie_(?:site_)?(?:live|test)_[a-z0-9]{1,8}_)[0-9A-Za-z]+|(eyJ)[A-Za-z0-9_.-]{10,}");
     /** The engine's IDs, which the rules leave alone: trace IDs, and IDs with a prefix and a ULID. */
     private static final Pattern IDS = Pattern.compile(
             "(?<![0-9A-Za-z])(?:[0-9a-f]{32}|[a-z]{2,8}_[0-9A-HJKMNP-TV-Z]{26})(?![0-9A-Za-z])");
@@ -60,9 +66,9 @@ final class RedactingEncoder extends ContextAwareBase implements Encoder<ILoggin
         return charset;
     }
 
-    /** A text with its model keys and personal data masked, and the engine's IDs in it as they were. */
+    /** A text with its keys, session tokens and personal data masked, and the engine's IDs in it as they were. */
     static String redacted(String text) {
-        String keyless = MODEL_KEY.matcher(text).replaceAll("$1<masked>");
+        String keyless = SECRETS.matcher(text).replaceAll("$1$2$3<masked>");
         Matcher ids = IDS.matcher(keyless);
         StringBuilder masked = new StringBuilder(keyless.length());
         int from = 0;

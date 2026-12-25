@@ -34,7 +34,7 @@ class ProblemAdvice extends ResponseEntityExceptionHandler {
         }
         // On a 404 Spring's detail only talks about static resources, which mean nothing to a caller.
         String detail = status.value() == HttpStatus.NOT_FOUND.value() ? null : detail(failure, body);
-        return Problems.response(status.value(), detail, headers);
+        return logged(failure, Problems.response(status.value(), detail, headers));
     }
 
     /**
@@ -46,10 +46,19 @@ class ProblemAdvice extends ResponseEntityExceptionHandler {
     protected @Nullable ResponseEntity<Object> handleHttpMessageNotReadable(
             HttpMessageNotReadableException failure, HttpHeaders headers, HttpStatusCode status, WebRequest request) {
         BodyLimitFilter.Refused refused = BodyLimitFilter.refused(failure);
-        if (refused != null) {
-            return refused.problem(headers);
-        }
-        return Problems.response(status.value(), UnreadableBodies.detail(failure.getCause()), headers);
+        return logged(failure, refused != null ? refused.problem(headers)
+                : Problems.response(status.value(), UnreadableBodies.detail(failure.getCause()), headers));
+    }
+
+    /**
+     * Says at DEBUG why a request was refused, by the classes of the exceptions alone: their messages quote the request, so
+     * Spring's own line, which holds them, never reaches the log (point 113).
+     */
+    private static ResponseEntity<Object> logged(Exception failure, ResponseEntity<Object> answer) {
+        Throwable cause = failure.getCause();
+        LOG.debug("Refused with {}: {}{}", answer.getStatusCode().value(), failure.getClass().getName(),
+                cause == null ? "" : ", caused by " + cause.getClass().getName());
+        return answer;
     }
 
     /** Spring writes these for the caller, so they say what is wrong with the request and nothing about the engine. */

@@ -29,7 +29,7 @@ import org.springframework.util.ClassUtils;
  * them through a {@link RedactingEncoder} around its own encoder. That holds for the text pattern and for the
  * structured formats Spring Boot writes JSON in, and for every logger. Its {@link Factory} comes first in the app's
  * {@code META-INF/spring.factories}, so every Spring context of the process uses it: every role, and every test of the
- * app that starts one. The libraries' lines with what was sent or answered are not written at all ({@link ContentLines}).
+ * app that starts one. Lines of libraries that could hold what was sent or answered are not written at all ({@link ContentLines}).
  */
 public class RedactingLoggingSystem extends LogbackLoggingSystem {
 
@@ -52,7 +52,7 @@ public class RedactingLoggingSystem extends LogbackLoggingSystem {
     }
 
     /**
-     * Adds the filter that keeps the libraries' lines with what was sent or answered from being written (M3-7-2-3), once.
+     * Adds the filter that keeps libraries' lines that could hold what was sent or answered from being written (M3-7-2-3), once.
      * Setting the loggers up again takes the filters away, so it comes back each time.
      */
     static void dropContentLines() {

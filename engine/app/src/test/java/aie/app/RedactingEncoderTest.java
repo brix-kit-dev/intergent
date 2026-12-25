@@ -2,6 +2,8 @@ package aie.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import aie.core.tenancy.api.ApiKeys;
+import aie.core.tenancy.api.SiteKeys;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.LoggerContext;
 import ch.qos.logback.classic.encoder.PatternLayoutEncoder;
@@ -12,6 +14,7 @@ import ch.qos.logback.core.LayoutBase;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -124,6 +127,12 @@ class RedactingEncoderTest {
             assertThat(line.contains(key)).as("the key is in the line").isFalse();
             assertThat(line).startsWith("Placed sk-").endsWith("-<masked>\"}").contains(" for ten_01M7YY1PBACFPRW1AVJ5VG4S9M: ");
         }
+        // As Spring Boot's JSON writes a line break or a control character, whose last letter stands right before the key.
+        for (String escaped : List.of("\\n", "\\t", "\\u000B")) {
+            String line = RedactingEncoder.redacted("{\"message\":\"Placed" + escaped + FakeModelKeys.anthropic(6) + "\"}");
+
+            assertThat(line.equals("{\"message\":\"Placed" + escaped + "sk-ant-api03-<masked>\"}")).as("masked behind %s", escaped).isTrue();
+        }
         assertThat(RedactingEncoder.redacted("Placed " + FakeModelKeys.anthropic(4) + ".")).isEqualTo("Placed sk-ant-api03-<masked>.");
         assertThat(RedactingEncoder.redacted("Placed " + FakeModelKeys.openAiLegacy(5) + ".")).isEqualTo("Placed sk-<masked>.");
     }
@@ -133,6 +142,37 @@ class RedactingEncoderTest {
     void whatOnlyLooksLikeAModelKeyStays() {
         for (String text : List.of("task-scheduler-thread-pool-executor-1", "disk-space-health-indicator-auto-configuration",
                 "sk-ant-api03-<masked>", "sk-proj-short")) {
+            assertThat(RedactingEncoder.redacted(text)).isEqualTo(text);
+        }
+    }
+
+    /**
+     * Point 113, S-6: a server key, a site key and a session token are masked wherever in the line they are, whatever
+     * stands around them, such as the 0x09 that Tomcat writes for a tab, and with a character missing too. What tells the
+     * kind of key stays, with its environment and its cell. No failure here prints one.
+     */
+    @Test
+    void theEnginesKeysAndTokensAreMasked() {
+        Map<String, String> masked = Map.of(ApiKeys.issue("live", "jp1"), "aie_live_jp1_<masked>",
+                ApiKeys.issue("test", "cell0001"), "aie_test_cell0001_<masked>", SiteKeys.issue("live", "a"), "aie_site_live_a_<masked>",
+                TestApi.sessionToken("eu_1"), "eyJ<masked>");
+        masked.forEach((secret, shown) -> {
+            for (String written : List.of(secret, secret.substring(0, secret.length() - 1))) {
+                for (String around : List.of("Bearer %s", "[Authorization:Bearer0x09%s]", "{\"token\":\"%s\"}", "%s, then %s", "key=%s&more")) {
+                    String line = RedactingEncoder.redacted(around.replace("%s", written));
+
+                    assertThat(line.equals(around.replace("%s", shown))).as("%s in %s, of %d characters", shown, around, written.length())
+                            .isTrue();
+                }
+            }
+        });
+    }
+
+    /** What looks like a key or a token of the engine's and is none stays as it is. */
+    @Test
+    void whatOnlyLooksLikeAKeyOfTheEnginesStays() {
+        for (String text : List.of("aie.app.ApiRole", "aie_postgres", "aie_live_jp1_<masked>", "eyJ<masked>", "eyJ",
+                "key_01M7YY1PBACFPRW1AVJ5VG4S9M")) {
             assertThat(RedactingEncoder.redacted(text)).isEqualTo(text);
         }
     }
