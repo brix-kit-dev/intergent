@@ -696,8 +696,8 @@ class ConversationController implements ConversationsApi, StreamsApi {
      */
     private static ErrorResponseException tenantFull() {
         ErrorResponseException full = new ErrorResponseException(HttpStatus.TOO_MANY_REQUESTS, ProblemDetail.forStatusAndDetail(
-                HttpStatus.TOO_MANY_REQUESTS, "The tenant has as many answers under way as it may have at once, so try again after"
-                        + " Retry-After"), null);
+                HttpStatus.TOO_MANY_REQUESTS, "The tenant has as many questions and answers under way as it may have at once, so"
+                        + " try again after Retry-After"), null);
         full.getHeaders().set(HttpHeaders.RETRY_AFTER, Long.toString(RETRY_AFTER.toSeconds()));
         return full;
     }

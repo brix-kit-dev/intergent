@@ -274,15 +274,16 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     }
 
     /**
-     * Refuses a call from inside a transaction first, because a check may come to call a service. The budget comes before
-     * the text, the tenant's with the platform or the application's own for its own keys (point 53-6-1), so whoever has
-     * spent it gets no check of its text either; that is noted in the log, by the tenant, the month and the sums. A blocked text is noted in the log by its rule and task, never by its words, and
-     * so is it in the audit. Before its text is checked, the call takes one of the tenant's places among the calls under
-     * way here, which its receipt holds (M3-6-3); without a free place it gets none, and the log notes the tenant and its
-     * limit. So no more texts of one tenant wait to be checked than it may have calls, however many it sends, and they are
-     * checked one at a time (point 100). A blocked text gives the place back at once, and so does a check that fails. The
-     * receipt keeps the span current here, the request's, so that the call's span is its child wherever the call runs
-     * (M3-7-3-2).
+     * Refuses a call from inside a transaction first, because a check may come to call a service. Then the call takes one
+     * of the tenant's places among the calls under way here, which its receipt holds (M3-6-3); without a free place it gets
+     * none, and the log notes the tenant and its limit. So no more texts of one tenant read the database here (point 55-3)
+     * or wait to be checked, one at a time (point 100), than it may have calls, however many it sends. A text that gets no
+     * receipt gives the place back, whatever refused it, a blocked one once the audit has it, and so does a read or a check
+     * that fails. The budget comes before the text, the tenant's with the platform or the application's own for its own keys
+     * (point 53-6-1), so whoever has spent it gets no check of its text either; that is noted in the log, by the tenant, the
+     * month and the sums. A blocked text is noted in the log by its rule and task, never by its words, and so is it in the
+     * audit. The receipt keeps the span current here, the request's, so that the call's span is its child wherever the call
+     * runs (M3-7-3-2).
      */
     @Override
     public InputCheck checkInput(Caller caller, String task, String text) {
@@ -298,17 +299,17 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         if (text == null) {
             throw new IllegalArgumentException("The input check needs the text the end user said");
         }
-        boolean ownKeys = paysWithItsOwnKeys(caller);
-        if (!allowsACall(caller, ownKeys, null)) {
-            return new OverBudget();
-        }
         if (!hold(caller.tenantId())) {
-            LOG.info("The tenant {} has {} model call(s) under way here, as many as it may have at once, so its text gets"
-                    + " no receipt now", caller.tenantId(), tenantCalls);
+            LOG.info("The tenant {} has {} question(s) and model call(s) under way here, as many as it may have at once, so"
+                    + " its text gets no receipt now", caller.tenantId(), tenantCalls);
             return new TooManyCalls();
         }
         Receipt receipt = null;
         try {
+            boolean ownKeys = paysWithItsOwnKeys(caller);
+            if (!allowsACall(caller, ownKeys, null)) {
+                return new OverBudget();
+            }
             return switch (inTurn(caller.tenantId(), () -> checks.input(task, text))) {
                 case Checks.Passed passed ->
                         receipt = new Receipt(this, caller, task, text, passed.dataClass(), ownKeys, telemetry.traceparent());
@@ -352,8 +353,9 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         Receipt question = (Receipt) request.question();
         String tenantId = question.caller.tenantId();
         if (!question.kept.compareAndSet(true, false) && !hold(tenantId)) {
-            throw new IllegalStateException("The tenant " + tenantId + " has " + tenantCalls + " model call(s) under way here, as"
-                    + " many as it may have at once, so a later call with this receipt waits until one of them ends (M3-6-3)");
+            throw new IllegalStateException("The tenant " + tenantId + " has " + tenantCalls + " question(s) and model call(s)"
+                    + " under way here, as many as it may have at once, so a later call with this receipt waits until one of"
+                    + " them ends (M3-6-3)");
         }
         try {
             return answer(request, output, route, question);
@@ -841,8 +843,8 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
             throw new IllegalArgumentException("No model here takes a tenant's key for the provider " + provider);
         }
         if (!hold(tenantId)) {
-            LOG.info("The tenant {} has {} model call(s) under way here, as many as it may have at once, so its key for {} is"
-                    + " not checked now", tenantId, tenantCalls, provider);
+            LOG.info("The tenant {} has {} question(s) and model call(s) under way here, as many as it may have at once, so"
+                    + " its key for {} is not checked now", tenantId, tenantCalls, provider);
             return new TooManyCalls();
         }
         try {

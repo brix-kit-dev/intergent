@@ -24,18 +24,18 @@ public interface Gateway {
      * caller. A blocked text is added to the audit, by its rule and never by its words (M3-5-1); one that passes is not, as
      * the entry before its model call tells of it.
      *
-     * <p>The budget comes first (M3-6-2): once the tenant has spent its monthly limit for the calls the platform pays for,
-     * or, when the caller's application calls models with its own keys, once that application has spent its own monthly
-     * limit for those (point 53-6-1), no text is checked, and the answer is {@link OverBudget}. Every model call needs a
-     * receipt from here, so none goes around these limits (T-4).
-     *
      * <p>Every model call holds one of the tenant's places among the calls under way on this instance while it is under
-     * way (M3-6-3). The check takes the place of the first call, and the receipt keeps it, so a tenant that holds all of
-     * its places gets {@link TooManyCalls}, and no receipt, before its text is checked or anything is stored. A tenant's
-     * texts are checked one at a time, so that however long one takes, the other tenants' do not wait for all of them
-     * (point 100). A text that is blocked gives the place back. A caller
-     * that asks no model with a receipt after all gives it back ({@link Checked#release}). So no model call goes around
-     * the limit either (T-4).
+     * way (M3-6-3). The check takes the place of the first call before anything else, and the receipt keeps it, so a tenant
+     * that holds all of its places gets {@link TooManyCalls}, and no receipt, before anything is read for it (point 55-3),
+     * its text is checked or anything is stored. A tenant's texts are checked one at a time, so that however long one takes,
+     * the other tenants' do not wait for all of them (point 100). A text that gets no receipt gives the place back. A caller
+     * that asks no model with a receipt after all gives it back ({@link Checked#release}). So no model call goes around the
+     * limit (T-4).
+     *
+     * <p>The budget comes next, before the text (M3-6-2): once the tenant has spent its monthly limit for the calls the
+     * platform pays for, or, when the caller's application calls models with its own keys, once that application has spent
+     * its own monthly limit for those (point 53-6-1), no text is checked, and the answer is {@link OverBudget}. Every model
+     * call needs a receipt from here, so none goes around these limits either (T-4).
      *
      * @param caller who the text is checked for, as the audit names them
      * @throws IllegalArgumentException for a caller who is missing or not complete, a task that no route answers, or a

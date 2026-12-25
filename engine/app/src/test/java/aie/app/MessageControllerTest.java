@@ -250,8 +250,8 @@ class MessageControllerTest {
         HttpResponse<String> response = send("{\"text\":\"Hi\"}");
 
         Problem problem = problem(response, 429, "rate_limited");
-        assertThat(problem.getDetail()).isEqualTo("The tenant has as many answers under way as it may have at once, so try again"
-                + " after Retry-After");
+        assertThat(problem.getDetail()).isEqualTo("The tenant has as many questions and answers under way as it may have at"
+                + " once, so try again after Retry-After");
         assertThat(response.headers().firstValue("Retry-After")).contains("5");
     }
 

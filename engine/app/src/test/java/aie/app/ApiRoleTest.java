@@ -1182,8 +1182,8 @@ class ApiRoleTest {
                 assertThat(refused.headers().firstValue("Retry-After")).contains("5");
                 Problem problem = JSON.readValue(refused.body(), Problem.class);
                 assertThat(problem.getCode()).isEqualTo("rate_limited");
-                assertThat(problem.getDetail()).isEqualTo("The tenant has as many answers under way as it may have at once, so try"
-                        + " again after Retry-After");
+                assertThat(problem.getDetail()).isEqualTo("The tenant has as many questions and answers under way as it may have"
+                        + " at once, so try again after Retry-After");
             }
             assertThat(otherTenant.statusCode()).isEqualTo(200);
             assertThat(JSON.readValue(otherTenant.body(), Message.class).getStatus()).isEqualTo("completed");

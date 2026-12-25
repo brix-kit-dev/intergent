@@ -585,8 +585,34 @@ class RoutingGatewayTest {
 
         assertThat(events).containsExactly("input chat One", "input chat Two", "input chat Mine", "input chat Three");
         assertThat(audited).isEmpty();
-        assertThat(output).contains("The tenant ten_a has 2 model call(s) under way here, as many as it may have at once, so its"
-                + " text gets no receipt now").doesNotContain("the secret words");
+        assertThat(output).contains("The tenant ten_a has 2 question(s) and model call(s) under way here, as many as it may have at"
+                + " once, so its text gets no receipt now").doesNotContain("the secret words");
+    }
+
+    /**
+     * Point 55-3: the place comes before the budget, so a tenant that holds all of its places has nothing read for the texts
+     * it goes on sending: they get TooManyCalls, though its budget is spent by then. Once a place is free, the spent budget
+     * shows, and each text that it refuses gives back the place it took, and no other: one more text fits, not two.
+     */
+    @Test
+    void aTenantWithoutAFreePlaceHasNoBudgetRead() {
+        Gateway gateway = limited(2, DONE, noting());
+        Checked first = checked(gateway, "chat", "One");
+        checked(gateway, "chat", "Two");
+        budgetStanding = new Budgets.Standing(YearMonth.of(2026, 12), BigDecimal.ONE, true, BigDecimal.ONE);
+        budgetsAsked.clear();
+
+        assertThat(gateway.checkInput(CALLER, "chat", "Three")).isEqualTo(new Gateway.TooManyCalls());
+        assertThat(budgetsAsked).isEmpty();
+        first.release();
+        for (int text = 0; text < 3; text++) {
+            assertThat(gateway.checkInput(CALLER, "chat", "Four")).as("text " + text).isEqualTo(new Gateway.OverBudget());
+        }
+        budgetStanding = new Budgets.Standing(YearMonth.of(2026, 12), BigDecimal.TWO, true, BigDecimal.ONE);
+        assertThat(gateway.checkInput(CALLER, "chat", "Five")).isInstanceOf(Checked.class);
+        assertThat(gateway.checkInput(CALLER, "chat", "Six")).isEqualTo(new Gateway.TooManyCalls());
+
+        assertThat(events).containsExactly("input chat One", "input chat Two", "input chat Five");
     }
 
     /** M3-6-3: a call gives its place back when it ends, however it ends: completed, cancelled, failed or stopped. */
@@ -809,8 +835,8 @@ class RoutingGatewayTest {
         Checked other = checked(gateway, "chat", "Other");
 
         assertThatThrownBy(() -> answer(gateway, request)).isInstanceOf(IllegalStateException.class)
-                .hasMessage("The tenant ten_a has 1 model call(s) under way here, as many as it may have at once, so a later call"
-                        + " with this receipt waits until one of them ends (M3-6-3)");
+                .hasMessage("The tenant ten_a has 1 question(s) and model call(s) under way here, as many as it may have at once,"
+                        + " so a later call with this receipt waits until one of them ends (M3-6-3)");
 
         assertThat(calls).hasSize(2);
         other.release();

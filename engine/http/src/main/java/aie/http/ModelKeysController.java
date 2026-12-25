@@ -288,8 +288,8 @@ class ModelKeysController implements ModelKeysApi {
         private static final long serialVersionUID = 1L;
 
         TenantFull() {
-            super("The tenant has as many model calls under way as it may have at once, so the key was not checked or "
-                    + "placed. Place it again after Retry-After", null, false, false);
+            super("The tenant has as many questions and model calls under way as it may have at once, so the key was not"
+                    + " checked or placed. Place it again after Retry-After", null, false, false);
         }
     }
 }

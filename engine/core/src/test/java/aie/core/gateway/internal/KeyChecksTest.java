@@ -333,8 +333,8 @@ class KeyChecksTest {
                         + " rate_limit_error, and asked to wait 23 s",
                 "The provider anthropic said nothing about the key that an application of the tenant ten_a brings:"
                         + " HttpTimeoutException" + System.lineSeparator(),
-                "The tenant ten_a has 1 model call(s) under way here, as many as it may have at once, so its key for anthropic"
-                        + " is not checked now");
+                "The tenant ten_a has 1 question(s) and model call(s) under way here, as many as it may have at once, so its key"
+                        + " for anthropic is not checked now");
         assertThat(output.getAll()).doesNotContain(KEY).doesNotContain("tenanttenant");
     }
 }

@@ -508,8 +508,8 @@ class ModelKeysControllerTest {
 
         Problem problem = problem(limited, 429);
         assertThat(problem.getCode()).isEqualTo("rate_limited");
-        assertThat(problem.getDetail()).isEqualTo("The tenant has as many model calls under way as it may have at once, so "
-                + "the key was not checked or placed. Place it again after Retry-After");
+        assertThat(problem.getDetail()).isEqualTo("The tenant has as many questions and model calls under way as it may have"
+                + " at once, so the key was not checked or placed. Place it again after Retry-After");
         assertThat(limited.headers().allValues("Retry-After")).containsExactly("5");
         assertThat(TestApi.MODEL_KEYS.calls).isEmpty();
         assertThat(page(list("")).getData()).isEmpty();

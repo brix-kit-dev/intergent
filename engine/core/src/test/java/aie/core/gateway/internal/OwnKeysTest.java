@@ -1015,11 +1015,31 @@ class OwnKeysTest {
     }
 
     /**
-     * Point 53-6-1: a question whose keys in use, or whose application's own limit, cannot be read at the check fails with
-     * what went wrong, before it takes a place among the tenant's calls, as one whose budget cannot be read does.
+     * Point 55-3: a tenant that holds all of its places has nothing read for the texts it goes on sending, not even whether
+     * its application has keys of its own: however many it sends while the database is slow, no more of them wait for it here
+     * than the tenant has places.
      */
     @Test
-    void aCheckThatCannotReadTheKeysInUseOrTheOwnLimitTakesNoPlace() {
+    void aTenantWithoutAFreePlaceHasNoKeysRead() {
+        place(ANTHROPIC, KEY, KEY_ID);
+        Gateway gateway = gateway(answering(), route(PLATFORMS, CLAUDE), 1);
+        Checked first = (Checked) gateway.checkInput(CALLER, TASK, "Hello");
+        unreadableInUse = new IllegalStateException("The keys in use are not to be read");
+
+        assertThat(gateway.checkInput(CALLER, TASK, "Hello again")).isEqualTo(new Gateway.TooManyCalls());
+
+        assertThat(budgetsAsked).containsExactly("own keys of ten_a/app_a");
+        unreadableInUse = null;
+        first.release();
+        assertThat(gateway.checkInput(CALLER, TASK, "Hello again")).isInstanceOf(Checked.class);
+    }
+
+    /**
+     * Point 53-6-1: a question whose keys in use, or whose application's own limit, cannot be read at the check fails with
+     * what went wrong, and gives back the place it took among the tenant's calls (point 55-3).
+     */
+    @Test
+    void aCheckThatCannotReadTheKeysInUseOrTheOwnLimitGivesItsPlaceBack() {
         Gateway gateway = gateway(answering(), route(PLATFORMS, CLAUDE), 1);
         unreadableInUse = new IllegalStateException("The keys in use cannot be read");
         assertThatThrownBy(() -> gateway.checkInput(CALLER, TASK, "Hello")).isSameAs(unreadableInUse);
@@ -1030,7 +1050,7 @@ class OwnKeysTest {
         assertThatThrownBy(() -> gateway.checkInput(CALLER, TASK, "Hello")).isSameAs(unreadableBudget);
         unreadableBudget = null;
 
-        assertThat(gateway.checkInput(CALLER, TASK, "Hello")).as("no place was taken").isInstanceOf(Checked.class);
+        assertThat(gateway.checkInput(CALLER, TASK, "Hello")).as("the tenant's one place is free").isInstanceOf(Checked.class);
         assertThat(budgetsAsked).containsExactly("own keys of ten_a/app_a", "own keys of ten_a/app_a");
     }
 
