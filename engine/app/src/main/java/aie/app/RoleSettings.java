@@ -1,5 +1,6 @@
 package aie.app;
 
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
@@ -9,6 +10,7 @@ import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.context.properties.source.ConfigurationPropertyName;
 import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
+import org.springframework.boot.logging.LoggingSystem;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.env.Environment;
 
@@ -33,18 +35,43 @@ final class RoleSettings {
     /** Spring's own switch that lets it write the headers of requests to its log (point 56); an api refuses it. */
     static final String LOG_REQUEST_DETAILS = "spring.mvc.log-request-details";
 
+    /** Spring Boot's setting for a log configuration of the operator's own (point 114); every role refuses it. */
+    private static final String LOG_CONFIG = "logging.config";
+    /** The JVM's options that set up another log, for Spring Boot or for a library that logs; every role refuses them too. */
+    private static final List<String> LOG_OPTIONS = List.of(LoggingSystem.SYSTEM_PROPERTY, "logback.configurationFile", "slf4j.provider",
+            "org.apache.commons.logging.Log", "org.apache.commons.logging.LogFactory", "java.util.logging.config.class",
+            "java.util.logging.config.file", "java.util.logging.manager");
+    private static final String NO_OTHER_LOG = " must not be given: lines could reach a log with the keys and the personal data in"
+            + " them. LOGGING_LEVEL_..., LOGGING_FILE_NAME and LOGGING_STRUCTURED_FORMAT_CONSOLE set up the log.";
+
     private final Environment environment;
 
     private RoleSettings(Environment environment) {
         this.environment = environment;
     }
 
+    /**
+     * Refuses the JVM's options that set up another log than {@link RedactingLoggingSystem}, by name: its lines go round the
+     * masking, and nobody is told (S-6, point 114). It comes first of all, before anything can log or read such an option.
+     */
+    static void refuseAnotherLog() {
+        List<String> options = LOG_OPTIONS.stream().filter(option -> System.getProperty(option) != null).map("-D"::concat).toList();
+        if (!options.isEmpty()) {
+            throw new IllegalArgumentException(String.join(", ", options) + NO_OTHER_LOG);
+        }
+    }
+
+    /** Refuses a log configuration of the operator's own too, by where it was given (point 114). */
     static RoleSettings read(String... args) {
         try (ConfigurableApplicationContext context = new SpringApplicationBuilder(Empty.class)
                 .web(WebApplicationType.NONE)
                 .logStartupInfo(false)
                 .run(args)) {
-            return new RoleSettings(context.getEnvironment());
+            RoleSettings settings = new RoleSettings(context.getEnvironment());
+            if (settings.optional(LOG_CONFIG).isPresent()) {
+                throw new IllegalArgumentException(LOG_CONFIG + NO_OTHER_LOG + " It was given by " + settings.origin(LOG_CONFIG));
+            }
+            return settings;
         }
     }
 

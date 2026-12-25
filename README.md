@@ -275,6 +275,10 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 
 **日志格式（M3-7-1）：** 默认是文本。正式环境加 `LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs`，一行一个 JSON。两种格式写出之前都脱敏，见“接口约定”里的“日志脱敏”。
 
+**自带的日志配置（第 114 点）：** 日志只用这几种设置来配：级别（`LOGGING_LEVEL_...`）、写到文件（`LOGGING_FILE_NAME`，多大换一个、留几天用 `LOGGING_LOGBACK_ROLLINGPOLICY_...`）和格式。自带一份配置会让日志绕过脱敏，密钥和个人信息原样写出去，而且没有提示，比如 Logback 里常见的 `AsyncAppender`。所以给了下面任何一个，每个角色都拒绝启动，报错里写明是哪几个：`LOGGING_CONFIG`（`logging.config`），以及 JVM 的选项 `-Dorg.springframework.boot.logging.LoggingSystem`、`-Dlogback.configurationFile`、`-Dslf4j.provider`、`-Dorg.apache.commons.logging.Log`、`-Dorg.apache.commons.logging.LogFactory`、`-Djava.util.logging.config.class`、`-Djava.util.logging.config.file` 和 `-Djava.util.logging.manager`。最后两个，单独安装的 Tomcat 的启动脚本里就有，照搬它的参数时要去掉。类路径上的 `logback.xml` 和 JRE 自己的 `conf/logging.properties` 不妨碍启动，但里面写的输出一行日志也收不到，最多建出一个空文件。
+
+**不经过脱敏的三样（第 114 点）：** 引擎拦不住，有真实数据的环境不要用。一是 JDK 的调试开关 `-Djavax.net.debug`：值里有 `all` 或 `plaintext`，就把加密连接里的明文直接写到标准错误，包括模型密钥和访客说的话。二是 Tomcat 的访问日志（`SERVER_TOMCAT_ACCESSLOG_ENABLED`）：它自己写文件，网址原样写进去，格式里再加请求头，密钥也写进去；谁在访问，看前面代理的日志。三是会收日志的 Java agent，比如 OpenTelemetry 的：它在脱敏之前就把日志拿走，要用就关掉它收日志的功能。
+
 **Spring 写请求头的开关（第 56 点）：** Spring 自带一个开关 `SPRING_MVC_LOGREQUESTDETAILS`（`spring.mvc.log-request-details`），默认关着。打开它、再把 Spring 的日志开到 TRACE，每个请求的请求头就会写进日志，包括 `Authorization` 里的密钥和令牌。所以它开着时，`api` 在连数据库之前就拒绝启动，退出码 1，报错里写明原因、怎么关、是从哪里给的。去掉它，或者设成 `false`，就能启动。
 
 **连接池：** `api` 持有一个连接池，最多 10 条连接。请求跑在虚拟线程上，同时进来的请求再多，数据库连接也不会超过 10 条，多出来的事务排队，最多等 2 秒。每个租户各排一队（下级租户也各算一个），队里先来先得，空出来的连接先给正在用的最少的那一队，所以一个租户发再多请求，也只排在自己的后面（第 112 点）。没有别人在等时，一个租户可以用满 10 条，后来的要等其中一条做完。带密钥的请求都要先查密钥，那时还不知道是哪个租户，所以查密钥的事务先拿连接，合起来最多先拿一半，另一半留给租户；查服务端密钥、站点密钥、下级租户的又各排一队。同一种密钥不管真假都在一队里先来先得，所以有人大量发请求时，同一种的别人会慢下来，几千个同时来还会等过 2 秒，要靠前面的代理按来源限制（第 92 点）。等锁的事务不占着连接，见下面的表，所以一张表被锁住时，用不到它的请求还能做，等它的请求很多时会慢一些。停机、停下剩下的回答以后，改成不分租户、先来先得：那时没有新请求了，在途的回答要尽快收尾。租户号只在一个事务里有效，同一条连接上的下一个事务不带租户。`api` 停止时关掉所有连接；启动失败时也一样，比如端口被占用。

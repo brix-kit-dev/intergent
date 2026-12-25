@@ -115,6 +115,30 @@ class PackagedJarIT {
     }
 
     /**
+     * Point 114, S-6: with a log that something else than the engine sets up, given by the environment, no role starts, and the
+     * message names what gave it: a configuration of the operator's own; or the java.util.logging that a Tomcat of its own
+     * starts with, whose class is in the jar, and a class for Spring's log that is not, which reading a command line would load.
+     */
+    @Test
+    void theJarRefusesALogThatSomethingElseSetsUp() throws IOException, InterruptedException {
+        Map<Map<String, String>, String> refusals = Map.of(
+                Map.of("LOGGING_CONFIG", "file:/nowhere/logback.xml"), "It was given by System Environment Property \"LOGGING_CONFIG\"",
+                Map.of("JAVA_TOOL_OPTIONS", "-Djava.util.logging.manager=org.apache.juli.ClassLoaderLogManager"
+                        + " -Dorg.apache.commons.logging.LogFactory=none.Such"),
+                ": -Dorg.apache.commons.logging.LogFactory, -Djava.util.logging.manager must not be given: ");
+        for (Map.Entry<Map<String, String>, String> given : refusals.entrySet()) {
+            for (String role : List.of("--role=api", "--role=migrate", "--role=admin create-tenant")) {
+                Ran refused = run(given.getKey(), role.split(" "));
+
+                assertThat(refused.exitCode()).as(refused::describe).isEqualTo(EngineApplication.EXIT_FAILED);
+                assertThat(refused.started().err()).as(refused::describe).content(StandardCharsets.UTF_8)
+                        .contains(" must not be given: lines could reach a log with the keys and the personal data in them.", given.getValue())
+                        .doesNotContain("Exception");
+            }
+        }
+    }
+
+    /**
      * The api role passes its self-check, answers on its port, refuses a call without a key, and stops on SIGTERM. It runs
      * the jp pack, so the jar makes the adapters of OpenAI's models and of Claude, each with its library and what that
      * brings, Kotlin among them (M3-11-2, M3-9-3); nothing listens at the models' addresses, and nothing calls them.

@@ -24,6 +24,12 @@ public final class EngineApplication {
     /** On this Java, such as 25. What the JDK reads as its first virtual thread starts is set before anything else. */
     static int launch(String[] args, int java) {
         CarrierThreads.allowEnough(java);
+        try {
+            RoleSettings.refuseAnotherLog();
+        } catch (IllegalArgumentException e) {
+            System.err.println("Startup refused: " + e.getMessage());
+            return EXIT_FAILED;
+        }
         EngineRole role;
         try {
             role = EngineRole.parse(args);
