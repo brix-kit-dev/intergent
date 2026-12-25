@@ -108,7 +108,7 @@ class PgDatabaseTest {
     }
 
     private static List<String> systemBodies() {
-        return database.inSystemTx(PgDatabaseTest::bodies);
+        return database.inSystemTx("a test", PgDatabaseTest::bodies);
     }
 
     private static String settingOf(String tenant) {
@@ -116,7 +116,7 @@ class PgDatabaseTest {
     }
 
     private static String systemSetting() {
-        return database.inSystemTx(PgDatabaseTest::tenantSetting);
+        return database.inSystemTx("a test", PgDatabaseTest::tenantSetting);
     }
 
     @Test
@@ -209,9 +209,9 @@ class PgDatabaseTest {
     void aTransactionDoesNotNest() {
         assertThatThrownBy(() -> database.inTenantTx(TENANT_A, outer -> database.inTenantTx(TENANT_B, inner -> 1)))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("nest");
-        assertThatThrownBy(() -> database.inTenantTx(TENANT_A, outer -> database.inSystemTx(inner -> 1)))
+        assertThatThrownBy(() -> database.inTenantTx(TENANT_A, outer -> database.inSystemTx("a test", inner -> 1)))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("nest");
-        assertThatThrownBy(() -> database.inSystemTx(outer -> database.inTenantTx(TENANT_B, inner -> 1)))
+        assertThatThrownBy(() -> database.inSystemTx("a test", outer -> database.inTenantTx(TENANT_B, inner -> 1)))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("nest");
     }
 
@@ -229,7 +229,7 @@ class PgDatabaseTest {
     void insideTxTellsWhetherTheThreadIsInATransaction() {
         boolean before = database.insideTx();
         boolean inTenantTx = database.inTenantTx(TENANT_A, tx -> database.insideTx());
-        boolean inSystemTx = database.inSystemTx(tx -> database.insideTx());
+        boolean inSystemTx = database.inSystemTx("a test", tx -> database.insideTx());
         boolean after = database.insideTx();
 
         assertThat(before).isFalse();
@@ -249,7 +249,7 @@ class PgDatabaseTest {
         assertThatThrownBy(() -> database.inTenantTx(TENANT_A, tx -> tx.update("NOT SQL"))).isInstanceOf(DatabaseException.class);
         assertThat(database.insideTx()).isFalse();
 
-        assertThatThrownBy(() -> database.inSystemTx(outer -> database.inTenantTx(TENANT_B, inner -> 1)))
+        assertThatThrownBy(() -> database.inSystemTx("a test", outer -> database.inTenantTx(TENANT_B, inner -> 1)))
                 .isInstanceOf(IllegalStateException.class);
         assertThat(database.insideTx()).isFalse();
     }
@@ -356,7 +356,7 @@ class PgDatabaseTest {
     @ParameterizedTest
     @CsvSource({"smallint, -32768, 32767", "integer, -2147483648, 2147483647", "bigint, -9223372036854775808, 9223372036854775807"})
     void everyWholeNumberTypeReadsToItsLimits(String type, long lowest, long highest) {
-        List<Long> values = database.inSystemTx(tx -> tx.query(
+        List<Long> values = database.inSystemTx("a test", tx -> tx.query(
                 "SELECT CAST(? AS " + type + ") AS lowest, CAST(? AS " + type + ") AS highest",
                 row -> List.of(row.number("lowest"), row.number("highest")), lowest, highest).get(0));
 
@@ -366,7 +366,7 @@ class PgDatabaseTest {
     @ParameterizedTest
     @ValueSource(strings = {"smallint", "integer", "bigint"})
     void aNullOfAnyWholeNumberTypeFails(String type) {
-        assertThatThrownBy(() -> database.inSystemTx(tx -> tx.query("SELECT CAST(NULL AS " + type + ") AS n", row -> row.number("n"))))
+        assertThatThrownBy(() -> database.inSystemTx("a test", tx -> tx.query("SELECT CAST(NULL AS " + type + ") AS n", row -> row.number("n"))))
                 .isInstanceOf(IllegalStateException.class).hasMessage("Column n is null");
     }
 
@@ -374,7 +374,7 @@ class PgDatabaseTest {
     @ParameterizedTest
     @ValueSource(strings = {"2::numeric", "1.5::numeric", "NULL::numeric", "1::real", "1::double precision", "'1'::text", "true"})
     void aColumnOfAnyOtherTypeFailsInsteadOfBeingConverted(String value) {
-        assertThatThrownBy(() -> database.inSystemTx(tx -> tx.query("SELECT " + value + " AS n", row -> row.number("n"))))
+        assertThatThrownBy(() -> database.inSystemTx("a test", tx -> tx.query("SELECT " + value + " AS n", row -> row.number("n"))))
                 .isInstanceOf(IllegalStateException.class).hasMessage("Column n is not smallint, integer or bigint");
     }
 
@@ -402,7 +402,7 @@ class PgDatabaseTest {
     void aDatabaseOutOfReachGivesADatabaseException() {
         PgDatabase unreachable = new PgDatabase(new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:1/none"), Duration.ofSeconds(5));
 
-        assertThatThrownBy(() -> unreachable.inSystemTx(tx -> 1)).isInstanceOf(DatabaseException.class);
+        assertThatThrownBy(() -> unreachable.inSystemTx("a test", tx -> 1)).isInstanceOf(DatabaseException.class);
     }
 
     @Test

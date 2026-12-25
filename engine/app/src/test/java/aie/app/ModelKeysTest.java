@@ -913,7 +913,7 @@ class ModelKeysTest {
         newApplication();
         String newId = masterKeyId(NEW_MASTER_KEY);
 
-        List<String> found = database.inSystemTx(tx -> tx.query("SELECT tenant_id FROM tenancy_find_tenants_to_rewrap(?)",
+        List<String> found = database.inSystemTx("a test", tx -> tx.query("SELECT tenant_id FROM tenancy_find_tenants_to_rewrap(?)",
                 row -> row.string("tenant_id"), newId));
 
         assertThat(found).containsExactly(sealedByThePrevious.tenantId());
@@ -924,7 +924,7 @@ class ModelKeysTest {
     void engineAppStillSeesNoModelKeyWithoutATenant() {
         keys.place(newApplication(), ANTHROPIC, key(57), ATTESTED);
 
-        List<String> seen = database.inSystemTx(tx -> tx.query("SELECT model_key_id FROM tenancy_model_keys",
+        List<String> seen = database.inSystemTx("a test", tx -> tx.query("SELECT model_key_id FROM tenancy_model_keys",
                 row -> row.string("model_key_id")));
 
         assertThat(seen).isEmpty();

@@ -71,8 +71,9 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
     public static final Duration DRAIN = Duration.ofSeconds(10);
     /**
      * How long the answers that {@link #close} stopped have to be metered and to write their ending. Answers whose writes
-     * hang on a locked table take their turns for a connection one after another once stopped: 64 of them on 10 connections
-     * were all metered after 4 to 6 seconds, so 5 were too few (point 106).
+     * hang on a locked table take their turns for a connection one after another once stopped: 64 of them on 10 connections,
+     * each read by four streams, were all metered after about 4 seconds, so 5 would be too few on a slower machine (points
+     * 106 and 112).
      */
     static final Duration STOPPING = Duration.ofSeconds(10);
     /**

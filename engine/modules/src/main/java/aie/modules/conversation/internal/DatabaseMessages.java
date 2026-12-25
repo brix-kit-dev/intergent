@@ -74,12 +74,6 @@ public final class DatabaseMessages implements Messages {
             INSERT INTO conversation_answer_leases (tenant_id, message_id, expires_at) VALUES (?, ?, now() + ?::interval)
             """;
     /**
-     * How long each try of a renewal waits for its answer's lock, far less than other statements, as it holds a connection
-     * meanwhile. A sound transaction holds the lock for a few milliseconds, and a renewal tries for 5 seconds: the ten that
-     * an instance has under way would else hold all of its ten connections while a lock lasts (point 82).
-     */
-    private static final String HARDLY_WAIT = "SET LOCAL lock_timeout = '50ms'";
-    /**
      * An answer that has ended is left out here; the database would refuse the renewal anyway. A request to cancel comes
      * back with the renewal, as the statement saw it.
      */
@@ -463,11 +457,8 @@ public final class DatabaseMessages implements Messages {
     public Renewal renew(Owner caller, String conversationId, String messageId) {
         List<Boolean> renewed;
         try {
-            renewed = database.inTenantTx(caller.tenantId(), GeneratingAnswers.RENEWAL, tx -> {
-                tx.update(HARDLY_WAIT);
-                return tx.query(RENEW, row -> row.flag("cancel_requested"), LEASE_INTERVAL, caller.applicationId(), conversationId,
-                        messageId);
-            });
+            renewed = database.inTenantTx(caller.tenantId(), GeneratingAnswers.RENEWAL, tx -> tx.query(RENEW,
+                    row -> row.flag("cancel_requested"), LEASE_INTERVAL, caller.applicationId(), conversationId, messageId));
         } catch (DatabaseBusyException busy) {
             // Nothing was refused, so there is nothing to look for, and a second wait would only take the next one's turn.
             throw busy;

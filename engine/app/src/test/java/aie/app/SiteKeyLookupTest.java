@@ -187,7 +187,7 @@ class SiteKeyLookupTest {
             }
 
             @Override
-            public <T> T inSystemTx(Function<Tx, T> work) {
+            public <T> T inSystemTx(String what, Function<Tx, T> work) {
                 throw new AssertionError("A malformed site key reached the database");
             }
 
@@ -215,7 +215,7 @@ class SiteKeyLookupTest {
     void engineAppStillSeesNoSiteKeyWithoutATenant() {
         issue(SHOP);
 
-        List<String> seen = database.inSystemTx(tx -> tx.query("SELECT site_key_id FROM tenancy_site_keys", row -> row.string("site_key_id")));
+        List<String> seen = database.inSystemTx("a test", tx -> tx.query("SELECT site_key_id FROM tenancy_site_keys", row -> row.string("site_key_id")));
 
         assertThat(seen).isEmpty();
     }

@@ -67,7 +67,7 @@ class LowerTenantsTest {
     }
 
     private static List<String> seenWithoutATenant(String table) {
-        return database.inSystemTx(tx -> tx.query("SELECT tenant_id FROM " + table, row -> row.string("tenant_id")));
+        return database.inSystemTx("a test", tx -> tx.query("SELECT tenant_id FROM " + table, row -> row.string("tenant_id")));
     }
 
     @Test

@@ -18,7 +18,7 @@ public final class PgPool implements DatabasePort, AutoCloseable {
 
     PgPool(HikariDataSource pool, PgTimes times) {
         this.pool = pool;
-        this.database = new PgDatabase(pool, times.stuck(), pool.getMaximumPoolSize(), times.connection());
+        this.database = new PgDatabase(pool, times.stuck(), pool.getMaximumPoolSize(), times.patience());
     }
 
     @Override
@@ -32,8 +32,8 @@ public final class PgPool implements DatabasePort, AutoCloseable {
     }
 
     @Override
-    public <T> T inSystemTx(Function<Tx, T> work) {
-        return database.inSystemTx(work);
+    public <T> T inSystemTx(String what, Function<Tx, T> work) {
+        return database.inSystemTx(what, work);
     }
 
     @Override

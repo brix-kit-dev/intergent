@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import aie.ports.DatabaseBusyException;
 import aie.ports.DatabaseException;
 import aie.ports.DatabasePort;
+import aie.ports.Tx;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -24,7 +25,9 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -45,10 +48,12 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 class BusyDatabaseTest {
 
     /** The runtime's times, but a stuck transaction ends after a second, and a silent connection after two. */
-    private static final PgTimes QUICK = new PgTimes(Duration.ofSeconds(1), Duration.ofSeconds(1), Duration.ofSeconds(1),
+    private static final PgTimes QUICK = new PgTimes(Duration.ofSeconds(1), Duration.ofMillis(50), Duration.ofSeconds(1),
             Duration.ofSeconds(2));
     private static final String TAKE = "UPDATE busy_probe SET taken = taken + 1 WHERE id = 1";
     private static final Duration JUST_UNDER_TWO_SECONDS = Duration.ofMillis(1900);
+    /** Shorter than two seconds and the pause that would come next. */
+    private static final Duration JUST_OVER_TWO_SECONDS = Duration.ofMillis(2700);
 
     @Container
     private static final PostgreSQLContainer DATABASE = TestDatabase.container();
@@ -102,23 +107,48 @@ class BusyDatabaseTest {
         return Duration.ofNanos(System.nanoTime() - start);
     }
 
+    /** Has a transaction use a connection until told. */
+    private static CompletableFuture<Boolean> keepAConnection(Function<Function<Tx, Boolean>, Boolean> transaction,
+            CountDownLatch using, CountDownLatch told) {
+        return CompletableFuture.supplyAsync(() -> transaction.apply(tx -> {
+            using.countDown();
+            try {
+                return told.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        }), Thread::startVirtualThread);
+    }
+
+    /** Starts a transaction while no connection is free, and comes back once it waits for one. */
+    private static CompletableFuture<Void> comes(Runnable transaction) throws InterruptedException {
+        AtomicReference<Thread> thread = new AtomicReference<>();
+        CompletableFuture<Void> done = CompletableFuture.runAsync(transaction, run -> thread.set(Thread.startVirtualThread(run)));
+        while (thread.get().getState() != Thread.State.TIMED_WAITING) {
+            assertThat(done).isNotDone();
+            Thread.sleep(1);
+        }
+        return done;
+    }
+
     /**
      * A busy database is told within 2 s, a stuck transaction ends after 10, and a silence after 15: with some seconds more
-     * for a new connection, before the work under way gives up, and before the leases of the answers run out (point 82).
+     * for a new connection, before the work under way gives up, and before the leases of the answers run out (point 82). A
+     * connection is held for 50 ms at most for a lock (point 112).
      */
     @Test
     void theRuntimesTimes() {
-        assertThat(PgTimes.RUNTIME).isEqualTo(new PgTimes(Duration.ofSeconds(2), Duration.ofSeconds(2), Duration.ofSeconds(10),
+        assertThat(PgTimes.RUNTIME).isEqualTo(new PgTimes(Duration.ofSeconds(2), Duration.ofMillis(50), Duration.ofSeconds(10),
                 Duration.ofSeconds(15)));
         assertThat(PgTimes.RUNTIME.silence().plusSeconds(5)).isLessThan(DatabasePort.UNDER_WAY);
         try (PgPool pool = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, 1)) {
-            List<String> settings = pool.inSystemTx(tx -> tx.query("SELECT current_setting('lock_timeout') || ' '"
+            List<String> settings = pool.inSystemTx("a test", tx -> tx.query("SELECT current_setting('lock_timeout') || ' '"
                     + " || current_setting('statement_timeout') || ' ' || current_setting('idle_in_transaction_session_timeout')"
                     + " AS settings", row -> row.string("settings")));
 
-            assertThat(settings).containsExactly("2s 10s 10s");
+            assertThat(settings).containsExactly("50ms 10s 10s");
         }
-        assertThatThrownBy(() -> new PgTimes(Duration.ofSeconds(2), Duration.ofSeconds(2), Duration.ofSeconds(30),
+        assertThatThrownBy(() -> new PgTimes(Duration.ofSeconds(2), Duration.ofMillis(50), Duration.ofSeconds(30),
                 Duration.ofSeconds(30))).isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -128,18 +158,11 @@ class BusyDatabaseTest {
         CountDownLatch holding = new CountDownLatch(1);
         CountDownLatch done = new CountDownLatch(1);
         try (PgPool pool = pool(1, PgTimes.RUNTIME)) {
-            CompletableFuture<Void> other = CompletableFuture.runAsync(() -> pool.inSystemTx(tx -> {
-                holding.countDown();
-                try {
-                    return done.await(30, TimeUnit.SECONDS);
-                } catch (InterruptedException e) {
-                    throw new IllegalStateException(e);
-                }
-            }));
+            CompletableFuture<Boolean> other = keepAConnection(work -> pool.inSystemTx("a test", work), holding, done);
             assertThat(holding.await(10, TimeUnit.SECONDS)).isTrue();
 
             long asked = System.nanoTime();
-            assertThatThrownBy(() -> pool.inSystemTx(tx -> tx.update(TAKE))).isInstanceOf(DatabaseBusyException.class);
+            assertThatThrownBy(() -> pool.inSystemTx("a test", tx -> tx.update(TAKE))).isInstanceOf(DatabaseBusyException.class);
             assertThat(since(asked)).isBetween(JUST_UNDER_TWO_SECONDS, Duration.ofSeconds(4));
 
             done.countDown();
@@ -148,13 +171,145 @@ class BusyDatabaseTest {
         }
     }
 
-    /** What another transaction holds is waited for 2 seconds; then the transaction fails as busy and is rolled back. */
+    /**
+     * Point 112: what wants a locked row keeps no connection while it waits, so however much of it there is, and of however
+     * many tenants, the others' transactions go through, and so do those that look up keys. All of it is done once the lock
+     * is free, and once each.
+     */
+    @Test
+    void whatWaitsForALockKeepsNoConnection() throws Exception {
+        AtomicInteger runs = new AtomicInteger();
+        List<CompletableFuture<Integer>> stuck = new ArrayList<>();
+        try (PgPool pool = pool(2, PgTimes.RUNTIME); Connection holding = holdTheRow()) {
+            for (int i = 0; i < 12; i++) {
+                String tenant = "ten_stuck" + i;
+                stuck.add(CompletableFuture.supplyAsync(() -> pool.inTenantTx(tenant, Duration.ofSeconds(20), tx -> {
+                    runs.incrementAndGet();
+                    return tx.update(TAKE);
+                }), Thread::startVirtualThread));
+            }
+            while (runs.get() < 2) {
+                Thread.sleep(10);
+            }
+
+            for (int i = 0; i < 10; i++) {
+                assertThat(pool.inSystemTx("a test", BusyDatabaseTest::one)).containsExactly(1L);
+                assertThat(pool.inTenantTx("ten_b", BusyDatabaseTest::one)).containsExactly(1L);
+            }
+
+            assertThat(taken()).as("none of the others got the lock").isZero();
+            holding.rollback();
+            for (CompletableFuture<Integer> each : stuck) {
+                assertThat(each.get(10, TimeUnit.SECONDS)).isEqualTo(1);
+            }
+        }
+        assertThat(taken()).isEqualTo(12);
+    }
+
+    private static List<Long> one(Tx tx) {
+        return tx.query("SELECT 1 AS one", row -> row.number("one"));
+    }
+
+    /**
+     * Point 112: a request whose lock comes free in time is done, and once, though its work runs from its start for each
+     * try, whether it is a tenant's or looks up a key.
+     */
+    @Test
+    void aRequestWhoseLockComesFreeInTimeIsDone() throws Exception {
+        AtomicInteger runs = new AtomicInteger();
+        try (PgPool pool = pool(2, PgTimes.RUNTIME); Connection holding = holdTheRow()) {
+            Function<Tx, Integer> work = tx -> {
+                runs.incrementAndGet();
+                return tx.update(TAKE);
+            };
+            CompletableFuture<Integer> ofATenant = CompletableFuture.supplyAsync(() -> pool.inTenantTx("ten_a", work));
+            CompletableFuture<Integer> ofNone = CompletableFuture.supplyAsync(() -> pool.inSystemTx("a test", work));
+            Thread.sleep(1_000);
+            assertThat(taken()).isZero();
+
+            holding.rollback();
+            assertThat(ofATenant.get(10, TimeUnit.SECONDS)).isEqualTo(1);
+            assertThat(ofNone.get(10, TimeUnit.SECONDS)).isEqualTo(1);
+        }
+        assertThat(taken()).isEqualTo(2);
+        assertThat(runs.get()).as("runs of the two").isGreaterThan(3);
+    }
+
+    /**
+     * Point 112: the lookups, one of which a request with a key begins with, come before the tenants' transactions. Those of
+     * each kind wait among themselves, so that neither a lock on the site keys nor a flood of them keeps the lookups of
+     * server keys waiting.
+     */
+    @Test
+    void theLookupsOfEachKindWaitAmongThemselves() throws Exception {
+        CountDownLatch using = new CountDownLatch(4);
+        CountDownLatch first = new CountDownLatch(1);
+        CountDownLatch over = new CountDownLatch(1);
+        List<String> order = new CopyOnWriteArrayList<>();
+        try (PgPool pool = pool(4, PgTimes.RUNTIME)) {
+            List<CompletableFuture<?>> kept = List.of(
+                    keepAConnection(work -> pool.inSystemTx("site keys", work), using, over),
+                    keepAConnection(work -> pool.inTenantTx("ten_a", work), using, over),
+                    keepAConnection(work -> pool.inTenantTx("ten_a", work), using, over),
+                    keepAConnection(work -> pool.inTenantTx("ten_a", work), using, first));
+            assertThat(using.await(10, TimeUnit.SECONDS)).isTrue();
+            List<CompletableFuture<?>> waiting = List.of(comes(() -> pool.inTenantTx("ten_b", tx -> order.add("ten_b"))),
+                    comes(() -> pool.inSystemTx("site keys", tx -> order.add("site keys"))),
+                    comes(() -> pool.inSystemTx("server keys", tx -> order.add("server keys"))));
+
+            first.countDown();
+            for (CompletableFuture<?> each : waiting) {
+                each.get(10, TimeUnit.SECONDS);
+            }
+            over.countDown();
+            for (CompletableFuture<?> each : kept) {
+                each.get(10, TimeUnit.SECONDS);
+            }
+        }
+        assertThat(order).containsExactly("server keys", "site keys", "ten_b");
+    }
+
+    /**
+     * Point 112: once the instance stops, the turns go by arrival, so that the answers of a tenant that has many are
+     * metered as soon as the others'.
+     */
+    @Test
+    void onceTheInstanceStopsWhoeverCameFirstGoesFirst() throws Exception {
+        CountDownLatch using = new CountDownLatch(1);
+        CountDownLatch told = new CountDownLatch(1);
+        List<String> order = new CopyOnWriteArrayList<>();
+        List<CompletableFuture<?>> all = new ArrayList<>();
+        try (PgPool pool = pool(1, PgTimes.RUNTIME)) {
+            all.add(keepAConnection(work -> pool.inTenantTx("ten_c", work), using, told));
+            assertThat(using.await(10, TimeUnit.SECONDS)).isTrue();
+            for (String tenant : List.of("ten_a", "ten_a", "ten_b")) {
+                all.add(comes(() -> pool.inTenantTx(tenant, Duration.ofSeconds(20), tx -> order.add(tenant))));
+            }
+
+            pool.stopWaiting();
+            told.countDown();
+            for (CompletableFuture<?> each : all) {
+                each.get(10, TimeUnit.SECONDS);
+            }
+        }
+        assertThat(order).containsExactly("ten_a", "ten_a", "ten_b");
+    }
+
+    /**
+     * What another transaction holds is waited for 2 seconds; then the transaction fails as busy and is rolled back. Its
+     * tries come further and further apart, so that it has a connection for a small part of that time (point 112).
+     */
     @Test
     void aTransactionWaitsTwoSecondsForALockAtMost() throws Exception {
+        AtomicInteger runs = new AtomicInteger();
         try (PgPool pool = pool(1, PgTimes.RUNTIME); Connection stuck = holdTheRow()) {
             long asked = System.nanoTime();
-            assertThatThrownBy(() -> take(pool)).isInstanceOf(DatabaseBusyException.class);
-            assertThat(since(asked)).isBetween(JUST_UNDER_TWO_SECONDS, Duration.ofSeconds(4));
+            assertThatThrownBy(() -> pool.inTenantTx("ten_a", tx -> {
+                runs.incrementAndGet();
+                return tx.update(TAKE);
+            })).isInstanceOf(DatabaseBusyException.class);
+            assertThat(since(asked)).isBetween(JUST_UNDER_TWO_SECONDS, JUST_OVER_TWO_SECONDS);
+            assertThat(runs.get()).isBetween(3, 7);
 
             stuck.rollback();
             assertThat(take(pool)).as("the connection still serves").isEqualTo(1);
@@ -162,17 +317,73 @@ class BusyDatabaseTest {
         assertThat(taken()).isEqualTo(1);
     }
 
-    /** Work under way tries a busy database again until it gets through, and is done once. */
+    /**
+     * Point 112: the 2 seconds are for the waits for a lock and for a connection together. A request whose last try gets no
+     * connection says so, and that it waited for a lock before, so that whoever reads the log looks for both.
+     */
+    @Test
+    void theWaitsForALockAndForAConnectionCountTogether() throws Exception {
+        CountDownLatch using = new CountDownLatch(1);
+        CountDownLatch over = new CountDownLatch(1);
+        try (PgPool pool = pool(1, PgTimes.RUNTIME); Connection stuck = holdTheRow()) {
+            long asked = System.nanoTime();
+            CompletableFuture<Integer> request = CompletableFuture.supplyAsync(() -> take(pool), Thread::startVirtualThread);
+            Thread.sleep(1_000);
+            CompletableFuture<Boolean> other = keepAConnection(work -> pool.inTenantTx("ten_b", work), using, over);
+
+            assertThatThrownBy(() -> request.get(10, TimeUnit.SECONDS)).hasRootCauseInstanceOf(SQLException.class)
+                    .cause().isInstanceOf(DatabaseBusyException.class).hasMessage("No connection came free in time: 1 of 1 in use"
+                            + " and 1 waiting, 0 and 1 of them for ten_a. Nothing of the transaction was done. The try before: A"
+                            + " statement did not get its lock in time (55P03), so nothing of the transaction was done");
+            assertThat(since(asked)).isBetween(JUST_UNDER_TWO_SECONDS, JUST_OVER_TWO_SECONDS);
+            assertThat(using.getCount()).as("the other one uses the connection").isZero();
+            over.countDown();
+            other.get(10, TimeUnit.SECONDS);
+            stuck.rollback();
+        }
+        assertThat(taken()).isZero();
+    }
+
+    /** A thread that is interrupted, as that of an answer that hangs, tries no more, and stays interrupted. */
+    @Test
+    void anInterruptedThreadTriesNoMore() throws Exception {
+        try (PgPool pool = pool(1, PgTimes.RUNTIME); Connection stuck = holdTheRow()) {
+            CompletableFuture<Boolean> interrupted = new CompletableFuture<>();
+            Thread trying = Thread.startVirtualThread(() -> {
+                try {
+                    take(pool, Duration.ofSeconds(20));
+                    interrupted.complete(false);
+                } catch (DatabaseBusyException e) {
+                    interrupted.complete(Thread.currentThread().isInterrupted());
+                }
+            });
+            Thread.sleep(1_000);
+
+            trying.interrupt();
+            assertThat(interrupted.get(2, TimeUnit.SECONDS)).isTrue();
+            stuck.rollback();
+        }
+        assertThat(taken()).isZero();
+    }
+
+    /** Work under way tries a busy database again, each second at least, until it gets through, and is done once. */
     @Test
     void workUnderWayGoesOnTryingUntilItGetsThrough() throws Exception {
+        CountDownLatch six = new CountDownLatch(6);
         try (PgPool pool = pool(1, PgTimes.RUNTIME); Connection stuck = holdTheRow()) {
-            CompletableFuture<Integer> work = CompletableFuture.supplyAsync(
-                    () -> take(pool, Duration.ofSeconds(20)));
-            Thread.sleep(3_000);
-            assertThat(work).as("one try is over by now, and the work goes on").isNotDone();
+            CompletableFuture<Integer> work = CompletableFuture.supplyAsync(() -> pool.inTenantTx("ten_a", Duration.ofSeconds(20), tx -> {
+                six.countDown();
+                return tx.update(TAKE);
+            }));
+            assertThat(six.await(10, TimeUnit.SECONDS)).isTrue();
+            // The sixth try is over by then. The next comes a second after it, not the three that the pauses would have grown to.
+            Thread.sleep(200);
+            assertThat(work).isNotDone();
 
+            long free = System.nanoTime();
             stuck.rollback();
             assertThat(work.get(10, TimeUnit.SECONDS)).isEqualTo(1);
+            assertThat(since(free)).isLessThan(Duration.ofMillis(1_600));
         }
         assertThat(taken()).isEqualTo(1);
     }
@@ -195,9 +406,8 @@ class BusyDatabaseTest {
     }
 
     /**
-     * Point 106: once the instance stops, work under way tries no more. It ends after the try at hand, which waits 2 s at
-     * most for the lock, so that an answer's model is stopped and what it used is metered before the instance goes. Work
-     * that comes after still runs, once.
+     * Point 106: once the instance stops, work under way tries no more, so that an answer's model is stopped and what it
+     * used is metered before the instance goes. Work that comes after still runs, once.
      */
     @Test
     void workUnderWayTriesNoMoreOnceTheInstanceStops() throws Exception {
@@ -210,7 +420,7 @@ class BusyDatabaseTest {
             pool.stopWaiting();
             assertThatThrownBy(() -> work.get(10, TimeUnit.SECONDS))
                     .isInstanceOf(ExecutionException.class).hasCauseInstanceOf(DatabaseBusyException.class);
-            assertThat(since(told)).isLessThan(Duration.ofSeconds(3));
+            assertThat(since(told)).isLessThan(Duration.ofSeconds(2));
 
             stuck.rollback();
             assertThat(take(pool, Duration.ofSeconds(20))).isEqualTo(1);
@@ -219,8 +429,8 @@ class BusyDatabaseTest {
     }
 
     /**
-     * Point 106: once the instance stops, every transaction waits a moment at most for a lock, a request as work under way,
-     * so that answers whose writes hang on a locked table each take a connection only a moment, however many.
+     * Point 106: once the instance stops, every transaction is tried once, a request as work under way, so that answers whose
+     * writes hang on a locked table each take a connection only a moment, however many.
      */
     @Test
     void onceTheInstanceStopsALockIsWaitedForAMomentOnly() throws Exception {
@@ -234,7 +444,7 @@ class BusyDatabaseTest {
             assertThatThrownBy(() -> take(pool, Duration.ofSeconds(20))).isInstanceOf(DatabaseBusyException.class);
             assertThat(since(underWay)).isLessThan(Duration.ofSeconds(1));
             long system = System.nanoTime();
-            assertThatThrownBy(() -> pool.inSystemTx(tx -> tx.update(TAKE))).isInstanceOf(DatabaseBusyException.class);
+            assertThatThrownBy(() -> pool.inSystemTx("a test", tx -> tx.update(TAKE))).isInstanceOf(DatabaseBusyException.class);
             assertThat(since(system)).isLessThan(Duration.ofSeconds(1));
 
             stuck.rollback();
@@ -264,9 +474,8 @@ class BusyDatabaseTest {
     }
 
     /**
-     * Point 106: once the instance stops, it waits a moment only for each lock, as every other transaction does, and goes
-     * on trying: so it holds a connection a moment at a time and takes turns with the stopped answers' metering, however
-     * many wait so, and none of them for seconds.
+     * Point 106: it goes on trying for as long as it may, and no longer. It holds a connection a moment at a time, and so
+     * takes turns with the stopped answers' metering, however many such writes there are.
      */
     @Test
     void whatKeepsAResultWaitsAMomentForEachLockOnceTheInstanceStops() throws Exception {
@@ -286,22 +495,26 @@ class BusyDatabaseTest {
 
     /**
      * Work under way keeps its place in the queue for a connection for as long as it may wait, though requests that came
-     * after it give up: it is not sent to the end of the queue every 2 seconds. Here 40 transactions of 0.2 s each come first.
+     * after it give up: it is not sent to the end of the queue every 2 seconds. Here 20 transactions of 0.2 s each come first.
      */
     @Test
     void workUnderWayKeepsItsPlaceInTheQueue() throws Exception {
+        CountDownLatch using = new CountDownLatch(1);
+        CountDownLatch told = new CountDownLatch(1);
         List<String> order = new CopyOnWriteArrayList<>();
         List<CompletableFuture<?>> all = new ArrayList<>();
         try (PgPool pool = pool(1, PgTimes.RUNTIME)) {
+            all.add(keepAConnection(work -> pool.inTenantTx("ten_a", work), using, told));
+            assertThat(using.await(10, TimeUnit.SECONDS)).isTrue();
             for (int first = 0; first < 20; first++) {
-                all.add(CompletableFuture.runAsync(() -> slow(pool, order, "before"), Thread::startVirtualThread));
+                all.add(comes(() -> slow(pool, order, "before")));
             }
-            Thread.sleep(200);
-            all.add(CompletableFuture.runAsync(() -> slow(pool, order, "under way"), Thread::startVirtualThread));
-            Thread.sleep(200);
+            all.add(comes(() -> slow(pool, order, "under way")));
             for (int later = 0; later < 20; later++) {
-                all.add(CompletableFuture.runAsync(() -> slow(pool, order, "after"), Thread::startVirtualThread));
+                all.add(comes(() -> slow(pool, order, "after")));
             }
+
+            told.countDown();
             CompletableFuture.allOf(all.toArray(CompletableFuture[]::new)).get(40, TimeUnit.SECONDS);
         }
 
@@ -340,6 +553,26 @@ class BusyDatabaseTest {
             assertThat(runs).as("a request is not tried again here").hasValue(1);
         }
         assertThat(taken()).isEqualTo(2);
+    }
+
+    /**
+     * Point 112: a request is tried again for a lock alone. One that waited for a lock, and whose connection breaks off as it
+     * is tried again, is told of that at once.
+     */
+    @Test
+    void aRequestThatBreaksOffAfterItWaitedForALockIsNotTriedAgain() throws Exception {
+        AtomicInteger runs = new AtomicInteger();
+        try (PgPool pool = pool(1, PgTimes.RUNTIME); Connection stuck = holdTheRow()) {
+            assertThatThrownBy(() -> pool.inTenantTx("ten_a", tx -> {
+                if (runs.incrementAndGet() > 1) {
+                    endTheEnginesSessions();
+                }
+                return tx.update(TAKE);
+            })).isInstanceOf(DatabaseBusyException.class).hasMessageContaining("57P01");
+            assertThat(runs).hasValue(2);
+            stuck.rollback();
+        }
+        assertThat(taken()).isZero();
     }
 
     /** Ends every session of engine_app at the database, as a restart does. */
@@ -397,11 +630,15 @@ class BusyDatabaseTest {
             assertThatThrownBy(() -> take(pool)).hasMessage("A statement did not get its lock in time (55P03), so nothing of the"
                     + " transaction was done");
             stuck.rollback();
-            CompletableFuture<Void> using = CompletableFuture.runAsync(() -> pool.inSystemTx(tx -> tx.query(
+            CompletableFuture<Void> using = CompletableFuture.runAsync(() -> pool.inSystemTx("a test", tx -> tx.query(
                     "SELECT 1 AS one FROM pg_sleep(4)", row -> row.number("one"))));
             Thread.sleep(300);
-            assertThatThrownBy(() -> take(pool)).isInstanceOf(DatabaseBusyException.class)
-                    .hasMessage("No connection came free in time: 1 in use, 0 more waiting. Nothing of the transaction was done");
+            String noneFree = "No connection came free in time: 1 of 1 in use and 1 waiting, 0 and 1 of them for ten_a."
+                    + " Nothing of the transaction was done";
+            assertThatThrownBy(() -> take(pool)).isInstanceOf(DatabaseBusyException.class).hasMessage(noneFree);
+            assertThatThrownBy(() -> take(pool, Duration.ofMillis(50))).hasMessage(noneFree);
+            assertThatThrownBy(() -> pool.inTenantTxEvenWhenStopped("ten_a", Duration.ofMillis(50), tx -> tx.update(TAKE)))
+                    .hasMessage(noneFree);
             using.get(10, TimeUnit.SECONDS);
 
             TestDatabase.asAdmin(DATABASE, "ALTER ROLE engine_app NOLOGIN");
@@ -460,7 +697,7 @@ class BusyDatabaseTest {
                         QUICK)) {
             assertThat(take(pool)).isEqualTo(1);
 
-            CompletableFuture<Void> waiting = CompletableFuture.runAsync(() -> pool.inSystemTx(tx -> tx.query(
+            CompletableFuture<Void> waiting = CompletableFuture.runAsync(() -> pool.inSystemTx("a test", tx -> tx.query(
                     "SELECT 1 AS one FROM pg_sleep(0.8)", row -> row.number("one"))));
             Thread.sleep(300);
             long silent = System.nanoTime();

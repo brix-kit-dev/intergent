@@ -319,7 +319,7 @@ class TenantIsolationTest {
     }
 
     private static List<String> seenWithoutAContext(PgDatabase connection, String table) {
-        return connection.inSystemTx(tx -> tenantIds(tx, table));
+        return connection.inSystemTx("a test", tx -> tenantIds(tx, table));
     }
 
     private static int asTenant(String tenant, String sql) {
@@ -327,11 +327,11 @@ class TenantIsolationTest {
     }
 
     private static int withoutAContext(PgDatabase connection, String sql) {
-        return connection.inSystemTx(tx -> tx.update(sql));
+        return connection.inSystemTx("a test", tx -> tx.update(sql));
     }
 
     private static String settingOn(PgDatabase connection) {
-        return connection.inSystemTx(tx -> tx.query(
+        return connection.inSystemTx("a test", tx -> tx.query(
                 "SELECT current_setting('app.tenant_id', true) AS value", row -> row.string("value")).get(0));
     }
 

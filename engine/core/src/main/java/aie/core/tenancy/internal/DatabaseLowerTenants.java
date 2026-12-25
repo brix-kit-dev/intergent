@@ -23,7 +23,7 @@ public final class DatabaseLowerTenants implements LowerTenants {
     /** No row means no lower tenant; a row without an application means a lower tenant without one. */
     @Override
     public Acting actFor(Owner caller, String environment, String lowerTenantId) {
-        List<Optional<String>> applications = database.inSystemTx(tx -> tx.query(
+        List<Optional<String>> applications = database.inSystemTx("lower tenants", tx -> tx.query(
                 FIND, row -> Optional.ofNullable(row.string("application_id")), caller.tenantId(), lowerTenantId, environment));
         if (applications.isEmpty()) {
             return new Acting.NotALowerTenant();

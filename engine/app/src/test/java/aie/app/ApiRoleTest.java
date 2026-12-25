@@ -199,7 +199,7 @@ class ApiRoleTest {
     }
 
     private static String currentUserOf(PgPool pool) {
-        return pool.inSystemTx(tx -> tx.query("SELECT current_user AS who", row -> row.string("who")).get(0));
+        return pool.inSystemTx("a test", tx -> tx.query("SELECT current_user AS who", row -> row.string("who")).get(0));
     }
 
     private static void awaitOnlyTheClassPool() {

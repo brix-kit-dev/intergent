@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import aie.adapters.storepg.PgDatabase;
+import aie.adapters.storepg.PgRuntime;
 import aie.adapters.storepg.TestDatabase;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.ModelChoices;
@@ -38,7 +39,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.postgresql.ds.PGSimpleDataSource;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.junit.jupiter.Container;
@@ -193,19 +193,14 @@ class ModelChoicesTest {
 
     /**
      * The line is read after the removal is kept, so a table it cannot read, as a migration may hold it, leaves the key
-     * removed all the same, with a WARN in place of the line. The database waits 2 s for a lock, as the runtime's does
-     * (point 82).
+     * removed all the same, with a WARN in place of the line.
      */
     @Test
     void aRemovalStandsWhenItsLineCannotReadTheChoices() throws Exception {
         Owner owner = withItsOwnKey();
         assertThat(choices.choose(owner, CHAT, List.of(HAIKU), ANTHROPIC)).isEmpty();
-        PGSimpleDataSource waitingBriefly = new PGSimpleDataSource();
-        waitingBriefly.setUrl(DATABASE.getJdbcUrl());
-        waitingBriefly.setUser("engine_app");
-        waitingBriefly.setPassword(TestDatabase.APP_PASSWORD);
-        waitingBriefly.setOptions("-c lock_timeout=2000");
-        ModelKeys removing = new DatabaseModelKeys(new PgDatabase(waitingBriefly, Duration.ofSeconds(30)), TestApi.MODEL_KEYS_MASTER_KEY);
+        ModelKeys removing = new DatabaseModelKeys(
+                PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD), TestApi.MODEL_KEYS_MASTER_KEY);
         ListAppender<ILoggingEvent> lines = listening();
         try (Connection migrating = DriverManager.getConnection(DATABASE.getJdbcUrl(), DATABASE.getUsername(), DATABASE.getPassword())) {
             migrating.setAutoCommit(false);

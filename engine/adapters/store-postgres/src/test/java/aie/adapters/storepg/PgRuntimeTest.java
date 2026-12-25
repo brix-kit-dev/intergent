@@ -48,11 +48,11 @@ class PgRuntimeTest {
     }
 
     private static String currentUser(DatabasePort database) {
-        return database.inSystemTx(tx -> tx.query("SELECT current_user AS who", row -> row.string("who")).get(0));
+        return database.inSystemTx("a test", tx -> tx.query("SELECT current_user AS who", row -> row.string("who")).get(0));
     }
 
     private static String setting(DatabasePort database, String name) {
-        return database.inSystemTx(tx -> tx.query("SELECT current_setting(?, true) AS value", row -> row.string("value"), name).get(0));
+        return database.inSystemTx("a test", tx -> tx.query("SELECT current_setting(?, true) AS value", row -> row.string("value"), name).get(0));
     }
 
     /** What a transaction sees: its connection, as the server process behind it, and its tenant. */
@@ -143,11 +143,11 @@ class PgRuntimeTest {
         TestDatabase.asAdmin(DATABASE, "CREATE TABLE engine.said_probe (said text PRIMARY KEY CHECK (said NOT LIKE '%refuse%'));"
                 + " GRANT SELECT, INSERT ON engine.said_probe TO engine_app");
         try (PgPool pool = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, 1)) {
-            pool.inSystemTx(tx -> tx.update("INSERT INTO said_probe (said) VALUES (?)", "call 090-3141-5926"));
+            pool.inSystemTx("a test", tx -> tx.update("INSERT INTO said_probe (said) VALUES (?)", "call 090-3141-5926"));
 
-            Throwable taken = catchThrowable(() -> pool.inSystemTx(tx -> tx.update("INSERT INTO said_probe (said) VALUES (?)",
+            Throwable taken = catchThrowable(() -> pool.inSystemTx("a test", tx -> tx.update("INSERT INTO said_probe (said) VALUES (?)",
                     "call 090-3141-5926")));
-            Throwable refused = catchThrowable(() -> pool.inSystemTx(tx -> tx.update("INSERT INTO said_probe (said) VALUES (?)",
+            Throwable refused = catchThrowable(() -> pool.inSystemTx("a test", tx -> tx.update("INSERT INTO said_probe (said) VALUES (?)",
                     "please refuse sakura-m371")));
 
             assertThat(taken).isInstanceOf(DatabaseException.class);
@@ -164,7 +164,7 @@ class PgRuntimeTest {
     void aTenantDoesNotOutliveItsTransactionOnAPooledConnection() {
         try (PgPool pool = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, 1)) {
             Seen first = pool.inTenantTx("ten_a", PgRuntimeTest::seen);
-            Seen second = pool.inSystemTx(PgRuntimeTest::seen);
+            Seen second = pool.inSystemTx("a test", PgRuntimeTest::seen);
 
             assertThat(first.tenant()).isEqualTo("ten_a");
             assertThat(second).isEqualTo(new Seen(first.backend(), ""));
@@ -176,7 +176,7 @@ class PgRuntimeTest {
         try (PgPool pool = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, 1)) {
             boolean before = pool.insideTx();
             boolean inTenantTx = pool.inTenantTx("ten_a", tx -> pool.insideTx());
-            boolean inSystemTx = pool.inSystemTx(tx -> pool.insideTx());
+            boolean inSystemTx = pool.inSystemTx("a test", tx -> pool.insideTx());
             boolean after = pool.insideTx();
 
             assertThat(before).isFalse();
@@ -194,7 +194,7 @@ class PgRuntimeTest {
                 ExecutorService requests = Executors.newFixedThreadPool(12)) {
             List<Future<String>> running = new ArrayList<>();
             for (int i = 0; i < 12; i++) {
-                running.add(requests.submit(() -> pool.inSystemTx(tx -> tx.query(
+                running.add(requests.submit(() -> pool.inSystemTx("a test", tx -> tx.query(
                         "SELECT pg_backend_pid()::text AS backend FROM pg_sleep(0.2)", row -> row.string("backend")).get(0))));
             }
             for (Future<String> request : running) {

@@ -393,8 +393,8 @@ class MessagePagesTest {
         }
 
         @Override
-        public <T> T inSystemTx(Function<Tx, T> work) {
-            return database.inSystemTx(tx -> work.apply(recorded(tx)));
+        public <T> T inSystemTx(String what, Function<Tx, T> work) {
+            return database.inSystemTx(what, tx -> work.apply(recorded(tx)));
         }
 
         @Override

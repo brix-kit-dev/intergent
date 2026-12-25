@@ -296,7 +296,8 @@ public final class DatabaseModelKeys implements ModelKeys {
      * @throws IllegalStateException for a key that does not open with the previous master key, whose ID it carries
      */
     public Rewrapped rewrap() {
-        List<String> tenants = database.inSystemTx(tx -> tx.query(TENANTS_TO_REWRAP, row -> row.string("tenant_id"), masterKeyId));
+        List<String> tenants = database.inSystemTx("tenants to rewrap",
+                tx -> tx.query(TENANTS_TO_REWRAP, row -> row.string("tenant_id"), masterKeyId));
         int keys = 0;
         int tenantsRewrapped = 0;
         Map<String, Integer> left = new TreeMap<>();

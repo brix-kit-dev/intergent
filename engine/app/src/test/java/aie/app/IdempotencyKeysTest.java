@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.within;
 import static org.awaitility.Awaitility.await;
 
 import aie.adapters.storepg.PgDatabase;
+import aie.adapters.storepg.PgRuntime;
 import aie.adapters.storepg.TestDatabase;
 import aie.core.tenancy.api.IdempotencyKeys;
 import aie.core.tenancy.api.IdempotencyKeys.Claim;
@@ -13,6 +14,7 @@ import aie.core.tenancy.api.IdempotencyKeys.Key;
 import aie.core.tenancy.internal.DatabaseIdempotencyKeys;
 import aie.ports.DatabaseBusyException;
 import aie.ports.DatabaseException;
+import aie.ports.DatabasePort;
 import java.io.IOException;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -119,8 +121,7 @@ class IdempotencyKeysTest {
      */
     @Test
     void aResultIsKeptThoughTheInstanceStopsWhileTheKeyIsLocked() throws Exception {
-        PgDatabase stopping = new PgDatabase(
-                new DriverManagerDataSource(DATABASE.getJdbcUrl(), "engine_app", TestDatabase.APP_PASSWORD), Duration.ofSeconds(30));
+        DatabasePort stopping = PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD);
         IdempotencyKeys ofAStoppingInstance = new DatabaseIdempotencyKeys(stopping);
         keys.claim(KEY, REQUEST);
         stopping.stopWaiting();
@@ -146,8 +147,7 @@ class IdempotencyKeysTest {
      */
     @Test
     void aRefusalIsKeptThoughTheInstanceStopsWhileTheKeyIsLocked() throws Exception {
-        PgDatabase stopping = new PgDatabase(
-                new DriverManagerDataSource(DATABASE.getJdbcUrl(), "engine_app", TestDatabase.APP_PASSWORD), Duration.ofSeconds(30));
+        DatabasePort stopping = PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD);
         IdempotencyKeys ofAStoppingInstance = new DatabaseIdempotencyKeys(stopping);
         keys.claim(KEY, REQUEST, "msg_1");
         stopping.stopWaiting();
@@ -173,8 +173,7 @@ class IdempotencyKeysTest {
      */
     @Test
     void aReleaseIsTriedOnceOnlyOnceTheInstanceStops() throws Exception {
-        PgDatabase stopping = new PgDatabase(
-                new DriverManagerDataSource(DATABASE.getJdbcUrl(), "engine_app", TestDatabase.APP_PASSWORD), Duration.ofSeconds(30));
+        DatabasePort stopping = PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD);
         IdempotencyKeys ofAStoppingInstance = new DatabaseIdempotencyKeys(stopping);
         keys.claim(KEY, REQUEST);
         stopping.stopWaiting();

@@ -196,7 +196,7 @@ class ApiKeyLookupTest {
             }
 
             @Override
-            public <T> T inSystemTx(Function<Tx, T> work) {
+            public <T> T inSystemTx(String what, Function<Tx, T> work) {
                 throw new AssertionError("A malformed key reached the database");
             }
 
@@ -220,7 +220,7 @@ class ApiKeyLookupTest {
     }
 
     private static List<String> keysSeenWithoutATenant() {
-        return database.inSystemTx(tx -> tx.query("SELECT key_id FROM tenancy_api_keys", row -> row.string("key_id")));
+        return database.inSystemTx("a test", tx -> tx.query("SELECT key_id FROM tenancy_api_keys", row -> row.string("key_id")));
     }
 
     /** The new policy is for engine_system alone, so engine_app without a tenant still reads an empty table. */

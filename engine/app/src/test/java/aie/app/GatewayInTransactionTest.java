@@ -96,7 +96,7 @@ class GatewayInTransactionTest {
         assertThatThrownBy(() -> pool.inTenantTx(TENANT, tx -> gateway.checkInput(TestApi.CALLER, Answers.TASK, "Hello")))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("No text is checked inside a database transaction (A-14), so end it first");
-        assertThatThrownBy(() -> pool.inSystemTx(tx -> gateway.checkInput(TestApi.CALLER, Answers.TASK, "Hello")))
+        assertThatThrownBy(() -> pool.inSystemTx("a test", tx -> gateway.checkInput(TestApi.CALLER, Answers.TASK, "Hello")))
                 .isInstanceOf(IllegalStateException.class);
         assertThat(gateway.checkInput(TestApi.CALLER, Answers.TASK, "Hello")).isInstanceOf(Gateway.Checked.class);
     }
@@ -110,7 +110,7 @@ class GatewayInTransactionTest {
 
     @Test
     void aCallFromInsideASystemTransactionGetsNoAnswer() {
-        assertThatThrownBy(() -> pool.inSystemTx(tx -> ask()))
+        assertThatThrownBy(() -> pool.inSystemTx("a test", tx -> ask()))
                 .isInstanceOf(IllegalStateException.class).hasMessage(REFUSAL);
         assertThat(pieces).isEmpty();
     }

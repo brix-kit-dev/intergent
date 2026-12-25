@@ -2014,7 +2014,7 @@ class AnswersTest {
     /**
      * Point 106: the answers that closing stopped have 10 seconds to be metered and to end, since those whose writes hang
      * on a locked table take their turns for a connection one after another: the last of 64 on 10 connections, each with a
-     * reader, was metered 3.6 seconds after the stop.
+     * reader, was metered 1.9 seconds after the stop.
      */
     @Test
     void theStoppedAnswersHave10SecondsToBeMeteredAndEnd() throws Exception {

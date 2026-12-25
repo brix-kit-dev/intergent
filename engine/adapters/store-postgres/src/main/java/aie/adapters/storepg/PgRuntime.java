@@ -35,10 +35,10 @@ public final class PgRuntime {
         config.setDataSource(runtimeConnections(url, appPassword, times));
         config.setMaximumPoolSize(size);
         config.setPoolName(PgConnections.RUNTIME_ROLE);
-        config.setConnectionTimeout(times.connection().toMillis());
+        config.setConnectionTimeout(times.patience().toMillis());
         // A connection that lay idle is asked whether it is alive before it is given out: half the wait is for that, so
         // that a dead one leaves time to give out another.
-        config.setValidationTimeout(times.connection().toMillis() / 2);
+        config.setValidationTimeout(times.patience().toMillis() / 2);
         return new PgPool(new HikariDataSource(config), times);
     }
 

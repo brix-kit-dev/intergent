@@ -488,8 +488,8 @@ class DatabaseAuditTest {
             }
 
             @Override
-            public <T> T inSystemTx(Function<Tx, T> work) {
-                return pool.inSystemTx(work);
+            public <T> T inSystemTx(String what, Function<Tx, T> work) {
+                return pool.inSystemTx(what, work);
             }
 
             @Override

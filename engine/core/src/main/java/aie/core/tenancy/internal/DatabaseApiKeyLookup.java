@@ -26,7 +26,7 @@ public final class DatabaseApiKeyLookup implements ApiKeyLookup {
             return Optional.empty();
         }
         String hash = ApiKeys.hash(key);
-        return database.inSystemTx(tx -> tx.query(FIND, row -> new Owner(
+        return database.inSystemTx("server keys", tx -> tx.query(FIND, row -> new Owner(
                         row.string("key_id"), row.string("tenant_id"), row.string("application_id")), hash))
                 .stream()
                 .findFirst();

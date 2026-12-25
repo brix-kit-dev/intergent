@@ -31,7 +31,7 @@ public final class DatabaseSiteKeyLookup implements SiteKeyLookup {
             return new Checked.Unknown();
         }
         String requestOrigin = SiteKeys.origin(origin).orElse(null);
-        List<Checked> found = database.inSystemTx(tx -> tx.query(FIND, row -> row.flag("origin_allowed")
+        List<Checked> found = database.inSystemTx("site keys", tx -> tx.query(FIND, row -> row.flag("origin_allowed")
                 ? new Checked.Allowed(new Owner(row.string("site_key_id"), row.string("tenant_id"), row.string("application_id")))
                 : new Checked.OtherOrigin(), SiteKeys.hash(siteKey), requestOrigin));
         return found.isEmpty() ? new Checked.Unknown() : found.getFirst();
