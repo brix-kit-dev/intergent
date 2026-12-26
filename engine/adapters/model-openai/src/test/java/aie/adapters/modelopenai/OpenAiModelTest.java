@@ -19,6 +19,7 @@ import aie.ports.ModelPort.Turn;
 import aie.ports.ModelPort.Usage;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.BooleanNode;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
@@ -157,6 +158,8 @@ class OpenAiModelTest {
         assertThat(body.get("model").asText()).as("the name after the deployment").isEqualTo("gpt-test");
         assertThat(body.get("stream").asBoolean()).isTrue();
         assertThat(body.at("/stream_options/include_usage").asBoolean()).isTrue();
+        assertThat(body.path("store")).as("said in each request, as a switch at the provider decides without (point 127)")
+                .isEqualTo(BooleanNode.FALSE);
         assertThat(body.get("max_completion_tokens").asLong()).isEqualTo(256);
         assertThat(body.get("reasoning_effort").asText()).isEqualTo("none");
         assertThat(body.get("messages")).hasSize(4);

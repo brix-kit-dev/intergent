@@ -524,6 +524,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 **OpenAI 兼容的适配器（M3-11-1）：** `engine/adapters/model-openai` 里的 `OpenAiModel`，经 `openai-java` 4.113.0 调 OpenAI 兼容的 Chat Completions 接口。M3-11-2 把它接进了引擎：区域包里 `adapter: openai` 的模型用它，地址和密钥见[启动](#启动)。库带进的依赖里，Jackson 2 和 Kotlin 的版本由 Spring Boot 的依赖管理定（2.21.5、2.3.21），比库自己写的（2.18.9、1.8.0）新；OkHttp 4.12.0 和 Okio 3.6.0 照库的。升级 Spring Boot 会带着它们变，契约测试会跑在新版本上。
 
 - **一个适配器管一个型号：** 型号号写成“部署/型号”（蓝图 8.3），发给接口的型号名是第一个斜杠后面的部分。构造时给接口地址（到版本为止，如 `https://api.openai.com/v1`）、密钥和型号参数。参数有两个：`max_completion_tokens` 和 `reasoning_effort`，没给的不发。`reasoning_effort` 只认库知道的几种（`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`），写错的在建参数时就拒绝，所以区域包的检查（`R-4`）也查得出来（M3-11-2）。地址必须是 http 或 https，有主机，不带用户名、查询和片段；不合格时报错，但报错不抄地址，因为地址的用户名或查询里可能带着密钥。
+- **写明不留存（第 127 点）：** 每个请求都带 `store: false`。不写的话，OpenAI 留不留这段对话，由它后台项目里的一个开关决定，谁打开了就会留。写明以后，开关不起作用。这不影响 OpenAI 为防滥用最多留 30 天的记录，区域包里的 `retention: 30d` 说的就是它。
 - **流式：** 每段文字一到就交给输出。请求带 `stream_options.include_usage`，所以正常结束时，最后一块带着用量。请求只要一个回答，服务另外发来的选择（`index` 不是 0）不算。
 - **停下：** 每次调用有一个看守线程，每 10 毫秒看一次取消信号和时间；读回答的线程在每段之间也看，所以已经收到、还没交出去的段也不再交。调用结束，看守线程也跟着结束。
   - 回答还没开始时，取消这次请求。模型还在思考、连响应头都没发时，请求也当场断开。V-4 里那层能随时断开的 HTTP 客户端（`StoppableHttpClient`）就是为了这一种。

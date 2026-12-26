@@ -407,10 +407,14 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
         }
     }
 
-    /** What the request asks the API for. */
+    /**
+     * What the request asks the API for. It says that the answer is not to be stored: a request that says nothing leaves
+     * that to a switch in the provider's console, which anyone with access to it may turn on (point 127).
+     */
     private ChatCompletionCreateParams params(Request request) {
         ChatCompletionCreateParams.Builder params = ChatCompletionCreateParams.builder()
                 .model(name)
+                .store(false)
                 .addSystemMessage(request.instructions())
                 .streamOptions(ChatCompletionStreamOptions.builder().includeUsage(true).build());
         for (Turn turn : request.turns()) {
