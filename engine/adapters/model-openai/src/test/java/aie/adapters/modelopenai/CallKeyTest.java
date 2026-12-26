@@ -181,7 +181,7 @@ class CallKeyTest {
     @CsvSource({"401, invalid_api_key, invalid_request_error, KEY_REFUSED", "402, , billing_error, KEY_REFUSED",
             "403, unsupported_country_region_territory, request_forbidden, KEY_REFUSED",
             "429, api_key_spend_limit_exceeded, insufficient_quota, KEY_REFUSED",
-            "429, insufficient_quota, insufficient_quota, KEY_REFUSED", "429, rate_limit_exceeded, requests, MODEL_ERROR",
+            "429, insufficient_quota, insufficient_quota, KEY_REFUSED", "429, rate_limit_exceeded, requests, RATE_LIMITED",
             "400, invalid_value, invalid_request_error, REJECTED"})
     void aKeyTheServiceWouldNotTakeEndsTheCallAsSuchAndNothingQuotesIt(int status, String code, String type, Kind kind) {
         api.then(Script.json(status, error(code, type)));

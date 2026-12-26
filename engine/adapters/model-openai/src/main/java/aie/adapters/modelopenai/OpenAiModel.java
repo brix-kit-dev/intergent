@@ -446,12 +446,12 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
      * The kind of a status the service answered with, by the status and the service's error code or type. A 401, a 402
      * or a 403 is a key the service would not take (point 53-5-2), and so is a 429 that says the money behind the key has
      * run out: no call with the key goes through before someone sees to its account, or the limit resets. Any other 429
-     * is a rate limit. A redirect is a request the service would not take here (point 69).
+     * is a rate limit (point 123). A redirect is a request the service would not take here (point 69).
      */
     static Failed.Kind kind(int status, String code, String type) {
         if (status == TOO_MANY_REQUESTS) {
             return (code != null && OUT_OF_MONEY.contains(code)) || QUOTA_USED_UP.equals(type) ? Failed.Kind.KEY_REFUSED
-                    : Failed.Kind.MODEL_ERROR;
+                    : Failed.Kind.RATE_LIMITED;
         }
         if (status == UNAUTHORIZED || status == PAYMENT_REQUIRED || status == FORBIDDEN) {
             return Failed.Kind.KEY_REFUSED;

@@ -186,6 +186,13 @@ public interface ModelPort {
              */
             KEY_REFUSED,
             /**
+             * The model's service took no more requests of the key just now, as it had reached a limit of requests or tokens
+             * in a time: it answered 429. The service is there, and takes others by the next moment, so this is kept apart
+             * from {@link #MODEL_ERROR}: the gateway does not hold it against the model (point 123). A 429 that says the
+             * key's money has run out is {@link #KEY_REFUSED}.
+             */
+            RATE_LIMITED,
+            /**
              * The model or its service would not answer what it was asked, such as when its content filter ended the
              * answer. It is kept apart from {@link #REJECTED} because the gateway asks no other model then: a refusal is
              * an answer of its own (blueprint 8.6, M3-12-1).

@@ -832,6 +832,31 @@ class OwnKeysTest {
     }
 
     /**
+     * Point 123: when the application's own account is at its provider's limit, whether another model takes the answer is
+     * told by the breakers of its key. The backup's is open here, so its answers try claude again, while those with the
+     * platform's key, for which the backup's is closed, go on to the backup at once.
+     */
+    @Test
+    void aLimitOfAnApplicationsKeyIsTriedAgainOrLeftByTheKeysOwnBreakers() {
+        place(ANTHROPIC, KEY, KEY_ID);
+        ModelPort.Result full = new ModelPort.Failed(ModelPort.Failed.Kind.RATE_LIMITED, "full", 0, new ModelPort.Usage(0, 0));
+        Gateway gateway = gateway(models(request -> full, request -> request.key() == null ? DONE : DOWN), route(CLAUDE, BACKUP));
+        for (int answer = 0; answer < 4; answer++) {
+            answer(gateway);
+        }
+        assertThat(calls).as("the backup's 10 failures open its breaker").hasSize(14)
+                .filteredOn(call -> call.equals(BACKUP + " with its key")).hasSize(10);
+        calls.clear();
+
+        assertThat(answer(gateway)).isEqualTo(new Failed(0, new Usage(0, 0)));
+        assertThat(calls).containsExactly(CLAUDE + " with its key", CLAUDE + " with its key", CLAUDE + " with its key");
+        calls.clear();
+
+        assertThat(answer(gateway, WITHOUT_KEYS, DataClass.PUBLIC)).isEqualTo(new Completed(new Usage(5, 2)));
+        assertThat(calls).containsExactly(CLAUDE + " with the platform's key", BACKUP + " with the platform's key");
+    }
+
+    /**
      * Point 53-6-1 (ADR-0002 decision 7): a text of an application that placed a key of its own is measured against the
      * application's own limit, and that alone, so it is checked though its tenant has spent the platform's budget; so is
      * one whose key its provider refused, as its calls go with no other. Without a key, the platform's budget holds.

@@ -25,8 +25,9 @@ import org.slf4j.LoggerFactory;
  * call, at most once a second.
  *
  * <p>A breaker counts its calls of the last 60 s, by the second, and among them those that failed as a model error, ran
- * out of time or fell silent for longer than the route allows (point 84). A request or a key the model would not take, a refusal, an interrupt, a cancel or a call that threw tells
- * nothing of the model's service, so it does not count at all. Once at least 10 calls in the window have more than half
+ * out of time or fell silent for longer than the route allows (point 84). A request or a key the model would not take, a
+ * limit its service has reached (point 123), a refusal, an interrupt, a cancel or a call that threw tells nothing of the
+ * model's service, so it does not count at all. Once at least 10 calls in the window have more than half
  * of them failed, the breaker opens: for 30 s the gateway skips the model for the calls the breaker is for, and goes on to
  * the next model of the route. Then it lets one trial call through, while the other answers still skip the model. A trial
  * that answers closes the breaker, and the count starts afresh; one that fails opens it for 30 s more; one that tells
@@ -61,8 +62,8 @@ final class Breakers {
         /** The model failed as a model error, ran out of time, or sent nothing for too long. */
         FAILED,
         /**
-         * Neither: the model would not take the request or its key, or refused it, or the call was cancelled, interrupted
-         * or threw.
+         * Neither: the model would not take the request or its key, or no more requests just now, or refused it, or the call
+         * was cancelled, interrupted or threw.
          */
         NEITHER
     }

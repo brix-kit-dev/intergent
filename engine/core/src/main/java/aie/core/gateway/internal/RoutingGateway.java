@@ -113,17 +113,18 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     private static final long NO_PIECE = -1;
     /**
      * The failures after which the next model of the route answers instead (M3-12 decision 1): a model error, a silence
-     * longer than the route allows (point 84), a request the model would not take, which another model may well take, or a
-     * key its service would not take (point 53-5-1), as the next model goes with another key. Only the platform's key goes
-     * on so: the application's own key refused ends the answer (point 53-5-4-3).
+     * longer than the route allows (point 84), a request the model would not take, which another model may well take, a
+     * limit its service has reached (point 123), which is the model's own, or a key its service would not take (point
+     * 53-5-1), as the next model goes with another key. Only the platform's key goes on so: the application's own key
+     * refused ends the answer (point 53-5-4-3).
      */
     private static final Set<ModelPort.Failed.Kind> FALLING_BACK =
             EnumSet.of(ModelPort.Failed.Kind.MODEL_ERROR, ModelPort.Failed.Kind.SILENT, ModelPort.Failed.Kind.REJECTED,
-                    ModelPort.Failed.Kind.KEY_REFUSED);
+                    ModelPort.Failed.Kind.RATE_LIMITED, ModelPort.Failed.Kind.KEY_REFUSED);
     /**
      * How many times one answer tries a model again after a model error (M3-12 decision 2), so 3 calls of it at most. A
      * request the model would not take is not tried again, nor a key its service would not take: it goes to the next model
-     * at once.
+     * at once. So does a call that met a limit of the model's service, unless no other model takes it (point 123).
      */
     static final int RETRIES = 2;
     /** The wait before a retry is at most this, doubled with each retry: 0.5 s before the first, 1 s before the second. */
@@ -449,12 +450,12 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
                         + " answer went out", request.task(), model, route.prompts().get(model).id(), lastModel);
             }
             ModelKeys.Opened key = paying.keyOf(model);
+            List<String> others = candidates.subList(at + 1, candidates.size());
+            BooleanSupplier another = () -> others.stream().anyMatch(other -> paying.takesAll(breakers, other));
             Call call = null;
             try {
-                List<String> others = candidates.subList(at + 1, candidates.size());
-                Breakers.Permit entered = permit;
-                call = call(request, output, route, question, model, shown, deadline, key, new Silence(route.silence(),
-                        () -> others.stream().anyMatch(other -> paying.takesAll(breakers, other)), entered::openedSince));
+                call = call(request, output, route, question, model, shown, deadline, key,
+                        new Silence(route.silence(), another, permit::openedSince));
             } finally {
                 permit.end(call == null ? Breakers.Outcome.NEITHER : health(call));
             }
@@ -468,7 +469,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
                 return ended(request, withUsage(call.result(), spent), skipped);
             }
             String next = at + 1 < candidates.size() ? candidates.get(at + 1) : null;
-            switch (after(request, call, model, retries, next, route, deadline, paying)) {
+            switch (after(request, call, model, retries, next, another, route, deadline, paying)) {
                 case RETRY -> retries++;
                 case NEXT -> {
                     at++;
@@ -484,8 +485,9 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     /**
      * How a call went for its model's breaker (M3-12 decision 5): the model answered when it completed, or when the output
      * check stopped what it wrote, however the model then ended; it failed as a model error, once its time ran out or once
-     * it was silent for too long; a request it would not take, a key it would not take, a refusal, an interrupt or a
-     * cancel tells nothing of its service.
+     * it was silent for too long; a request it would not take, a key it would not take, a limit its service has reached, a
+     * refusal, an interrupt or a cancel tells nothing of its service. A limit would tell of the calls made, and one tenant
+     * can make those that reach it: were it held against the model, the model would be skipped for every tenant (point 123).
      */
     private static Breakers.Outcome health(Call call) {
         if (call.result() instanceof OutputBlocked) {
@@ -545,25 +547,30 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
 
     /**
      * What the answer does after a call (blueprint 8.6). Only a call that failed as a model error, a request its model would
-     * not take (M3-12 decision 1) or the platform's key its service would not take (point 53-5-1; the application's own
-     * key refused ended the answer before, point 53-5-4-3), with nothing of its answer gone out to the caller, so the
-     * caller never gets two answers, leaves the answer to another call: a refusal is an answer of its
-     * own, the time is up after a time-out, and an interrupt is this side's. A model error goes to the same model again
-     * while it has retries left (M3-12-2), after the backoff's wait, unless the model's breaker is open by now (M3-12-3); a
-     * silence that was too long (point 84), a request or a key the model would not take, and a model error once the
+     * not take (M3-12 decision 1), a limit its service has reached (point 123) or the platform's key its service would not
+     * take (point 53-5-1; the application's own key refused ended the answer before, point 53-5-4-3), with nothing of its
+     * answer gone out to the caller, so the caller never gets two answers, leaves the answer to another call: a refusal is
+     * an answer of its own, the time is up after a time-out, and an interrupt is this side's. A model error goes to the
+     * same model again while it has retries left (M3-12-2), after the backoff's wait, unless the model's breaker is open by
+     * now (M3-12-3); so does a limit, while no model after it takes every call. A silence that was too long (point 84), a
+     * request or a key the model would not take, any other limit, and a model error once the
      * retries are spent or the breaker open, go to the next model (M3-12-1), when there is one, which the log tells once a
      * breaker lets it through. Neither while the caller
      * asks the answer to stop, as the instance does too when it stops, or the thread is interrupted; nor once the answer's
      * time is up, or would be before the wait ends; a stop during the wait ends the answer too. Each of these is logged by
      * the task and the models, never a text.
+     *
+     * @param next the next model of the route that takes the class, or null when there is none
+     * @param another tells whether a model after this one takes every call now, its breaker closed
      */
-    private Then after(Request request, Call call, String model, int retries, String next, Route route, Deadline deadline,
-            Paying paying) {
+    private Then after(Request request, Call call, String model, int retries, String next, BooleanSupplier another,
+            Route route, Deadline deadline, Paying paying) {
         if (!(call.result() instanceof Failed) || !(call.outcome() instanceof ModelPort.Failed failed)
                 || !FALLING_BACK.contains(failed.kind()) || call.letOut()) {
             return Then.END;
         }
-        boolean again = failed.kind() == ModelPort.Failed.Kind.MODEL_ERROR && retries < RETRIES;
+        boolean again = retries < RETRIES && (failed.kind() == ModelPort.Failed.Kind.MODEL_ERROR
+                || failed.kind() == ModelPort.Failed.Kind.RATE_LIMITED && !another.getAsBoolean());
         if (again && paying.skips(breakers, model)) {
             LOG.info("The task {} does not try the model {} again, as its breaker is open", request.task(), model);
             again = false;

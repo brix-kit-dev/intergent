@@ -324,7 +324,7 @@ class AnthropicModelTest {
                 arguments(404, "not_found_error", null, Kind.REJECTED),
                 arguments(408, "timeout_error", null, Kind.MODEL_ERROR),
                 arguments(413, "request_too_large", null, Kind.REJECTED),
-                arguments(429, "rate_limit_error", null, Kind.MODEL_ERROR),
+                arguments(429, "rate_limit_error", null, Kind.RATE_LIMITED),
                 arguments(429, "rate_limit_error", "enforced_spend_limit_reached", Kind.KEY_REFUSED),
                 arguments(500, "api_error", null, Kind.MODEL_ERROR),
                 arguments(504, "timeout_error", null, Kind.MODEL_ERROR),

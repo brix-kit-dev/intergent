@@ -2218,11 +2218,12 @@ class RoutingGatewayTest {
      * 53-5-1), as the next model goes with a key of its own; and a silence longer than the route allows (point 84). A
      * model error goes to the same model twice more first
      * (M3-12-2), as a service that broke may well answer the next time; a request or a key the model would not take, it
-     * would not take the next time either. A refusal is an answer of its own (blueprint 8.6); the time running out is the
+     * would not take the next time either; and a limit its service has reached (point 123) the next model does not share.
+     * A refusal is an answer of its own (blueprint 8.6); the time running out is the
      * whole answer's; an interrupt is this side's. The answer then fails as its model did.
      */
     @Test
-    void onlyAModelErrorOrASilenceOrARequestOrAKeyTheModelWouldNotTakeGoesToTheNextModel() {
+    void aCallGoesToTheNextModelUnlessItsFailureIsTheAnswersOwnOrThisSides() {
         for (ModelPort.Failed.Kind kind : ModelPort.Failed.Kind.values()) {
             calls.clear();
             Gateway gateway = new RoutingGateway(NO_WAIT, Map.of(
@@ -2238,7 +2239,7 @@ class RoutingGatewayTest {
                     assertThat(calls).as(kind.name()).extracting(ModelPort.Request::model)
                             .containsExactly("first", "first", "first", "second");
                 }
-                case SILENT, REJECTED, KEY_REFUSED -> {
+                case SILENT, REJECTED, KEY_REFUSED, RATE_LIMITED -> {
                     assertThat(result).as(kind.name()).isEqualTo(new Completed(new Usage(8, 2)));
                     assertThat(calls).as(kind.name()).extracting(ModelPort.Request::model).containsExactly("first", "second");
                 }
@@ -2614,12 +2615,12 @@ class RoutingGatewayTest {
     }
 
     /**
-     * M3-12 decision 1: only a model error is tried again on its model. A request or a key the model would not take, it
-     * would not take the next time either; a refusal is an answer of its own; the time is up after a time-out; an interrupt
-     * is this side's.
+     * M3-12 decision 1: only a model error is tried again on its model, and a limit its service has reached, when there is
+     * no other model to go to (point 123). A request or a key the model would not take, it would not take the next time
+     * either; a refusal is an answer of its own; the time is up after a time-out; an interrupt is this side's.
      */
     @Test
-    void onlyAModelErrorIsTriedAgain() {
+    void onlyAModelErrorOrALimitWithNoOtherModelIsTriedAgain() {
         for (ModelPort.Failed.Kind kind : ModelPort.Failed.Kind.values()) {
             calls.clear();
             List<Integer> asked = new CopyOnWriteArrayList<>();
@@ -2628,7 +2629,7 @@ class RoutingGatewayTest {
                         return Duration.ZERO;
                     }, Map.of("m", model("m", endedAs(kind, new ModelPort.Usage(3, 0)))),
                     Map.of("chat", route("m")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
-            boolean again = kind == ModelPort.Failed.Kind.MODEL_ERROR;
+            boolean again = kind == ModelPort.Failed.Kind.MODEL_ERROR || kind == ModelPort.Failed.Kind.RATE_LIMITED;
 
             assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).as(kind.name())
                     .isEqualTo(new Failed(0, new Usage(again ? 9 : 3, 0)));
@@ -2800,10 +2801,15 @@ class RoutingGatewayTest {
 
     /** A model that fails as a model error, with no piece, while it is down, and answers "a" when it is not. */
     private RoutingGateway.Model downWhile(String name, AtomicBoolean down) {
+        return failingWhile(name, down, ModelPort.Failed.Kind.MODEL_ERROR);
+    }
+
+    /** A model that fails in this way, with no piece, while this holds, and answers "a" when it does not. */
+    private RoutingGateway.Model failingWhile(String name, AtomicBoolean failing, ModelPort.Failed.Kind kind) {
         return new RoutingGateway.Model((request, out) -> {
             calls.add(request);
-            if (down.get()) {
-                return new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, name + " is down", 0, new ModelPort.Usage(1, 0));
+            if (failing.get()) {
+                return new ModelPort.Failed(kind, name + " is down", 0, new ModelPort.Usage(1, 0));
             }
             out.text("a");
             return DONE;
@@ -2988,8 +2994,8 @@ class RoutingGatewayTest {
 
     /**
      * M3-12 decision 5: only a model error, a call that ran out of time or a silence longer than the route allows (point
-     * 84) counts against a model. A request or a key it
-     * would not take, a refusal, an interrupt or a cancel counts not at all, so 12 of them leave its breaker closed.
+     * 84) counts against a model. A request or a key it would not take, a limit its service has reached (point 123), a
+     * refusal, an interrupt or a cancel counts not at all, so 12 of them leave its breaker closed.
      */
     @Test
     void onlyAModelErrorOrATimeOutOrASilenceCountsAgainstAModel() {
@@ -3010,10 +3016,86 @@ class RoutingGatewayTest {
                 // A call an answer, the 10th of which opens the breaker; then none.
                 case ModelPort.Failed failed when failed.kind() == ModelPort.Failed.Kind.TIMED_OUT
                         || failed.kind() == ModelPort.Failed.Kind.SILENT -> 10;
+                // Three calls an answer, all of them made.
+                case ModelPort.Failed failed when failed.kind() == ModelPort.Failed.Kind.RATE_LIMITED -> 36;
                 default -> 12;
             };
             assertThat(calls).as(ending.toString()).hasSize(made);
         }
+    }
+
+    /**
+     * Point 123: the calls of one tenant may use up what the model's service takes in a minute. The service then turns
+     * calls away, but it is there: its breaker, which every tenant's calls share, stays closed, however many it turns away.
+     * Each answer meanwhile goes on to the next model at once, with no wait and no retry, and the first answer that the
+     * service has room for, another tenant's here, has its first model again.
+     */
+    @Test
+    void aLimitOneTenantReachedAtAModelsServiceSkipsTheModelForNobody() {
+        AtomicBoolean full = new AtomicBoolean(true);
+        List<Integer> waits = new CopyOnWriteArrayList<>();
+        Gateway gateway = new RoutingGateway(retry -> {
+                    waits.add(retry);
+                    return Duration.ZERO;
+                }, Map.of("first", failingWhile("first", full, ModelPort.Failed.Kind.RATE_LIMITED), "second", model("second", DONE, "b")),
+                Map.of("chat", route("first", "second")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+        for (int answer = 0; answer < 12; answer++) {
+            calls.clear();
+            assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isInstanceOf(Completed.class);
+            assertThat(calls).extracting(ModelPort.Request::model).as("answer " + answer).containsExactly("first", "second");
+        }
+        assertThat(waits).isEmpty();
+        full.set(false);
+        calls.clear();
+
+        Checked others = (Checked) gateway.checkInput(OTHER_TENANT, "chat", "Hello");
+        assertThat(answer(gateway, new Request("chat", List.of(new Turn(Role.USER, "Hello")), NEVER, DataClass.PUBLIC, others,
+                MESSAGE))).isInstanceOf(Completed.class);
+
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("first");
+    }
+
+    /**
+     * Point 123: while the breaker of each model after it is open, a model whose service has reached its limit is tried
+     * again, as one that failed is, since that is the best chance the answer has. The service has room at the second try here.
+     */
+    @Test
+    void aModelAtItsLimitIsTriedAgainWhileNoOtherModelTakesTheAnswer() {
+        ModelPort.Result broke = new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "broke", 0, new ModelPort.Usage(1, 0));
+        AtomicInteger asked = new AtomicInteger();
+        RoutingGateway.Model first = new RoutingGateway.Model((request, out) -> {
+            calls.add(request);
+            if (asked.incrementAndGet() == 1) {
+                return new ModelPort.Failed(ModelPort.Failed.Kind.RATE_LIMITED, "full", 0, new ModelPort.Usage(0, 0));
+            }
+            out.text("a");
+            return DONE;
+        }, DataClass.SENSITIVE, PRICE);
+        Gateway gateway = breaking(new AtomicLong(), Map.of("first", first, "second", model("second", broke)),
+                Map.of("opening", route("second"), "chat", route("first", "second")));
+        for (int answer = 0; answer < 4; answer++) {
+            answer(gateway, ask(gateway, "opening", "Hello"));
+        }
+        calls.clear();
+
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Completed(new Usage(5, 2)));
+
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("first", "first");
+    }
+
+    /**
+     * Point 123: with every model at its limit, each is asked once and only the last one again, as no model comes after it.
+     * That the breaker of the one before is closed too leaves the answer no other: it does not go back.
+     */
+    @Test
+    void withEveryModelAtItsLimitOnlyTheLastOneIsTriedAgain() {
+        ModelPort.Result full = new ModelPort.Failed(ModelPort.Failed.Kind.RATE_LIMITED, "full", 0, new ModelPort.Usage(0, 0));
+        Gateway gateway = new RoutingGateway(NO_WAIT, Map.of("first", model("first", full), "second", model("second", full)),
+                Map.of("chat", route("first", "second")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Failed(0, new Usage(0, 0)));
+
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("first", "second", "second", "second");
     }
 
     /**

@@ -454,12 +454,12 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
     /**
      * The kind of a status the service answered with, by the status and the service's error code. A 401, a 402 or a 403
      * is a key the service would not take (point 53-5-1), and so is the monthly spend limit: no call with the key goes
-     * through before someone sees to its account, or the limit resets. A redirect is a request the service would not take
-     * here.
+     * through before someone sees to its account, or the limit resets. Any other 429 is a rate limit (point 123); a 529,
+     * the service's own load, is not. A redirect is a request the service would not take here.
      */
     static Failed.Kind kind(int status, String code) {
         if (status == TOO_MANY_REQUESTS) {
-            return SPEND_LIMIT.equals(code) ? Failed.Kind.KEY_REFUSED : Failed.Kind.MODEL_ERROR;
+            return SPEND_LIMIT.equals(code) ? Failed.Kind.KEY_REFUSED : Failed.Kind.RATE_LIMITED;
         }
         if (status == UNAUTHORIZED || status == PAYMENT_REQUIRED || status == FORBIDDEN) {
             return Failed.Kind.KEY_REFUSED;

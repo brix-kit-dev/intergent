@@ -188,7 +188,7 @@ class CallKeyTest {
     @ParameterizedTest(name = "{0} {1} {2}")
     @CsvSource({"401, authentication_error, , KEY_REFUSED", "402, billing_error, , KEY_REFUSED",
             "403, permission_error, , KEY_REFUSED", "429, rate_limit_error, enforced_spend_limit_reached, KEY_REFUSED",
-            "429, rate_limit_error, , MODEL_ERROR", "400, invalid_request_error, , REJECTED"})
+            "429, rate_limit_error, , RATE_LIMITED", "400, invalid_request_error, , REJECTED"})
     void aKeyTheServiceWouldNotTakeEndsTheCallAsSuchAndNothingQuotesIt(int status, String type, String code, Kind kind) {
         api.then(Script.json(status, error(type, code)));
 
