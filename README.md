@@ -1550,11 +1550,11 @@ curl -s -X PUT http://127.0.0.1:18080/v1/model-choices/customer_chat -H "Authori
 ```bash
 curl -s -X POST http://127.0.0.1:18080/v1/sessions -H "Authorization: Bearer $API_KEY" \
   -H 'Content-Type: application/json' \
-  -d '{"external_user_id":"host-user-1","scopes":["orders:read"],"context":{"order_id":"A-1001"},"locale":"ja-JP"}'
+  -d '{"external_user_id":"host-user-1","identity_level":"verified","scopes":["orders:read"],"context":{"order_id":"A-1001"},"locale":"ja-JP"}'
 ```
 
 - **终端用户：** 同一个应用里，同一个外部用户号第一次出现时新建终端用户，以后每次都是同一个。
-- **身份等级：** 不写就是 `verified`，也可以写 `unverified`。`anonymous` 属于站点键，这里返回 400。
+- **身份等级：** 宿主核实过这个用户是谁（比如登录过），要写 `verified`；不写就是 `unverified`（[ADR-0005](docs/adr/0005-stricter-rules-before-release.md)）。`anonymous` 属于站点键，这里返回 400。
 - **检查：** 外部用户号、权限范围、上下文、语言和合计大小，任何一项不合格都返回 400 `invalid_request`，并说明是哪一项，见[开通租户](#开通租户)一节的“会话令牌”。检查都在新建终端用户之前，所以被拒的请求不留下终端用户。
 - **语言：** 按标准写法写进令牌，比如 `ja-jp` 写成 `ja-JP`。
 - **代下级租户：** 带 `On-Behalf-Of` 时，终端用户和令牌都属于下级租户的那个应用。

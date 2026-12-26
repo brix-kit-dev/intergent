@@ -377,7 +377,8 @@ class IdentityControllerTest {
         Instant before = Instant.now().truncatedTo(ChronoUnit.SECONDS);
 
         HttpResponse<String> response = createSession(
-                "{\"external_user_id\":\"host-user-1\",\"scopes\":[\"orders:read\"],\"context\":{\"order_id\":\"A-1001\"},\"locale\":\"ja-jp\"}");
+                "{\"external_user_id\":\"host-user-1\",\"identity_level\":\"verified\",\"scopes\":[\"orders:read\"],"
+                        + "\"context\":{\"order_id\":\"A-1001\"},\"locale\":\"ja-jp\"}");
 
         assertThat(response.statusCode()).isEqualTo(201);
         assertThat(response.headers().firstValue("Request-Id")).isPresent();
@@ -392,12 +393,14 @@ class IdentityControllerTest {
         assertThat(END_USERS.calls).containsExactly("ten_test/app_test resolves host-user-1");
     }
 
+    /** A host that does not say it checked who the user is has not vouched for them (point 90, ADR-0005). */
     @Test
-    void aSessionNeedsOnlyTheHostsIdForTheEndUser() throws Exception {
+    void aSessionNeedsOnlyTheHostsIdAndIsUnverifiedThen() throws Exception {
         HttpResponse<String> response = createSession("{\"external_user_id\":\"host-user-2\"}");
 
         assertThat(carried(response)).isEqualTo(new SessionTokens.Session("ten_test", "app_test",
-                JSON.readValue(response.body(), Session.class).getEndUserId(), IdentityLevel.VERIFIED, List.of(), Map.of(), null));
+                JSON.readValue(response.body(), Session.class).getEndUserId(), IdentityLevel.UNVERIFIED, List.of(), Map.of(), null));
+        assertThat(JSON.readValue(response.body(), Session.class).getIdentityLevel()).isEqualTo("unverified");
         assertThat(JSON.readValue(response.body(), Session.class).getScopes()).isEmpty();
     }
 

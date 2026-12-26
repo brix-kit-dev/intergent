@@ -109,7 +109,8 @@ class SessionsTest {
     void aSessionIsForAnEndUserOfTheKeysApplication() throws Exception {
         String hostId = newHostId();
 
-        Session answer = answer(post(key, "{\"external_user_id\":\"" + hostId + "\",\"scopes\":[\"faq\"],\"locale\":\"ja-JP\"}"));
+        Session answer = answer(post(key, "{\"external_user_id\":\"" + hostId
+                + "\",\"identity_level\":\"verified\",\"scopes\":[\"faq\"],\"locale\":\"ja-JP\"}"));
 
         assertThat(endUsers(hostId)).containsExactly(tenant + " " + application + " " + answer.getEndUserId());
         SessionTokens.Verified verified = TestApi.SESSION_TOKENS.verify(answer.getToken()).orElseThrow();
@@ -148,7 +149,7 @@ class SessionsTest {
         assertThat(replay.body()).doesNotContain("token").doesNotContain(original.getToken());
         assertThat(replayed.getEndUserId()).isEqualTo(original.getEndUserId());
         assertThat(replayed.getExpiresAt()).isEqualTo(original.getExpiresAt());
-        assertThat(replayed.getIdentityLevel()).isEqualTo("verified");
+        assertThat(replayed.getIdentityLevel()).isEqualTo("unverified");
         assertThat(replayed.getScopes()).containsExactly("faq");
         assertThat(replay.headers().firstValue("Request-Id")).isNotEqualTo(first.headers().firstValue("Request-Id"));
         assertThat(TestDatabase.firstColumn(DATABASE,

@@ -29,7 +29,10 @@ final class SessionRequests {
     /** Scope names and context keys, as the contract's pattern says. It must match the whole name. */
     static final Pattern NAME = Pattern.compile("[A-Za-z0-9_.:-]+");
 
-    /** A body that passed every check, with the default level and the locale in standard form, or null without one. */
+    /**
+     * A body that passed every check. A host that gives no level has not said that it checked the user, so the level is
+     * {@code unverified} then (ADR-0005). The locale is in standard form, or null without one.
+     */
     record Checked(String externalId, IdentityLevel identityLevel, List<String> scopes, Map<String, String> context,
             String locale) {
     }
@@ -73,7 +76,7 @@ final class SessionRequests {
                     + " bytes together as JSON, and these take " + bytes);
         }
         IdentityLevel level = body.getIdentityLevel() == null
-                ? IdentityLevel.VERIFIED
+                ? IdentityLevel.UNVERIFIED
                 : IdentityLevel.fromWireName(body.getIdentityLevel().getValue()).orElseThrow();
         return new Checked(externalId, level, List.copyOf(scopes), Map.copyOf(context), locale);
     }

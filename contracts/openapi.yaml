@@ -1160,7 +1160,9 @@ components:
           $ref: "#/components/schemas/ExternalUserId"
         identity_level:
           type: string
-          description: Defaults to `verified`. `anonymous` belongs to site keys.
+          description: |
+            How far the host vouches for this user: `verified` when it has checked who they are, such
+            as by its own login. Defaults to `unverified`. `anonymous` belongs to site keys.
           enum: [unverified, verified]
         scopes:
           type: array
