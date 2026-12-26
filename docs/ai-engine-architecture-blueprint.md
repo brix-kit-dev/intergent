@@ -1,8 +1,8 @@
 # Intergent AI 引擎架构设计蓝图
 
-> **版本**: v1.4（已冻结）
-> **日期**: 2026-12-24
-> **状态**: 已冻结。Q-1 到 Q-5 已全部确认，所有单向门都已定下。单向门和红线的变更按 17.3 走 ADR，从 v0.4 到 v1.0 的每一点改动见提交历史。v1.1 的改动见 [ADR-0001](adr/0001-internal-error-code.md)，v1.2 的改动见 [ADR-0002](adr/0002-tenant-model-keys.md)，v1.3 的改动见 [ADR-0003](adr/0003-busy-database.md)，v1.4 的改动见 [ADR-0004](adr/0004-same-answer-for-a-retry.md)
+> **版本**: v1.5（已冻结）
+> **日期**: 2026-12-27
+> **状态**: 已冻结。Q-1 到 Q-5 已全部确认，所有单向门都已定下。单向门和红线的变更按 17.3 走 ADR，从 v0.4 到 v1.0 的每一点改动见提交历史。v1.1 的改动见 [ADR-0001](adr/0001-internal-error-code.md)，v1.2 的改动见 [ADR-0002](adr/0002-tenant-model-keys.md)，v1.3 的改动见 [ADR-0003](adr/0003-busy-database.md)，v1.4 的改动见 [ADR-0004](adr/0004-same-answer-for-a-retry.md)，v1.5 的改动见 [ADR-0005](adr/0005-stricter-rules-before-release.md)
 > **权限**: 本文件不授权任何代码改动、远端操作或部署
 > **关联**: [AI 产品平台技术方案](ai-product-platform-technical-plan.md)（为什么做、做什么）、[AI 客服方案](ai-customer-service-module-development-guide.md)（第一个产品）。这两份还没有放进本仓库
 
@@ -414,9 +414,9 @@ deploy/            镜像、Compose、Helm、ECS 配置
 | 项目 | 约定 | 依据 |
 | --- | --- | --- |
 | 版本 | 路径 `/v1`，加日期版本头 `Engine-Version: 2026-11-05`。每个应用锁定一个日期版本 | Stripe。Dev 阶段只有一个版本，版本转换层在第一次破坏性变更时才写 |
-| 兼容规则 | 新增字段、新增可选参数、新增事件类型、新增枚举值不算破坏性。删除、改名、改语义才算。客户端必须忽略不认识的事件和字段 | Stripe |
+| 兼容规则 | 新增字段、新增可选参数、新增事件类型、新增枚举值不算破坏性。删除、改名、改语义才算。客户端必须忽略不认识的事件和字段。引擎不忽略：请求正文里有契约没写的字段就回 400，说出是哪个 | Stripe |
 | 错误 | `application/problem+json`，带稳定的 `code` | RFC 9457 |
-| 幂等 | 所有有副作用的 POST 接受 `Idempotency-Key`。键按租户和应用隔离，保留 24 小时。同一个键配不同的请求体返回 422 | Stripe；IETF 草案 08 |
+| 幂等 | 所有有副作用的 POST 接受 `Idempotency-Key`。键按租户和应用隔离，保留 24 小时。同一个键配不同的请求体返回 422。402、403、429、503 说明什么都没做，所以不存，同一个键再发会真的执行 | Stripe；IETF 草案 08 |
 | 追踪 | 接收并透传 `traceparent`，响应返回 `Request-Id` | W3C Trace Context |
 | 分页 | 游标分页，不用页码 | Stripe |
 | ID | 带类型前缀的可排序字符串，如 `conv_...`。密钥带环境和单元码（见 12.1），如 `aie_live_jp1_...`，不查库就能解析。前缀不用品牌名，产品改名不影响存量密钥 | Stripe。为将来按单元路由留口子 |
@@ -508,7 +508,9 @@ sequenceDiagram
 | 平台型宿主 | 一个密钥代多个下级租户操作，请求头 `On-Behalf-Of` | 字段和校验现在留好 |
 | 企业单点登录 | OIDC | 后续 |
 
-来源校验只防别的网站嵌入，防不了脚本。所以匿名令牌权限最低，并按站点键限流、受预算上限约束。
+来源校验只防别的网站嵌入，防不了脚本。所以匿名令牌权限最低，并按站点键限流、受预算上限约束。令牌过期后 7 天内能续，访客接着原来的会话；从第一张算起满 30 天就不能再续，之后是新访客。
+
+宿主换令牌时没说核实过这个用户，就当作没核实过（`unverified`）。同一个外部标识，核实过的和没核实过的是两个终端用户，互相看不到会话。
 
 平台型宿主是给 Brix 这类本身多租户的系统留的。它对应 Stripe Connect 的模式，事后补会动租户模型，所以现在就把 `parent_tenant_id` 留好。
 
@@ -610,7 +612,7 @@ Brix 的金仓支持目前只有 `DatabaseDialect` 枚举和驱动类名映射�
 | --- | --- | --- |
 | `invalid_request` | 400、405、406、413、415 | 请求格式不对。客户端看 `code`，HTTP 状态保持协议上的含义 |
 | `unauthorized` | 401 | 密钥或令牌无效、过期 |
-| `budget_exceeded` | 402 | 预算用完，重试没有用。产品层决定怎么办，比如转留言 |
+| `budget_exceeded` | 402 | 预算用完，预算恢复以前重试没有用。产品层决定怎么办，比如转留言 |
 | `forbidden` | 403 | 调用方没有这个接口的权限 |
 | `not_found` | 404 | 资源不存在，或不属于这个调用方 |
 | `idempotency_key_in_use` | 409 | 同一个键的请求还在处理。提问不返回这个错误：要流的接上同一个流，要 JSON 的等到同一条回答 |
@@ -636,7 +638,7 @@ Brix 的金仓支持目前只有 `DatabaseDialect` 枚举和驱动类名映射�
 | --- | --- | --- |
 | Tenant | `tenant_id`、`parent_tenant_id`、`isolation_tier`、`cell_id` | 合同和计费主体 |
 | Application | `tenant_id`、`environment`、`api_version`、`default_data_class` | 一个集成。测试和正式是两个应用，测试应用默认走模拟模型。可以放自己的模型密钥，在区域包的范围里选型号（8.3、8.4） |
-| EndUser | `end_user_id`、`tenant_id`、`application_id`、`external_id` | 只存宿主给的外部标识，引擎不管账号。其他表只引用 `end_user_id`，它是随机生成的 |
+| EndUser | `end_user_id`、`tenant_id`、`application_id`、`external_id` | 只存宿主给的外部标识，引擎不管账号。同一个标识，核实过的和没核实过的各是一个。其他表只引用 `end_user_id`，它是随机生成的 |
 | Principal | 字符串，如 `user:123`、`group:abc`、`public` | 文档权限用 |
 
 ### 7.2 隔离等级

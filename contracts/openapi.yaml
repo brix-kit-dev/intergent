@@ -1314,6 +1314,9 @@ components:
           x-extensible-enum: [in_progress, completed, blocked, cancelled, failed]
         text:
           type: string
+          description: |
+            May hold placeholders such as `[phone]`, `[email]` or `[card]`: the engine writes them in
+            an answer for personal data that the model gave and nobody had told it.
         citations:
           type: array
           items:
