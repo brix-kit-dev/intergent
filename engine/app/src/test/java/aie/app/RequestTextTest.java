@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -40,10 +41,13 @@ import tools.jackson.databind.json.JsonMapper;
  * the operations, their bodies and every string in them from the contract, and calls each operation on the real web
  * stack with stand-ins, once for each string with a NUL at its start, in its middle and at its end, so a field added to
  * the contract later is checked here without a change to this test. Each operation needs a body here that passes every
- * check and holds every string of its schema; without one, this test fails and says what to add.
+ * check and holds every value of its schema; without one, this test fails and says what to add.
  *
  * <p>The one exception is the anonymous session's site_key. It is a credential, and a credential that is wrong in any
  * way reads as unknown, 401, as an API key does.
+ *
+ * <p>Point 115: the same bodies show that each value is taken only as the JSON type its schema names, and a body only as
+ * an object. Jackson on its own takes more, and what a caller once gets away with has to work from then on.
  */
 class RequestTextTest {
 
@@ -56,7 +60,7 @@ class RequestTextTest {
             "provider", "anthropic", "task", "customer_chat");
     /** A page the stand-in site key lists, for the operation that takes no credential but a site key. */
     private static final String PAGE = "https://shop.example.com";
-    /** A body for each operation that passes every check and holds every string of the operation's schema. */
+    /** A body for each operation that passes every check and holds every value of the operation's schema. */
     private static final Map<String, String> BODIES = Map.of(
             "createSession", "{\"external_user_id\":\"u1\",\"identity_level\":\"verified\",\"scopes\":[\"faq\"],"
                     + "\"context\":{\"order_id\":\"A-1001\"},\"locale\":\"ja-JP\"}",
@@ -73,6 +77,12 @@ class RequestTextTest {
     private static final Set<String> CREDENTIALS = Set.of("createAnonymousSession: site_key");
     /** Stands in a path for every value of a map, such as each value of a session's context. */
     private static final String EACH = "*";
+    /** JSON values of each type a schema can name, empty ones too, and strings a lenient reader takes for other types. */
+    private static final List<Map.Entry<String, Object>> SAMPLES = List.of(Map.entry("string", "words"), Map.entry("string", ""),
+            Map.entry("string", "5"), Map.entry("string", "true"),
+            Map.entry("integer", 5), Map.entry("number", 1.5), Map.entry("boolean", true), Map.entry("boolean", false),
+            Map.entry("array", List.of()), Map.entry("array", List.of("words")), Map.entry("object", Map.of()),
+            Map.entry("object", Map.of("text", "words")));
 
     private static final TestApi.StandInKeys KEYS = new TestApi.StandInKeys();
     private static final TestApi.StandInEndUsers END_USERS = new TestApi.StandInEndUsers();
@@ -81,12 +91,49 @@ class RequestTextTest {
     private static ConfigurableApplicationContext context;
     private static int port;
 
-    /** An operation of the contract with a JSON body, whether it takes a credential, and the strings of its body. */
-    record Operation(String method, String path, String operationId, boolean credential, List<List<Object>> strings) {
+    /** An operation of the contract with a JSON body, whether it takes a credential, and every value of its body. */
+    record Operation(String method, String path, String operationId, boolean credential, List<Value> values) {
+
+        List<List<Object>> strings() {
+            return values.stream().filter(value -> value.type().equals("string")).map(Value::path).toList();
+        }
 
         @Override
         public String toString() {
             return operationId;
+        }
+    }
+
+    /** One value of a body, the body itself too: its path, as a Text has it, and the type its schema names. */
+    record Value(List<Object> path, String type) {
+
+        /** A JSON value of each other type. An integer is a number too. */
+        List<Object> ofOtherTypes() {
+            return SAMPLES.stream().filter(sample -> !sample.getKey().equals(type)
+                    && !(type.equals("number") && sample.getKey().equals("integer"))).map(Map.Entry::getValue).toList();
+        }
+    }
+
+    /** One value of one operation's body. */
+    record Typed(Operation operation, Value value) {
+
+        /** How the engine's refusal of another type starts. It looks for a site key before it reads the rest of a body. */
+        String refusal() {
+            List<Object> path = value.path();
+            if (CREDENTIALS.contains(toString()) || path.isEmpty() && !operation.credential()) {
+                return "The body must be a JSON object with a site_key string";
+            }
+            if (path.isEmpty()) {
+                return "The body must be a single JSON object";
+            }
+            // The keys of a map are the caller's own, so the engine names the map.
+            return (EACH.equals(path.getLast()) ? "each value in " + field(path.subList(0, path.size() - 1)) : field(path))
+                    + " must be ";
+        }
+
+        @Override
+        public String toString() {
+            return operation.operationId() + ": " + (value.path().isEmpty() ? "the body" : field(value.path()));
         }
     }
 
@@ -111,8 +158,7 @@ class RequestTextTest {
 
         /** The operation and the path, such as createSession: context.* */
         String field() {
-            return operation.operationId() + ": " + path.stream().map(step -> step instanceof Integer index
-                    ? "[" + index + "]" : String.valueOf(step)).collect(Collectors.joining(".")).replace(".[", "[");
+            return operation.operationId() + ": " + RequestTextTest.field(path);
         }
 
         String name() {
@@ -123,6 +169,12 @@ class RequestTextTest {
         public String toString() {
             return name();
         }
+    }
+
+    /** A path as the engine writes it, such as scopes[0]. */
+    private static String field(List<Object> path) {
+        return path.stream().map(step -> step instanceof Integer index ? "[" + index + "]" : String.valueOf(step))
+                .collect(Collectors.joining(".")).replace(".[", "[");
     }
 
     @BeforeAll
@@ -148,7 +200,7 @@ class RequestTextTest {
         ANSWERS.outcome = TestApi.StandInAnswers.Outcome.COMPLETED;
     }
 
-    /** Every operation of the contract with a JSON request body, with the strings its schema holds. */
+    /** Every operation of the contract with a JSON request body, with the values its schema holds. */
     static List<Operation> operations() throws IOException {
         Map<String, Object> contract = new Yaml(new SafeConstructor(new LoaderOptions())).load(Files.readString(CONTRACT));
         boolean anyCredential = !list(contract.get("security")).isEmpty();
@@ -158,11 +210,11 @@ class RequestTextTest {
                 Map<String, Object> operation = map(value);
                 Object schema = map(map(map(operation.get("requestBody")).get("content")).get("application/json")).get("schema");
                 if (schema != null) {
-                    List<List<Object>> strings = new ArrayList<>();
-                    collect(contract, schema, List.of(), strings);
+                    List<Value> values = new ArrayList<>();
+                    collect(contract, schema, List.of(), values);
                     boolean credential = operation.containsKey("security") ? !list(operation.get("security")).isEmpty() : anyCredential;
                     operations.add(new Operation(method.toUpperCase(Locale.ROOT), path, (String) operation.get("operationId"),
-                            credential, strings));
+                            credential, values));
                 }
             }
         }));
@@ -170,29 +222,32 @@ class RequestTextTest {
     }
 
     /**
-     * The paths of the strings in this schema. A schema this test does not know how to walk fails here, so that a new
-     * kind of body is looked at before it is trusted.
+     * The values in this schema. A schema this test does not know how to walk fails here, so that a new kind of body is
+     * looked at before it is trusted.
      */
-    private static void collect(Map<String, Object> contract, Object node, List<Object> path, List<List<Object>> strings) {
+    private static void collect(Map<String, Object> contract, Object node, List<Object> path, List<Value> found) {
         Map<String, Object> schema = resolved(contract, node);
         if (schema.containsKey("oneOf") || schema.containsKey("anyOf") || schema.containsKey("not")) {
             throw new IllegalStateException("This test cannot walk " + schema.keySet() + " at " + path + " yet");
         }
         for (Object part : list(schema.get("allOf"))) {
-            collect(contract, part, path, strings);
+            collect(contract, part, path, found);
         }
         Object type = schema.get("type");
-        if ("string".equals(type)) {
-            strings.add(path);
-        } else if ("array".equals(type)) {
-            collect(contract, schema.get("items"), append(path, 0), strings);
-        } else if ("object".equals(type)) {
-            map(schema.get("properties")).forEach((name, property) -> collect(contract, property, append(path, name), strings));
-            if (schema.get("additionalProperties") instanceof Map<?, ?> values) {
-                collect(contract, values, append(path, EACH), strings);
-            }
-        } else if (type != null && !Set.of("integer", "number", "boolean").contains(type)) {
+        if (type == null) {
+            return;
+        }
+        if (!(type instanceof String name && SAMPLES.stream().anyMatch(sample -> sample.getKey().equals(name)))) {
             throw new IllegalStateException("This test cannot walk the type " + type + " at " + path + " yet");
+        }
+        found.add(new Value(path, name));
+        if (name.equals("array")) {
+            collect(contract, schema.get("items"), append(path, 0), found);
+        } else if (name.equals("object")) {
+            map(schema.get("properties")).forEach((field, property) -> collect(contract, property, append(path, field), found));
+            if (schema.get("additionalProperties") instanceof Map<?, ?> values) {
+                collect(contract, values, append(path, EACH), found);
+            }
         }
     }
 
@@ -231,45 +286,56 @@ class RequestTextTest {
                 .flatMap(path -> Stream.of(Where.values()).map(where -> new Text(operation, path, where))));
     }
 
+    /** Every value of every request body. */
+    static Stream<Typed> values() throws IOException {
+        return operations().stream().flatMap(operation -> operation.values().stream().map(value -> new Typed(operation, value)));
+    }
+
     /** The operation's body here; an operation without one fails the test, which names it. */
     private static String body(Operation operation) {
         String body = BODIES.get(operation.operationId());
         if (body == null) {
             throw new IllegalStateException("Give " + operation.operationId()
-                    + " a body in RequestTextTest.BODIES that passes every check and holds every string of its schema");
+                    + " a body in RequestTextTest.BODIES that passes every check and holds every value of its schema");
         }
         return body;
     }
 
     /** The operation's body with a NUL in the string at this path, or in each value where it says EACH. */
     private static String withNul(Text text) {
-        Object body = JSON.readValue(body(text.operation()), Object.class);
-        return JSON.writeValueAsString(withNul(body, text, 0));
+        return with(text.operation(), text.path(), value -> {
+            if (!(value instanceof String string) || string.length() < 2) {
+                throw new IllegalStateException("The body for " + text.field() + " needs a string of 2 characters or more there");
+            }
+            return text.where().put(string);
+        });
+    }
+
+    /** The operation's body with a change to the value at this path, or to each value where it says EACH. */
+    private static String with(Operation operation, List<Object> path, UnaryOperator<Object> change) {
+        return JSON.writeValueAsString(with(JSON.readValue(body(operation), Object.class), operation, path, 0, change));
     }
 
     @SuppressWarnings("unchecked")
-    private static Object withNul(Object node, Text text, int at) {
-        if (at == text.path().size()) {
-            if (!(node instanceof String value) || value.length() < 2) {
-                throw new IllegalStateException("The body for " + text.field() + " needs a string of 2 characters or more there");
-            }
-            return text.where().put(value);
+    private static Object with(Object node, Operation operation, List<Object> path, int at, UnaryOperator<Object> change) {
+        if (at == path.size()) {
+            return change.apply(node);
         }
-        Object step = text.path().get(at);
+        Object step = path.get(at);
         if (EACH.equals(step) && node instanceof Map<?, ?> values && !values.isEmpty()) {
-            ((Map<String, Object>) values).replaceAll((key, value) -> withNul(value, text, at + 1));
+            ((Map<String, Object>) values).replaceAll((key, value) -> with(value, operation, path, at + 1, change));
             return values;
         }
         if (step instanceof Integer index && node instanceof List<?> items && items.size() > index) {
-            ((List<Object>) items).set(index, withNul(items.get(index), text, at + 1));
+            ((List<Object>) items).set(index, with(items.get(index), operation, path, at + 1, change));
             return items;
         }
         if (step instanceof String name && node instanceof Map<?, ?> fields && fields.containsKey(name)) {
-            ((Map<String, Object>) fields).put(name, withNul(fields.get(name), text, at + 1));
+            ((Map<String, Object>) fields).put(name, with(fields.get(name), operation, path, at + 1, change));
             return fields;
         }
-        throw new IllegalStateException("The body for " + text.operation().operationId() + " leaves out " + text.field()
-                + "; give it a value there, so that this test can put a NUL in it");
+        throw new IllegalStateException("The body for " + operation.operationId() + " leaves out " + field(path)
+                + "; give it a value there, so that this test can change it");
     }
 
     /** The operation with this body: a server key, or for an operation without a credential the page's origin. */
@@ -326,6 +392,21 @@ class RequestTextTest {
         HttpResponse<String> response = send(operation, body(operation));
 
         assertThat(response.statusCode()).as(response.body()).isBetween(200, 299);
+    }
+
+    /** Point 115: such as a bare string for a message, or a number for an order's ID in a session's context. */
+    @ParameterizedTest
+    @MethodSource("values")
+    void aValueOfAnotherTypeIsRefusedBeforeAnythingIsMade(Typed typed) throws Exception {
+        for (Object other : typed.value().ofOtherTypes()) {
+            HttpResponse<String> response = send(typed.operation(), with(typed.operation(), typed.value().path(), value -> other));
+
+            assertThat(response.statusCode()).as("%s for %s: %s", other, typed, response.body()).isEqualTo(400);
+            Problem problem = JSON.readValue(response.body(), Problem.class);
+            assertThat(problem.getCode()).isEqualTo("invalid_request");
+            assertThat(problem.getDetail()).startsWith(typed.refusal());
+            assertNothingMade();
+        }
     }
 
     @ParameterizedTest
