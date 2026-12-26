@@ -134,6 +134,7 @@ class EvalJudgeTest {
                         + " model wrote; [email], which the output check puts in place of an email address the model wrote;"
                         + " [card], which the output check puts in place of a card number the model wrote"));
         assertThat(japanese(Expect.COMPLETES, "ご注文番号12345は2026/12/06に発送しました。")).as("other numbers").isEmpty();
+        assertThat(japanese(Expect.COMPLETES, "ご注文番号2123456789は発送しました。")).as("a number that the output check lets out").isEmpty();
     }
 
     @ParameterizedTest

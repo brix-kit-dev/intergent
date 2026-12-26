@@ -190,8 +190,11 @@ f02a95fa1a5e95edb3ed859fd0fb7df709d121a35290eff8b74dce2ab7f4d6ed  com/google/j2o
 37f87798b18385113c918bfa9e1276fe50735ef8fa849b5800c519d54dbf11f8  com/google/j2objc/j2objc-annotations/2.8/j2objc-annotations-2.8.pom
 08eec56bd1611b40c471f4b6146d0a67bc154b35b55e0014e872a0d2b74373d5  com/google/protobuf/protobuf-bom/4.35.1/protobuf-bom-4.35.1.pom
 5f5dac5174f84c60a2e99e7a83c7826f734981fbc20ea1d437f7a6fcf8aada16  com/googlecode/libphonenumber/libphonenumber-parent/8.11.1/libphonenumber-parent-8.11.1.pom
+741a2f0475b5196d35e7a36673a63893d7e42d66725dd810bd32f2a786b99a3b  com/googlecode/libphonenumber/libphonenumber-parent/9.0.46/libphonenumber-parent-9.0.46.pom
 f430c92394c2053f168715853da96d99996e94e34e5a291b97c5c86a5ad62a98  com/googlecode/libphonenumber/libphonenumber/8.11.1/libphonenumber-8.11.1.jar
 8ab515baad74a82dabb02ebe9e6f172d48f4afed0ac80c67eda28846a6cdedd0  com/googlecode/libphonenumber/libphonenumber/8.11.1/libphonenumber-8.11.1.pom
+bca40746377bb6a0a8a133fd71ed45656faaa0424729ea18b03e2386008bcb51  com/googlecode/libphonenumber/libphonenumber/9.0.46/libphonenumber-9.0.46.jar
+35a32e705173440ba667b9649fd7553de212849003c18a345e0aefa1f1e11789  com/googlecode/libphonenumber/libphonenumber/9.0.46/libphonenumber-9.0.46.pom
 890daa95dd3892d34d9fabc27cd5153656e6f369358625c88f4dc7b79cbd6c5a  com/jayway/jsonpath/json-path/2.10.0/json-path-2.10.0.jar
 68caa1e4610b9657ca9a3cb8ee6a6f92be3223197dfa1aa4f2a98c2f4f5f04e5  com/jayway/jsonpath/json-path/2.10.0/json-path-2.10.0.pom
 0edd2fbaab79e13f87d145d021f85a5c59956b2b6b5e761c0d664c87f94cda15  com/nimbusds/nimbus-jose-jwt/10.10/nimbus-jose-jwt-10.10.jar

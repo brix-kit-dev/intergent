@@ -86,6 +86,12 @@ class RedactingEncoderTest {
         }
     }
 
+    /** Point 117: a number that may as well be an order's is hidden in the log as well, since hiding it there costs little. */
+    @Test
+    void aNumberThatMayBeATelephonesIsHidden() {
+        assertThat(RedactingEncoder.redacted("Asked for 0312345678 by order 4155550134")).isEqualTo("Asked for [number] by order [number]");
+    }
+
     /** A line without personal data comes out as the very bytes the encoder wrote. */
     @Test
     void aLineWithoutPersonalDataIsWrittenAsItWas() {

@@ -30,7 +30,7 @@ class HeldOutputTest {
     };
 
     /** Masking that puts [n] for every run of digits. */
-    private final RedactionPort redaction = text -> new RedactionPort.Redacted(text.replaceAll("[0-9]+", "[n]"),
+    private final RedactionPort redaction = (text, least) -> new RedactionPort.Redacted(text.replaceAll("[0-9]+", "[n]"),
             text.matches("(?s).*[0-9].*") ? Set.of(RedactionPort.Kind.PHONE) : Set.of());
 
     private Checks.Output held(CheckMode mode) {

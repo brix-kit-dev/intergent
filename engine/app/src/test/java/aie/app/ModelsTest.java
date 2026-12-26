@@ -1039,7 +1039,7 @@ class ModelsTest {
 
     /**
      * M3-4-2: the checks of a pack's gateway mask personal data with the rules adapter, and a question that holds some is
-     * personal at least, while one that holds none stays public.
+     * personal at least, while one that holds none stays public, and so does one whose number may be an order's (point 117).
      */
     @Test
     void theChecksOfAPackMaskPersonalData() {
@@ -1050,6 +1050,8 @@ class ModelsTest {
         assertThat(((Checked) gateway.checkInput(TestApi.CALLER, Answers.TASK, "My card is 4111 1111 1111 1111")).dataClass())
                 .isEqualTo(DataClass.PERSONAL);
         assertThat(((Checked) gateway.checkInput(TestApi.CALLER, Answers.TASK, "Where is my parcel?")).dataClass()).isEqualTo(DataClass.PUBLIC);
+        assertThat(((Checked) gateway.checkInput(TestApi.CALLER, Answers.TASK, "Where is order 15012345678?")).dataClass())
+                .isEqualTo(DataClass.PUBLIC);
     }
 
     /**
