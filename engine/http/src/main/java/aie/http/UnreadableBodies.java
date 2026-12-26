@@ -13,6 +13,7 @@ import org.jspecify.annotations.Nullable;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.exc.InputCoercionException;
 import tools.jackson.core.exc.StreamReadException;
+import tools.jackson.databind.exc.InvalidFormatException;
 import tools.jackson.databind.exc.MismatchedInputException;
 import tools.jackson.databind.exc.PropertyBindingException;
 import tools.jackson.databind.exc.ValueInstantiationException;
@@ -55,6 +56,9 @@ final class UnreadableBodies {
         }
         if (path.isEmpty()) {
             return "The body must be a single JSON object";
+        }
+        if (cause instanceof InvalidFormatException invalid && invalid.getTargetType() == String.class) {
+            return field(path) + " cannot hold half of a surrogate pair";
         }
         String expected = expected(cause instanceof MismatchedInputException mismatch ? mismatch.getTargetType()
                 : cause instanceof ValueInstantiationException instantiation ? instantiation.getType().getRawClass()

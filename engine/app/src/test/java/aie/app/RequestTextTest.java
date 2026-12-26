@@ -437,8 +437,39 @@ class RequestTextTest {
     @ParameterizedTest
     @MethodSource("texts")
     void aNulInAnyStringIsRefusedBeforeAnythingIsMade(Text text) throws Exception {
-        HttpResponse<String> response = send(text.operation(), withNul(text));
+        assertRefused(text, send(text.operation(), withNul(text)));
+    }
 
+    /**
+     * Point 141: half of a surrogate pair is what cutting a text by UTF-16 units leaves of an emoji. It stands for no
+     * character, and the database would get a question mark in its place, so two of a host's users could become one. A
+     * field that takes a few values only, or a time, says so instead.
+     */
+    @ParameterizedTest
+    @MethodSource("texts")
+    void halfASurrogatePairInAnyStringIsRefusedBeforeAnythingIsMade(Text text) throws Exception {
+        for (String half : List.of("\\ud83d", "\\ude00")) {
+            Problem problem = assertRefused(text, send(text.operation(), withNul(text).replace("\\u0000", half)));
+
+            if (!CREDENTIALS.contains(text.field())) {
+                assertThat(problem.getDetail()).startsWith(
+                        EACH.equals(text.path().getLast()) ? "each value in context" : field(text.path()))
+                        .containsAnyOf(" cannot hold half of a surrogate pair", " must be one of: ", " must be a date and time ");
+            }
+        }
+    }
+
+    /** Many JSON writers put a character outside the basic plane as two escapes, and both halves are there then. */
+    @Test
+    void aWholeEmojiIsTakenAsTwoEscapes() throws Exception {
+        Operation ask = operations().stream().filter(each -> each.operationId().equals("createMessage")).findFirst().orElseThrow();
+
+        assertThat(send(ask, "{\"text\":\"\\ud83d\\ude00\"}").statusCode()).isBetween(200, 299);
+
+        assertThat(ANSWERS.calls.toString()).contains("😀");
+    }
+
+    private static Problem assertRefused(Text text, HttpResponse<String> response) {
         assertThat(response.headers().firstValue("Content-Type")).contains("application/problem+json");
         Problem problem = JSON.readValue(response.body(), Problem.class);
         if (CREDENTIALS.contains(text.field())) {
@@ -449,5 +480,6 @@ class RequestTextTest {
             assertThat(problem.getCode()).isEqualTo("invalid_request");
         }
         assertNothingMade();
+        return problem;
     }
 }

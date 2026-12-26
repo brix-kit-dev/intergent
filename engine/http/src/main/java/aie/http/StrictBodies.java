@@ -1,6 +1,7 @@
 package aie.http;
 
 import com.fasterxml.jackson.annotation.JsonAutoDetect.Visibility;
+import java.nio.charset.StandardCharsets;
 import org.springframework.boot.jackson.autoconfigure.JsonMapperBuilderCustomizer;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JsonParser;
@@ -8,6 +9,7 @@ import tools.jackson.core.JsonToken;
 import tools.jackson.databind.DeserializationContext;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ValueDeserializer;
+import tools.jackson.databind.exc.InvalidFormatException;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.module.SimpleModule;
 
@@ -18,6 +20,9 @@ import tools.jackson.databind.module.SimpleModule;
  * silence, so a caller that misspells one never learns that it did nothing (ADR-0005). What a caller once gets away with
  * has to work from then on, so it is refused like any value the model cannot read: with a 400 that names the field
  * ({@link UnreadableBodies}).
+ *
+ * <p>No string holds half of a surrogate pair either (point 141), which JSON can write and UTF-8 cannot. It stands for no
+ * character, and whatever encodes the text later puts a question mark there, so two IDs of the host's could become one.
  */
 @Component
 class StrictBodies implements JsonMapperBuilderCustomizer {
@@ -33,8 +38,15 @@ class StrictBodies implements JsonMapperBuilderCustomizer {
 
         @Override
         public String deserialize(JsonParser parser, DeserializationContext context) {
-            return parser.hasToken(JsonToken.VALUE_STRING) ? parser.getString()
-                    : (String) context.handleUnexpectedToken(String.class, parser);
+            if (!parser.hasToken(JsonToken.VALUE_STRING)) {
+                return (String) context.handleUnexpectedToken(String.class, parser);
+            }
+            String text = parser.getString();
+            if (!StandardCharsets.UTF_8.newEncoder().canEncode(text)) {
+                // Without the text, as this message may reach a log.
+                throw InvalidFormatException.from(parser, "Half of a surrogate pair", null, String.class);
+            }
+            return text;
         }
     }
 }

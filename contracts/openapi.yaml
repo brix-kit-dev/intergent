@@ -9,7 +9,8 @@ info:
     Compatibility: new fields, optional parameters, event types and enum values are not
     breaking changes, so clients must ignore what they do not recognise. The engine does not: a
     JSON body with a field that this contract does not have fails with `invalid_request` (400),
-    and `detail` names the field.
+    and `detail` names the field. So does one with a string that holds a NUL or half of a
+    surrogate pair, such as half an emoji.
 
     Errors: any request can also fail with `internal_error` (500) or, for a wrong method, media
     type or size, with `invalid_request` and the HTTP status that says so (405, 406, 413, 415).
