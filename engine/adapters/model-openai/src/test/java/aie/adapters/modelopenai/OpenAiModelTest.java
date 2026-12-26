@@ -160,6 +160,8 @@ class OpenAiModelTest {
         assertThat(body.at("/stream_options/include_usage").asBoolean()).isTrue();
         assertThat(body.path("store")).as("said in each request, as a switch at the provider decides without (point 127)")
                 .isEqualTo(BooleanNode.FALSE);
+        assertThat(body.path("service_tier").asText()).as("the tier whose price the registry gives, as the provider's"
+                + " console decides without (point 135)").isEqualTo("default");
         assertThat(body.get("max_completion_tokens").asLong()).isEqualTo(256);
         assertThat(body.get("reasoning_effort").asText()).isEqualTo("none");
         assertThat(body.get("messages")).hasSize(4);

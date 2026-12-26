@@ -408,13 +408,15 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
     }
 
     /**
-     * What the request asks the API for. It says that the answer is not to be stored: a request that says nothing leaves
-     * that to a switch in the provider's console, which anyone with access to it may turn on (point 127).
+     * What the request asks the API for. It says that the answer is not to be stored (point 127), and that it is served at
+     * the standard tier, whose price the registry gives (point 135): a request that says nothing leaves both to the
+     * settings in the provider's console, which anyone with access to it may change.
      */
     private ChatCompletionCreateParams params(Request request) {
         ChatCompletionCreateParams.Builder params = ChatCompletionCreateParams.builder()
                 .model(name)
                 .store(false)
+                .serviceTier(ChatCompletionCreateParams.ServiceTier.DEFAULT)
                 .addSystemMessage(request.instructions())
                 .streamOptions(ChatCompletionStreamOptions.builder().includeUsage(true).build());
         for (Turn turn : request.turns()) {
