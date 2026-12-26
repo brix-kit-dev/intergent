@@ -11,7 +11,7 @@ package aie.core.tenancy.api;
  * <p>A request that asks a model costs money each time it runs, so its key goes another way (point 81): it names the
  * answer's message from the moment it is taken, before anything is asked. Whatever becomes of the first request, every
  * retry gets that message, to follow it, or to ask for it under the same ID if the first never got so far, which only
- * one of them can do.
+ * one of them can do. Such a key lives for 24 hours after the last of them.
  */
 public interface IdempotencyKeys {
 

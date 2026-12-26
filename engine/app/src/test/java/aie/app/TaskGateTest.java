@@ -122,6 +122,23 @@ class TaskGateTest {
         assertThat(ANSWERS.calls).isEmpty();
     }
 
+    /** Point 111, ADR-0005: nothing was done, so nothing is kept, and the same key asks once the task is offered. */
+    @Test
+    void theRefusalIsNotKeptOnTheKey() throws Exception {
+        String[] once = {"Idempotency-Key", "k-1"};
+
+        forbidden(send(TestApi.AUTHORIZATION, "conv_1", "{\"text\":\"Hi\"}", once));
+        assertThat(KEYS.calls).containsExactly("claim k-1");
+        KEYS.next = new IdempotencyKeys.Claim.Answer("msg_later");
+        forbidden(send(TestApi.AUTHORIZATION, "conv_1", "{\"text\":\"Hi\"}", once));
+        OPEN.set(true);
+
+        HttpResponse<String> answered = send(TestApi.AUTHORIZATION, "conv_1", "{\"text\":\"Hi\"}", once);
+        assertThat(answered.statusCode()).isEqualTo(200);
+        assertThat(answered.body()).contains("msg_later");
+        assertThat(KEYS.calls).containsOnly("claim k-1");
+    }
+
     /** Where the task is offered, the same request goes on and is answered. */
     @Test
     void anOfferedTaskGoesOn() throws Exception {

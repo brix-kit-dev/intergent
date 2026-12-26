@@ -1844,8 +1844,8 @@ class ApiRoleTest {
      * M3-6-2 on the real database and the role's own gateway: a tenant that has spent its monthly budget, here a limit of
      * its own of 0, gets 402 budget_exceeded, JSON and streamed alike, before any stream starts, from its server key and
      * from its browsers' tokens alike, and nothing is stored. The detail tells no sum. A retry with the same
-     * Idempotency-Key gets the same 402, as a failure is replayed, even once the limit is raised; a new request is
-     * answered then. Another tenant of the same api, within the cell's default, is answered all along.
+     * Idempotency-Key is refused too until the limit is raised, and is answered then, once however often it comes (point
+     * 111, ADR-0005). Another tenant of the same api, within the cell's default, is answered all along.
      */
     @Test
     void aTenantThatHasSpentItsBudgetIs402BudgetExceededAndStoresNothing() throws Exception {
@@ -1888,13 +1888,19 @@ class ApiRoleTest {
         assertThat(JSON.readValue(otherTenant.body(), Message.class).getStatus()).isEqualTo("completed");
 
         TestDatabase.asAdmin(DATABASE, "UPDATE engine.metering_budgets SET monthly_limit_usd = 1 WHERE tenant_id = '" + tenant + "'");
-        HttpResponse<String> replayed = sendMessage(key, "budget-3", id, hi);
-        HttpResponse<String> answered = sendMessage(key, "budget-7", id, hi);
+        HttpResponse<String> answered = sendMessage(key, "budget-3", id, hi);
+        HttpResponse<String> again = sendMessage(key, "budget-3", id, hi);
+        HttpResponse<String> streamedThen = HttpClient.newHttpClient().send(streamedWithKey(port, key, "budget-4", id, hi),
+                HttpResponse.BodyHandlers.ofString());
 
-        assertThat(replayed.statusCode()).isEqualTo(402);
-        assertThat(replayed.body()).isEqualTo(plain.body());
         assertThat(answered.statusCode()).isEqualTo(200);
         assertThat(JSON.readValue(answered.body(), Message.class).getStatus()).isEqualTo("completed");
+        assertThat(JSON.readValue(again.body(), Message.class).getId())
+                .isEqualTo(JSON.readValue(answered.body(), Message.class).getId());
+        assertThat(streamedThen.statusCode()).isEqualTo(200);
+        assertThat(streamedThen.body()).contains("event: message.completed");
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.conversation_messages WHERE role = 'assistant'"
+                + " AND conversation_id = '" + id + "'")).as("one answer for each key").containsExactly("2");
     }
 
     /**

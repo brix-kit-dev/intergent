@@ -158,14 +158,18 @@ public final class RequestProbes {
             return "s3cret-" + run;
         }
 
-        /** Turned away with 429 while BUSY counts down, as a full instance turns an ask away; then the work runs. */
+        /**
+         * Turned away while BUSY counts down, with the status the caller names, 429 unless it does, as a full instance turns
+         * an ask away; then the work runs.
+         */
         @PostMapping("/v1/test/run-when-free")
-        ResponseEntity<Object> runWhenFree() {
+        ResponseEntity<Object> runWhenFree(@RequestParam(name = "status", defaultValue = "429") int status,
+                @RequestParam(name = "code", defaultValue = "rate_limited") String code) {
             int run = RUNS.incrementAndGet();
             if (BUSY.getAndDecrement() > 0) {
                 HttpHeaders headers = new HttpHeaders();
                 headers.set(HttpHeaders.RETRY_AFTER, "5");
-                return Problems.response(429, "rate_limited", "Too much at once, so try again later", headers);
+                return Problems.response(status, code, "Not now, so try again later", headers);
             }
             return ResponseEntity.status(201).body(Map.of("run", run));
         }

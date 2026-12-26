@@ -54,11 +54,12 @@ public final class DatabaseIdempotencyKeys implements IdempotencyKeys {
             """;
     /**
      * A retry has come, so the first request holds a key that names its answer no longer: the retry may be asking for the
-     * answer just now, and a refusal of the first would hide it from every later one.
+     * answer just now, and a refusal of the first would hide it from every later one. That may be hours after the first
+     * was refused, so the key's day starts again: a retry the day after still gets this answer, and does not pay for another.
      */
     private static final String RETRIED = """
-            UPDATE tenancy_idempotency_keys SET locked_until = '-infinity'
-            WHERE tenant_id = ? AND application_id = ? AND idempotency_key = ? AND locked_until > '-infinity'
+            UPDATE tenancy_idempotency_keys SET locked_until = '-infinity', expires_at = now() + interval '24 hours'
+            WHERE tenant_id = ? AND application_id = ? AND idempotency_key = ?
             """;
     /** The status of an answer that is a message. */
     private static final int OK = 200;

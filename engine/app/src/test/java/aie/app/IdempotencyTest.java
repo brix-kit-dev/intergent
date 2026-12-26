@@ -29,6 +29,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -197,21 +198,23 @@ class IdempotencyTest {
     }
 
     /**
-     * A 429 says that nothing ran. It is not stored and the key is let go, so a retry with the same key after Retry-After
-     * really runs, and the answer of that run is the one kept.
+     * A 429 or 503 says that nothing ran, and so does a 402 or 403 (point 111). It is not stored and the key is let go, so a
+     * retry with the same key really runs once the cause is gone, and the answer of that run is the one kept.
      */
-    @Test
-    void aTurnAwayWith429KeepsNothingAndTheSameKeyRunsLater() throws Exception {
+    @ParameterizedTest
+    @CsvSource({"402, budget_exceeded", "403, forbidden", "429, rate_limited", "503, internal_error"})
+    void aRequestTurnedAwayKeepsNothingAndTheSameKeyRunsLater(int status, String code) throws Exception {
+        String path = WHEN_FREE + "?status=" + status + "&code=" + code;
         RequestProbes.BUSY.set(1);
         String once = newKey();
 
-        HttpResponse<String> turnedAway = post(WHEN_FREE, key, once, "{}");
-        problem(turnedAway, 429, "rate_limited");
+        HttpResponse<String> turnedAway = post(path, key, once, "{}");
+        problem(turnedAway, status, code);
         assertThat(turnedAway.headers().firstValue("Retry-After")).contains("5");
         awaitLetGo(once);
 
-        HttpResponse<String> retry = post(WHEN_FREE, key, once, "{}");
-        HttpResponse<String> again = post(WHEN_FREE, key, once, "{}");
+        HttpResponse<String> retry = post(path, key, once, "{}");
+        HttpResponse<String> again = post(path, key, once, "{}");
 
         assertThat(retry.statusCode()).isEqualTo(201);
         assertThat(retry.body()).isEqualTo("{\"run\":2}");

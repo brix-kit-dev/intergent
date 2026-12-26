@@ -293,8 +293,8 @@ paths:
         generated and replays the same events once it has ended, and JSON waits for it to end, as
         the first request does. While several retries wait for JSON, all but the last can come back
         early, with `status: in_progress`. An answer that failed is the answer too, and so is the
-        first request's refusal (400, 402, 403, 404, 406, 415 or 422): to ask again, send another
-        key. A refusal that a retry got is not kept. When no answer came, or after 401, 408, 429,
+        first request's refusal (400, 404, 406, 415 or 422): to ask again, send another key. A
+        refusal that a retry got is not kept. When no answer came, or after 401, 402, 403, 408, 429,
         500 or 503, send the same request with the same key: the question is asked once all the same.
 
         Input checks, budget and model eligibility fail before the first event, as plain HTTP
@@ -851,10 +851,11 @@ components:
       name: Idempotency-Key
       in: header
       description: |
-        Kept for 24 hours, separately for each tenant and application. The same key on a
+        Kept for at least 24 hours, separately for each tenant and application. The same key on a
         different request returns `idempotency_key_reused`: another body, another operation, or
         a stream (`Accept: text/event-stream`) where the first request asked for JSON, or the
-        other way round.
+        other way round. A 402, 403, 429 or 503 is not kept, as the request has done nothing then:
+        the same request with the same key runs once the cause is gone.
       schema:
         type: string
         minLength: 1

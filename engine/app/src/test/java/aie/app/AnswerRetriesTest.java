@@ -33,6 +33,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.context.ConfigurableApplicationContext;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -460,18 +462,20 @@ class AnswerRetriesTest {
     }
 
     /**
-     * A full instance did nothing, and the key goes on naming the answer that is still to be asked for: the same request
-     * asks for it after Retry-After. A retry that is turned away or refused leaves the key as it is too, since the first
-     * request may still be on its way.
+     * A full instance did nothing, nor did a tenant whose budget is spent (point 111, ADR-0005), and the key goes on naming
+     * the answer that is still to be asked for: the same request asks for it after Retry-After, or once there is a budget
+     * again. A retry that is turned away or refused leaves the key as it is too, since the first request may still be on
+     * its way.
      */
-    @Test
-    void aRequestTurnedAwayKeepsItsKey() throws Exception {
-        ANSWERS.outcome = Outcome.BUSY;
-        assertThat(streamed().statusCode()).isEqualTo(429);
-        assertThat(asJson().statusCode()).isEqualTo(429);
+    @ParameterizedTest
+    @CsvSource({"BUSY, 429", "OVER_BUDGET, 402"})
+    void aRequestTurnedAwayKeepsItsKey(Outcome outcome, int status) throws Exception {
+        ANSWERS.outcome = outcome;
+        assertThat(streamed().statusCode()).isEqualTo(status);
+        assertThat(asJson().statusCode()).isEqualTo(status);
 
         KEYS.next = new IdempotencyKeys.Claim.Answer("msg_later");
-        assertThat(asJson().statusCode()).isEqualTo(429);
+        assertThat(asJson().statusCode()).isEqualTo(status);
         ANSWERS.outcome = Outcome.MISSING;
         assertThat(asJson().statusCode()).isEqualTo(404);
         assertThat(KEYS.calls).containsOnly("claim s-1");

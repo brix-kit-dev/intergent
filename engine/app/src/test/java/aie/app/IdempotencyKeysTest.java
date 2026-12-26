@@ -403,29 +403,29 @@ class IdempotencyKeysTest {
         assertThat(column("streamed_message_id")).as("another message's refusal is not this key's").isEqualTo("msg_1");
 
         keys.refuse(KEY, "msg_1", 422, "{\"code\":\"input_blocked\"}");
-        keys.refuse(KEY, "msg_1", 402, "{\"code\":\"late\"}");
+        keys.refuse(KEY, "msg_1", 404, "{\"code\":\"late\"}");
         assertThat(keys.claim(KEY, REQUEST, "msg_3")).isEqualTo(new Claim.Finished(422, "{\"code\":\"input_blocked\"}"));
         assertThat(column("streamed_message_id")).isNull();
     }
 
     /**
      * Once a retry has come, the first request's refusal is stored no more: the retry may be asking for the answer just now,
-     * as when the budget runs out between the two, and later retries must get that answer and not the refusal. Whether the
-     * first request is slow or has been under way for longer than any may, it is the same.
+     * as when two versions of the engine that judge it differently run side by side, and later retries must get that answer
+     * and not the refusal. Whether the first request is slow or has been under way for longer than any may, it is the same.
      */
     @Test
     void aRefusalThatComesAfterARetryIsNotStored() throws SQLException {
         keys.claim(KEY, REQUEST, "msg_1");
         assertThat(keys.claim(KEY, REQUEST, "msg_2")).isEqualTo(new Claim.Answer("msg_1"));
 
-        keys.refuse(KEY, "msg_1", 402, "{\"code\":\"budget_exceeded\"}");
+        keys.refuse(KEY, "msg_1", 422, "{\"code\":\"input_blocked\"}");
 
         assertThat(keys.claim(KEY, REQUEST, "msg_3")).isEqualTo(new Claim.Answer("msg_1"));
 
         change("expires_at = now() - interval '1 second'");
         assertThat(keys.claim(KEY, REQUEST, "msg_4")).isEqualTo(ACQUIRED);
         change("locked_until = now() - interval '1 second'");
-        keys.refuse(KEY, "msg_4", 402, "{\"code\":\"budget_exceeded\"}");
+        keys.refuse(KEY, "msg_4", 422, "{\"code\":\"input_blocked\"}");
         assertThat(keys.claim(KEY, REQUEST, "msg_5")).isEqualTo(new Claim.Answer("msg_4"));
     }
 
@@ -440,7 +440,7 @@ class IdempotencyKeysTest {
                 ExecutorService thread = Executors.newSingleThreadExecutor()) {
             retry.setAutoCommit(false);
             statement.execute("SELECT 1 FROM engine.tenancy_idempotency_keys FOR UPDATE");
-            Future<?> refusal = thread.submit(() -> keys.refuse(KEY, "msg_1", 402, "{\"code\":\"budget_exceeded\"}"));
+            Future<?> refusal = thread.submit(() -> keys.refuse(KEY, "msg_1", 422, "{\"code\":\"input_blocked\"}"));
             await().atMost(Duration.ofSeconds(10)).until(() -> TestDatabase.firstColumn(DATABASE,
                     "SELECT count(*) FROM pg_stat_activity WHERE usename = 'engine_app' AND wait_event_type = 'Lock'")
                     .equals(List.of("1")));
@@ -469,8 +469,37 @@ class IdempotencyKeysTest {
         assertThat(keys.claim(KEY, REQUEST)).isEqualTo(new Claim.Finished(201, "{\"id\":\"new\"}"));
     }
 
+    /**
+     * A question turned away at first, as when the budget was spent, may only be asked by a retry hours later. Each retry
+     * starts the key's day again, so the next one still gets that answer, rather than a second one that costs as much.
+     */
     @Test
-    void aNamedAnswerGoesOnlyToItsOwnKey() {
+    void everyRetryStartsTheDayOfAnAnswersKeyAgain() throws SQLException {
+        keys.claim(KEY, REQUEST, "msg_1");
+
+        for (String retry : List.of("msg_2", "msg_3")) {
+            change("expires_at = now() + interval '1 hour'");
+
+            assertThat(keys.claim(KEY, REQUEST, retry)).isEqualTo(new Claim.Answer("msg_1"));
+            assertThat(timeIn("expires_at")).isCloseTo(Instant.now().plus(24, ChronoUnit.HOURS), within(1, ChronoUnit.MINUTES));
+        }
+    }
+
+    /** An answer or a refusal that is stored goes after its day, however often it is asked for: what ran did so in the first request. */
+    @Test
+    void aRetryDoesNotMoveTheExpiryOfWhatIsStored() throws SQLException {
+        keys.claim(KEY, REQUEST);
+        keys.finish(KEY, 201, "{}");
+        change("expires_at = now() + interval '1 hour'");
+        Instant before = timeIn("expires_at");
+
+        assertThat(keys.claim(KEY, REQUEST)).isEqualTo(new Claim.Finished(201, "{}"));
+
+        assertThat(timeIn("expires_at")).isEqualTo(before);
+    }
+
+    @Test
+    void aNamedAnswerGoesOnlyToItsOwnKey() throws SQLException {
         Key otherApplication = new Key(TENANT_A, "app_a2", KEY.value());
         Key otherTenant = new Key(TENANT_B, "app_b", KEY.value());
         Key otherValue = new Key(TENANT_A, "app_a", "key_2");
@@ -481,6 +510,10 @@ class IdempotencyKeysTest {
         assertThat(keys.claim(otherTenant, REQUEST, "msg_3")).isEqualTo(ACQUIRED);
         assertThat(keys.claim(otherValue, REQUEST, "msg_4")).isEqualTo(ACQUIRED);
         assertThat(keys.claim(KEY, REQUEST, "msg_5")).isEqualTo(new Claim.Answer("msg_1"));
+        // The retry took its own key from the first request, and none of the others.
+        assertThat(TestDatabase.firstColumn(DATABASE,
+                "SELECT streamed_message_id FROM engine.tenancy_idempotency_keys WHERE locked_until > now() ORDER BY 1"))
+                .containsExactly("msg_2", "msg_3", "msg_4");
     }
 
     @Test
