@@ -14,6 +14,7 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -291,6 +292,12 @@ class RequestTextTest {
         return operations().stream().flatMap(operation -> operation.values().stream().map(value -> new Typed(operation, value)));
     }
 
+    /** Every object of every request body whose fields the contract lists. A map takes any key, so it is none of them. */
+    static Stream<Typed> objects() throws IOException {
+        return values().filter(typed -> typed.value().type().equals("object") && typed.operation().values().stream()
+                .noneMatch(value -> value.path().equals(append(typed.value().path(), EACH))));
+    }
+
     /** The operation's body here; an operation without one fails the test, which names it. */
     private static String body(Operation operation) {
         String body = BODIES.get(operation.operationId());
@@ -392,6 +399,24 @@ class RequestTextTest {
         HttpResponse<String> response = send(operation, body(operation));
 
         assertThat(response.statusCode()).as(response.body()).isBetween(200, 299);
+    }
+
+    /** Point 124, ADR-0005: a caller learns of a misspelt field at once, and nothing is done without what it asked for. */
+    @ParameterizedTest
+    @MethodSource("objects")
+    void aFieldTheContractDoesNotHaveIsRefusedByItsName(Typed object) throws Exception {
+        List<Object> path = object.value().path();
+        HttpResponse<String> response = send(object.operation(), with(object.operation(), path, fields -> {
+            Map<String, Object> more = new LinkedHashMap<>(map(fields));
+            more.put("made_up", "words");
+            return more;
+        }));
+
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(400);
+        Problem problem = JSON.readValue(response.body(), Problem.class);
+        assertThat(problem.getCode()).isEqualTo("invalid_request");
+        assertThat(problem.getDetail()).isEqualTo(field(append(path, "made_up")) + " is not a field of this request");
+        assertNothingMade();
     }
 
     /** Point 115: such as a bare string for a message, or a number for an order's ID in a session's context. */

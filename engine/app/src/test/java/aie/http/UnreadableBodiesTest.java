@@ -15,7 +15,7 @@ import tools.jackson.databind.json.JsonMapper;
 /** The details for bodies that a model cannot read, from the exceptions Jackson really throws. */
 class UnreadableBodiesTest {
 
-    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final JsonMapper JSON = JsonMapper.builder().enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).build();
 
     private static String detail(JsonMapper json, Class<?> model, String body) {
         try {
@@ -72,18 +72,35 @@ class UnreadableBodiesTest {
             {"share":"half"}        | share must be a number
             {"inner":5}             | inner must be an object
             {"inner":{"name":{}}}   | inner.name must be a string
-            {"a":1,"b":{"c":[}}     | The body is not valid JSON
+            {"count":1,"inner":{"name":"x"]} | The body is not valid JSON
             """)
     void otherShapesSayWhatIsWrong(String body, String detail) {
         assertThat(detail(JSON, Shapes.class, body)).isEqualTo(detail);
     }
 
-    /** The caller chose that name, so the detail does not repeat it. */
-    @Test
-    void aStrictMapperNamesNoUnknownField() {
-        JsonMapper strict = JsonMapper.builder().enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).build();
+    /**
+     * Point 124: a misspelt field is named. The name is the caller's own, so one that is no plain name, such as an address
+     * or a text of any length, is not repeated.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"made_up_name":1}          | made_up_name is not a field of this request
+            {"madeUpName2":{"a":[1]}}   | madeUpName2 is not a field of this request
+            {"inner":{"nmae":"x"}}      | inner.nmae is not a field of this request
+            {"taro@example.com":1}      | The body has a field that this request does not take
+            {"09012345678":1}           | The body has a field that this request does not take
+            {"<b>":1}                   | The body has a field that this request does not take
+            {"":1}                      | The body has a field that this request does not take
+            {"inner":{"a b":1}}         | The body has a field that this request does not take
+            """)
+    void anUnknownFieldIsNamedWhenItsNameIsAPlainOne(String body, String detail) {
+        assertThat(detail(JSON, Shapes.class, body)).isEqualTo(detail);
+    }
 
-        assertThat(detail(strict, Shapes.class, "{\"made_up_name\":1}")).isEqualTo("The body has a field that this request does not take");
+    @Test
+    void aNameOfAnyLengthIsNotRepeated() {
+        assertThat(detail(JSON, Shapes.class, "{\"" + "a".repeat(64) + "\":1}")).isEqualTo("a".repeat(64) + " is not a field of this request");
+        assertThat(detail(JSON, Shapes.class, "{\"" + "a".repeat(65) + "\":1}")).isEqualTo("The body has a field that this request does not take");
     }
 
     @Test

@@ -7,6 +7,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.jspecify.annotations.Nullable;
 import tools.jackson.core.JacksonException;
@@ -18,13 +19,15 @@ import tools.jackson.databind.exc.ValueInstantiationException;
 
 /**
  * The detail of a 400 for a body that the generated model cannot read. It names the field and says what the contract
- * wants there, from the model's own types. It never repeats what the caller sent, nor what the parser said, because
+ * wants there, from the model's own types. It never repeats a value the caller sent, nor what the parser said, because
  * the parser's words name the engine's classes.
  */
 final class UnreadableBodies {
 
     private static final Set<Class<?>> WHOLE_NUMBERS = Set.of(
             byte.class, short.class, int.class, long.class, Byte.class, Short.class, Integer.class, Long.class, BigInteger.class);
+    /** What a misspelt field may look like. A name of another shape may be anything the caller has, so it is not repeated. */
+    private static final Pattern PLAIN_NAME = Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,63}");
 
     private UnreadableBodies() {
     }
@@ -34,11 +37,12 @@ final class UnreadableBodies {
         if (cause == null) {
             return "The request needs a JSON body";
         }
-        // Only a strict mapper refuses a field it does not know, and that field's name is the caller's own.
-        if (cause instanceof PropertyBindingException) {
-            return "The body has a field that this request does not take";
-        }
         List<JacksonException.Reference> path = cause instanceof JacksonException jackson ? jackson.getPath() : List.of();
+        if (cause instanceof PropertyBindingException unknown) {
+            return PLAIN_NAME.matcher(unknown.getPropertyName()).matches()
+                    ? field(path) + " is not a field of this request"
+                    : "The body has a field that this request does not take";
+        }
         // The parser reports a number too large for its field like broken JSON, so it comes first.
         if (cause instanceof InputCoercionException && !path.isEmpty()) {
             return field(path) + " is out of range";

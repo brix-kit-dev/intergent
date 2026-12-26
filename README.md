@@ -1652,6 +1652,8 @@ const answer = await fetch("https://引擎地址/v1/anonymous-sessions", {
 
 **读不了的请求体：** 正文不是合法的 JSON、没有正文，或者字段的类型不对、取值不在契约列出的范围里时，返回 400 `invalid_request`，`detail` 写明是哪个字段、应该是什么，比如 `identity_level must be one of: unverified, verified`、`scopes[1] must be a string`。它不重复调用方发来的值，也不转述解析器的原话，因为原话里有引擎内部的类名。键值表的键名是调用方自己起的，所以写成 `each value in context`。写在 `aie.http.UnreadableBodies`。
 
+**契约没写的字段：** 也回 400，`detail` 写出是哪个，比如把 `scopes` 写成了 `scops`，就是 `scops is not a field of this request`（第 124 点，[ADR-0005](docs/adr/0005-stricter-rules-before-release.md)）。不像字段名的（不是字母开头的字母、数字和下划线，或者超过 64 个字符），只说有这样一个字段，不重复它。契约以后加了新的可选字段，要等引擎全部升级完才能用：滚动发布的几分钟里，旧实例不认识它，会回 400。
+
 **只收契约写的类型（第 115 点）：** 请求体只能是一个 JSON 对象，要字符串的地方只收 JSON 字符串，数字和 `true` 都不收，同样回 400 `invalid_request`。解析器 Jackson 默认会多收：请求体整个就是一个字符串，它也当成一条消息收下。有客户用上以后，就再也不能拒绝了。写在 `aie.http.StrictBodies`。`null` 和没写这个字段一样。
 
 错误在三个地方转换，这样无论在哪一层失败，格式都一样：
