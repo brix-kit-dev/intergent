@@ -21,8 +21,7 @@ final class MigrateRole {
                     .forEach((module, applied) -> System.out.println(module + ": " + applied + " applied"));
             return 0;
         } catch (DatabaseException | IllegalArgumentException e) {
-            System.err.println("Migration failed: " + e.getMessage());
-            return EngineApplication.EXIT_FAILED;
+            return EngineApplication.failed("Migration failed: " + e.getMessage());
         }
     }
 }

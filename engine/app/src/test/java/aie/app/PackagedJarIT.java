@@ -139,6 +139,21 @@ class PackagedJarIT {
     }
 
     /**
+     * Point 116, S-6: a file of settings that is broken where a password stands ends the process, whose main thread the
+     * exception leaves, and neither Spring Boot nor the JVM writes the password.
+     */
+    @Test
+    void theJarToldABrokenPasswordTellsItNowhere(@TempDir Path folder) throws IOException, InterruptedException {
+        Path settings = Files.writeString(folder.resolve("application.yaml"), "engine.owner.password: sakura: horse\n");
+
+        Ran failed = run(Map.of("SPRING_CONFIG_LOCATION", settings.toUri().toString()), "--role=migrate");
+
+        assertThat(failed.exitCode()).as(failed::describe).isEqualTo(EngineApplication.EXIT_FAILED);
+        assertThat(failed.out()).as(failed::describe).contains("cannot be read: line 1, column 30").doesNotContain("sakura", "horse");
+        assertThat(failed.started().err()).as(failed::describe).content(StandardCharsets.UTF_8).doesNotContain("sakura", "horse");
+    }
+
+    /**
      * The api role passes its self-check, answers on its port, refuses a call without a key, and stops on SIGTERM. It runs
      * the jp pack, so the jar makes the adapters of OpenAI's models and of Claude, each with its library and what that
      * brings, Kotlin among them (M3-11-2, M3-9-3); nothing listens at the models' addresses, and nothing calls them.

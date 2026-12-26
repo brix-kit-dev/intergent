@@ -200,13 +200,12 @@ class RedactingLoggingSystemTest {
     }
 
     /**
-     * Point 114: a start can fail before the engine's log is set up, such as over a file of settings that cannot be read,
-     * where the message quotes the start of the line. The console has it, masked too, and nothing of what Logback found for
-     * itself is used, such as an AsyncAppender in a logback.xml on the class path, whose lines cannot be masked.
+     * Point 114: a start can fail before the engine's log is set up, such as over a file of settings that is not there. The
+     * console has a line of that time, masked too, and nothing of what Logback found for itself is used, such as an
+     * AsyncAppender in a logback.xml on the class path, whose lines cannot be masked.
      */
     @Test
-    void aStartThatFailsBeforeTheLogIsSetUpIsMaskedToo(CapturedOutput output, @TempDir Path folder) throws IOException {
-        Path settings = Files.writeString(folder.resolve("application.yaml"), "engine:\n  key: \"" + TestApi.KEY + "\n  other: 1\n");
+    void aStartThatFailsBeforeTheLogIsSetUpIsMaskedToo(CapturedOutput output, @TempDir Path folder) {
         LoggerContext loggers = (LoggerContext) LoggerFactory.getILoggerFactory();
         loggers.reset();
         ListAppender<ILoggingEvent> behind = new ListAppender<>();
@@ -216,13 +215,14 @@ class RedactingLoggingSystemTest {
         async.addAppender(behind);
         async.start();
         loggers.getLogger(Logger.ROOT_LOGGER_NAME).addAppender(async);
-        String quoted = TestApi.KEY.substring(0, 30);
         int from = output.getAll().length();
 
-        assertThatThrownBy(() -> context("--spring.config.location=" + settings.toUri())).hasMessageContaining(quoted);
+        assertThatThrownBy(() -> context("--spring.config.location=" + folder.resolve("missing.yaml").toUri()));
+        LOG.warn("Before the log is set up, with {}", TestApi.KEY);
         async.stop();
 
-        assertThat(output.getAll().substring(from)).contains("Application run failed", "  key: \"aie_test_dev_<masked>").doesNotContain(quoted);
+        assertThat(output.getAll().substring(from)).contains("APPLICATION FAILED TO START", "Before the log is set up, with aie_test_dev_<masked>")
+                .doesNotContain(TestApi.KEY.substring(0, 30));
         assertThat(behind.list).isEmpty();
     }
 

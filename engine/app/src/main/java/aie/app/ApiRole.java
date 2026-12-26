@@ -81,8 +81,7 @@ class ApiRole {
             }
             return 0;
         } catch (DatabaseException | IllegalArgumentException e) {
-            System.err.println("Startup refused: " + e.getMessage());
-            return EngineApplication.EXIT_FAILED;
+            return EngineApplication.failed("Startup refused: " + e.getMessage());
         }
     }
 

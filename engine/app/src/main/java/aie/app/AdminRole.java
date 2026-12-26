@@ -14,7 +14,9 @@ import aie.http.RequestDateTimes;
 import aie.ports.DatabaseException;
 import aie.ports.DatabasePort;
 import aie.ports.SecretPort;
+import java.io.IOException;
 import java.math.BigDecimal;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -36,7 +38,8 @@ import tools.jackson.databind.json.JsonMapper;
  * site keys, reads a tenant's audit (M3-5-2), sets and reads a tenant's monthly budget (M3-6-2) and its applications'
  * monthly limits for their own keys (point 53-6-1), and seals the
  * applications' own model keys again with a new master key (point 53-3), from the command line, with no HTTP entry.
- * Standard output holds only what was created, revoked, set, read or sealed again, so a script can take it from there.
+ * With the log at INFO, as it is unless set otherwise, and an exit code of 0, standard output holds only what was created,
+ * revoked, set, read or sealed again, so a script can take it from there.
  */
 final class AdminRole {
 
@@ -158,8 +161,7 @@ final class AdminRole {
             });
             return 0;
         } catch (DatabaseException | IllegalArgumentException e) {
-            System.err.println("Admin failed: " + reason(e));
-            return EngineApplication.EXIT_FAILED;
+            return EngineApplication.failed("Admin failed: " + reason(e));
         }
     }
 
@@ -276,16 +278,24 @@ final class AdminRole {
         return cell;
     }
 
-    /** The database says best what it refused, such as a value its check does not allow. */
+    /**
+     * The database says best what it refused, such as a value its check does not allow. Of a connection that failed only the
+     * kind is told, such as UnknownHostException, since its message repeats the address, which may hold a password (point 116).
+     */
     private static String reason(Exception failure) {
         Throwable cause = failure;
         while (cause.getCause() != null) {
             cause = cause.getCause();
         }
-        return cause == failure ? failure.getMessage() : failure.getMessage() + ": " + cause.getMessage();
+        return failure.getMessage() + (cause instanceof SQLException ? ": " + cause.getMessage()
+                : cause instanceof IOException ? ": " + cause.getClass().getSimpleName() : "");
     }
 
     private record Options(Set<String> required, Set<String> optional) {
+
+        boolean take(String option) {
+            return required.contains(option) || optional.contains(option);
+        }
     }
 
     /** The time window of an audit read: from --from on and before --to, either of which may be left out. */
@@ -309,8 +319,7 @@ final class AdminRole {
             try {
                 return OffsetDateTime.parse(value, RequestDateTimes.RFC_3339).toInstant();
             } catch (DateTimeParseException e) {
-                throw new IllegalArgumentException("--" + option + " must be an RFC 3339 time, such as 2026-11-21T09:00:00+09:00,"
-                        + " not " + value + ".");
+                throw new IllegalArgumentException("--" + option + " must be an RFC 3339 time, such as 2026-11-21T09:00:00+09:00.");
             }
         }
     }
@@ -320,21 +329,23 @@ final class AdminRole {
         static Command parse(String... args) {
             DefaultApplicationArguments arguments = new DefaultApplicationArguments(args);
             List<String> words = arguments.getNonOptionArgs();
-            if (words.size() != 1) {
-                throw new IllegalArgumentException(words.isEmpty() ? "A command is required." : "Give one command, not " + words + ".");
+            // No message repeats a word, a value, or an option that no command takes: it may hold a password, with another
+            // sign where the = before it belongs, or without the space before its option (point 116).
+            if (words.size() != 1 || !COMMANDS.containsKey(words.getFirst())) {
+                throw new IllegalArgumentException(words.isEmpty() ? "A command is required."
+                        : (words.size() == 1 ? "Unknown command." : "Give one command, not " + words.size() + ".")
+                                + " The value of an option follows its =.");
             }
             String name = words.getFirst();
             Options allowed = COMMANDS.get(name);
-            if (allowed == null) {
-                throw new IllegalArgumentException("Unknown command: " + name + ".");
-            }
             Map<String, String> options = new HashMap<>();
             for (String option : arguments.getOptionNames()) {
                 if (SETTINGS.contains(option)) {
                     continue;
                 }
-                if (!allowed.required().contains(option) && !allowed.optional().contains(option)) {
-                    throw new IllegalArgumentException(name + " does not take --" + option + ".");
+                if (!allowed.take(option)) {
+                    boolean known = COMMANDS.values().stream().anyMatch(other -> other.take(option));
+                    throw new IllegalArgumentException(name + " does not take " + (known ? "--" + option : "one of the options it was given") + ".");
                 }
                 List<String> values = arguments.getOptionValues(option);
                 if (values.size() != 1 || values.getFirst().isBlank()) {

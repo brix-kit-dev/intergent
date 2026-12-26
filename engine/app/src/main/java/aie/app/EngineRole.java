@@ -15,6 +15,10 @@ enum EngineRole {
     private static final String PREFIX = "--role=";
 
     static EngineRole parse(String[] args) {
+        if (Arrays.stream(args).anyMatch(arg -> arg.startsWith("--="))) {
+            // Spring refuses it too, but repeats it, and it may hold a password (point 116).
+            throw new IllegalArgumentException("An option is written --name=value, and one was given without its name.");
+        }
         List<String> given = Arrays.stream(args)
                 .filter(arg -> arg.startsWith(PREFIX))
                 .map(arg -> arg.substring(PREFIX.length()))
@@ -29,7 +33,7 @@ enum EngineRole {
         return Arrays.stream(values())
                 .filter(role -> role.argument().equals(value))
                 .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("Unknown role: " + value + ". " + usage()));
+                .orElseThrow(() -> new IllegalArgumentException("Unknown role. " + usage()));
     }
 
     String argument() {

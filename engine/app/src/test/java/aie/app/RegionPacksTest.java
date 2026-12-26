@@ -16,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.ZoneId;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -622,10 +623,9 @@ class RegionPacksTest {
     /** DEPLOY_REGION names a directory of the jar's regions and nothing else. */
     @Test
     void aNameThatIsNoRegionOrHasNoPackIsRefused() {
-        assertThatThrownBy(() -> RegionPacks.read("cn")).hasMessage("There is no region pack cn: the engine has no regions/cn/models.yaml");
-        assertThatThrownBy(() -> RegionPacks.read("../jp"))
-                .hasMessage("DEPLOY_REGION must be lower-case letters, digits and -, such as jp, not ../jp");
-        assertThatThrownBy(() -> RegionPacks.read(null))
-                .hasMessage("DEPLOY_REGION must be lower-case letters, digits and -, such as jp, not null");
+        for (String region : Arrays.asList("cn", "../jp", "jp\r", null)) {
+            assertThatThrownBy(() -> RegionPacks.read(region)).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("DEPLOY_REGION must name a region that the engine has a pack for, such as jp, with no space or line end around it");
+        }
     }
 }

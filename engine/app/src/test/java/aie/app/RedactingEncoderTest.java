@@ -177,6 +177,30 @@ class RedactingEncoderTest {
         }
     }
 
+    /**
+     * Point 116, S-6: the password in an address is masked, as the user's before the host and as a parameter, whoever logs
+     * the address, such as the database's driver at DEBUG.
+     */
+    @Test
+    void thePasswordInAnAddressIsMasked() {
+        Map.of("Check 'http://ops:sakura@config:8888/app.yaml'", "Check 'http://ops:<masked>@config:8888/app.yaml'",
+                "URL [https://:sakura%40horse@config/app.yaml]", "URL [https://:<masked>@config/app.yaml]",
+                "{\"message\":\"postgres://engine_app:sakura${x}horse@db:5432/engine\"}", "{\"message\":\"postgres://engine_app:<masked>@db:5432/engine\"}",
+                "jdbc:postgresql://db/engine?sslpassword=sakura&ssl=true", "jdbc:postgresql://db/engine?sslpassword=<masked>&ssl=true",
+                "{\"message\":\"jdbc:postgresql://db/engine?ssl=true&password=sakura\"}", "{\"message\":\"jdbc:postgresql://db/engine?ssl=true&password=<masked>\"}",
+                "{\"message\":\"ENGINE_APP_PASSWORD=sakura\\n\"}", "{\"message\":\"ENGINE_APP_PASSWORD=<masked>\\n\"}")
+                .forEach((written, masked) -> assertThat(RedactingEncoder.redacted(written)).isEqualTo(masked));
+    }
+
+    /** What looks like a password in an address and is none stays as it is. */
+    @Test
+    void whatOnlyLooksLikeAPasswordInAnAddressStays() {
+        for (String text : List.of("GET http://127.0.0.1:8080/v1/models?at=@home", "{\"url\":\"http://collector:4318\",\"to\":\"@everyone\"}",
+                "http://ops@config:8888/app.yaml", "FATAL: password authentication failed for user \"engine_app\"")) {
+            assertThat(RedactingEncoder.redacted(text)).isEqualTo(text);
+        }
+    }
+
     /** A header the encoder writes first is masked as well. */
     @Test
     void theHeaderIsMaskedToo() {

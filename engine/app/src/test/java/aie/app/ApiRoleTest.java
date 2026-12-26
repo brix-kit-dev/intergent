@@ -2766,9 +2766,9 @@ class ApiRoleTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
             ''     | DEPLOY_REGION is required
-            cn     | There is no region pack cn: the engine has no regions/cn/models.yaml
-            ../jp  | DEPLOY_REGION must be lower-case letters, digits and -, such as jp, not ../jp
-            JP     | DEPLOY_REGION must be lower-case letters, digits and -, such as jp, not JP
+            cn     | DEPLOY_REGION must name a region that the engine has a pack for, such as jp
+            ../jp  | DEPLOY_REGION must name a region that the engine has a pack for, such as jp
+            JP     | DEPLOY_REGION must name a region that the engine has a pack for, such as jp
             """)
     void aRegionPackThatCannotLoadIsRefusedBeforeTheDatabase(String region, String reason, CapturedOutput output) {
         assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING,
@@ -3083,17 +3083,14 @@ class ApiRoleTest {
     @Test
     void theDefaultMonthlyBudgetIsRequiredAndAnAmountBeforeTheDatabase(CapturedOutput output) {
         for (String budget : List.of("", "lots", "-5", "1e3", "12,50", "100 USD")) {
+            int from = output.getErr().length();
             assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.ANTHROPIC_ADDRESS_SETTING,
                     TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, "--engine.default.monthly.budget.usd=" + budget)).isEqualTo(EngineApplication.EXIT_FAILED);
-        }
 
-        assertThat(output.getErr()).contains("Startup refused: ENGINE_DEFAULT_MONTHLY_BUDGET_USD is required",
-                "Startup refused: ENGINE_DEFAULT_MONTHLY_BUDGET_USD must be a number of US dollars such as 100 or 12.50, not lots",
-                "Startup refused: ENGINE_DEFAULT_MONTHLY_BUDGET_USD must be a number of US dollars such as 100 or 12.50, not -5",
-                "Startup refused: ENGINE_DEFAULT_MONTHLY_BUDGET_USD must be a number of US dollars such as 100 or 12.50, not 1e3",
-                "Startup refused: ENGINE_DEFAULT_MONTHLY_BUDGET_USD must be a number of US dollars such as 100 or 12.50, not 12,50",
-                "Startup refused: ENGINE_DEFAULT_MONTHLY_BUDGET_USD must be a number of US dollars such as 100 or 12.50, not 100 USD")
-                .doesNotContain("password authentication failed");
+            assertThat(output.getErr().substring(from)).as(budget).contains("Startup refused: ENGINE_DEFAULT_MONTHLY_BUDGET_USD "
+                    + (budget.isEmpty() ? "is required" : "must be a number of US dollars such as 100 or 12.50"))
+                    .doesNotContain("password authentication failed");
+        }
     }
 
     /**

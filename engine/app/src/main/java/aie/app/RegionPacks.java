@@ -96,24 +96,17 @@ final class RegionPacks {
     /**
      * The pack DEPLOY_REGION names.
      *
-     * @throws IllegalArgumentException for a name that is no region, a region the engine has no pack for, or a pack that
-     *     does not pass its checks
+     * @throws IllegalArgumentException for a name that is no region or a region the engine has no pack for, neither of which
+     *     it repeats (point 116), or for a pack that does not pass its checks
      */
     static RegionPack read(String region) {
-        if (region == null || !REGION.matcher(region).matches()) {
-            throw new IllegalArgumentException(
-                    "DEPLOY_REGION must be lower-case letters, digits and -, such as jp, not " + region);
+        String pack = "regions/" + region + "/";
+        if (region == null || !REGION.matcher(region).matches()
+                || RegionPacks.class.getClassLoader().getResource(pack + MODELS) == null) {
+            throw new IllegalArgumentException("DEPLOY_REGION must name a region that the engine has a pack for, such as jp,"
+                    + " with no space or line end around it");
         }
-        return parse(region, resource(region, MODELS), resource(region, ROUTES), resource(region, POLICY));
-    }
-
-    private static String resource(String region, String file) {
-        String path = "regions/" + region + "/" + file;
-        try {
-            return resource(path);
-        } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("There is no region pack " + region + ": " + e.getMessage(), e);
-        }
+        return parse(region, resource(pack + MODELS), resource(pack + ROUTES), resource(pack + POLICY));
     }
 
     /** A file of the engine's jar. */

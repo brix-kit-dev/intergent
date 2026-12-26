@@ -2,19 +2,22 @@ package aie.app;
 
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 import java.util.Optional;
-import java.util.stream.StreamSupport;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
-import org.springframework.boot.context.properties.source.ConfigurationPropertyName;
-import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
 import org.springframework.boot.logging.LoggingSystem;
+import org.springframework.boot.origin.Origin;
+import org.springframework.boot.origin.OriginLookup;
+import org.springframework.boot.origin.PropertySourceOrigin;
+import org.springframework.boot.origin.TextResourceOrigin;
 import org.springframework.context.ConfigurableApplicationContext;
-import org.springframework.core.env.Environment;
+import org.springframework.core.NestedExceptionUtils;
+import org.springframework.core.env.ConfigurableEnvironment;
+import org.springframework.core.env.PropertySource;
+import org.springframework.core.io.Resource;
 
-/** A role's settings, read the way Spring Boot reads them, before the role starts anything. */
+/** A role's settings, found where Spring Boot finds them, before the role starts anything. */
 final class RoleSettings {
 
     static final String DATABASE_URL = "engine.database.url";
@@ -44,9 +47,9 @@ final class RoleSettings {
     private static final String NO_OTHER_LOG = " must not be given: lines could reach a log with the keys and the personal data in"
             + " them. LOGGING_LEVEL_..., LOGGING_FILE_NAME and LOGGING_STRUCTURED_FORMAT_CONSOLE set up the log.";
 
-    private final Environment environment;
+    private final ConfigurableEnvironment environment;
 
-    private RoleSettings(Environment environment) {
+    private RoleSettings(ConfigurableEnvironment environment) {
         this.environment = environment;
     }
 
@@ -61,18 +64,26 @@ final class RoleSettings {
         }
     }
 
-    /** Refuses a log configuration of the operator's own too, by where it was given (point 114). */
+    /**
+     * Refuses a log configuration of the operator's own too, by where it was given (point 114). When Spring Boot cannot read
+     * the settings, it has told the log by then ({@link BrokenSettings}), and what it throws ends here: its message can repeat
+     * a password, and a role tells the message of what it catches (point 116).
+     */
     static RoleSettings read(String... args) {
+        RoleSettings settings;
         try (ConfigurableApplicationContext context = new SpringApplicationBuilder(Empty.class)
                 .web(WebApplicationType.NONE)
                 .logStartupInfo(false)
                 .run(args)) {
-            RoleSettings settings = new RoleSettings(context.getEnvironment());
-            if (settings.optional(LOG_CONFIG).isPresent()) {
-                throw new IllegalArgumentException(LOG_CONFIG + NO_OTHER_LOG + " It was given by " + settings.origin(LOG_CONFIG));
-            }
-            return settings;
+            settings = new RoleSettings(context.getEnvironment());
+        } catch (RuntimeException told) {
+            throw new IllegalArgumentException("the settings cannot be read: "
+                    + NestedExceptionUtils.getMostSpecificCause(told).getClass().getSimpleName() + ". The log says more.");
         }
+        if (settings.optional(LOG_CONFIG).isPresent()) {
+            throw new IllegalArgumentException(LOG_CONFIG + NO_OTHER_LOG + " It was given by " + settings.origin(LOG_CONFIG));
+        }
+        return settings;
     }
 
     /** Fails with the name of the environment variable, because that is where an operator sets it. */
@@ -80,10 +91,13 @@ final class RoleSettings {
         return optional(name).orElseThrow(() -> new IllegalArgumentException(variable(name) + " is required"));
     }
 
-    /** The setting, or empty when it is missing or blank. */
+    /**
+     * The setting as it was given, or empty when it is missing or blank. A password may hold ${...}, which Spring would
+     * take for the name of another setting: it would put that one in its place, or fail with the whole password in the
+     * message (point 116).
+     */
     Optional<String> optional(String name) {
-        String value = environment.getProperty(name);
-        return value == null || value.isBlank() ? Optional.empty() : Optional.of(value);
+        return source(name).map(source -> String.valueOf(source.getProperty(name))).filter(value -> !value.isBlank());
     }
 
     /** The environment variable an operator sets for a setting, such as ENGINE_SESSION_KEY for engine.session.key. */
@@ -92,14 +106,27 @@ final class RoleSettings {
     }
 
     /**
-     * Where a setting that is not missing was given, as Spring Boot tells it, never its value: the variable, the start
-     * argument, or the file and the line. Of several, it is the one that counts.
+     * Where a setting that is not missing was given, as Spring Boot tells it: the variable, the start argument, or the file
+     * and the line. Of several, it is the one that counts.
      */
     String origin(String name) {
-        ConfigurationPropertyName setting = ConfigurationPropertyName.of(name);
-        return StreamSupport.stream(ConfigurationPropertySources.get(environment).spliterator(), false)
-                .map(source -> source.getConfigurationProperty(setting)).filter(Objects::nonNull).findFirst()
-                .map(given -> String.valueOf(given.getOrigin())).orElseThrow();
+        return source(name).map(source -> where(OriginLookup.getOrigin(source, name))).orElseThrow();
+    }
+
+    /** As Spring Boot tells it, but of what is no file on the disk only the place in it: any part of an address may be a token. */
+    static String where(Origin origin) {
+        return switch (origin) {
+            case PropertySourceOrigin given when given.getPropertySource() instanceof OriginLookup -> where(given.getOrigin());
+            case TextResourceOrigin text when text.getResource() instanceof Resource source && !source.isFile() ->
+                    "an address or a variable - " + text.getLocation();
+            case null -> "a file or an address that tells no lines";
+            default -> origin.toString();
+        };
+    }
+
+    /** The first of Spring's sources that holds the setting, which is the one that Spring takes too. */
+    private Optional<PropertySource<?>> source(String name) {
+        return environment.getPropertySources().stream().filter(source -> source.getProperty(name) != null).findFirst();
     }
 
     @SpringBootConfiguration(proxyBeanMethods = false)

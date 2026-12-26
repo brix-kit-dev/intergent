@@ -23,6 +23,9 @@ import org.slf4j.Marker;
  * <p>From INFO up, their lines come through, but for the one that Spring writes about each exception it answered, with its
  * message, once an operator sets spring.mvc.log-resolved-exception.
  *
+ * <p>Spring Boot's lines below INFO about where it reads settings from stay out too: an address may hold a password or a
+ * token (point 116).
+ *
  * <p>Spring and Tomcat hand Logback the whole line as its format, through commons-logging and the bridge from
  * java.util.logging.
  */
@@ -31,6 +34,7 @@ final class ContentLines extends TurboFilter {
     private static final Pattern SPRING = Pattern.compile("org\\.springframework\\.(?:web|http)\\..*");
     private static final Pattern SPRING_KNOWN = Pattern.compile(
             "(?:\"[A-Z]+\" dispatch for )?[A-Z]+ \"|Mapped to |Using @ExceptionHandler |Completed |Exiting ");
+    private static final String SETTINGS = "org.springframework.boot.context.config.";
     private static final String TOMCAT = "org.apache.";
     private static final Pattern TOMCAT_KNOWN = Pattern.compile("org\\.apache\\.(?:tomcat\\.util\\.net\\..*|tomcat\\.util\\.http\\.parser\\.Cookie"
             + "|coyote\\.http11\\.Http11Processor|coyote\\.http2\\.(?:Http2UpgradeHandler|StreamProcessor))");
@@ -44,7 +48,7 @@ final class ContentLines extends TurboFilter {
         boolean belowInfo = !level.isGreaterOrEqual(Level.INFO);
         boolean quotes = SPRING.matcher(name).matches()
                 ? belowInfo && !SPRING_KNOWN.matcher(format).lookingAt() || format.startsWith("Resolved [")
-                : belowInfo && name.startsWith(TOMCAT) && !TOMCAT_KNOWN.matcher(name).matches();
+                : belowInfo && (name.startsWith(SETTINGS) || name.startsWith(TOMCAT) && !TOMCAT_KNOWN.matcher(name).matches());
         return quotes ? FilterReply.DENY : FilterReply.NEUTRAL;
     }
 }

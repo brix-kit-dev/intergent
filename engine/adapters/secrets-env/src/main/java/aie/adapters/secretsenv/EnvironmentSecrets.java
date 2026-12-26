@@ -10,8 +10,8 @@ import java.util.function.Function;
 /**
  * {@link SecretPort} on the role's environment (M3-5-3). A secret named like a setting, such as
  * {@code engine.audit.master.key}, is the environment variable {@code ENGINE_AUDIT_MASTER_KEY}, which holds its bytes in
- * base64, the way {@code openssl rand -base64 32} writes them. The role reads its settings the way Spring Boot does, from
- * the environment, so a test can give one on the command line as well.
+ * base64, the way {@code openssl rand -base64 32} writes them. The role finds its settings where Spring Boot does, so a
+ * test can give one on the command line as well.
  */
 public final class EnvironmentSecrets implements SecretPort {
 

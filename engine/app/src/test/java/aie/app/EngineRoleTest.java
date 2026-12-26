@@ -32,7 +32,7 @@ class EngineRoleTest {
     void refusesAnUnknownRole() {
         assertThatThrownBy(() -> EngineRole.parse(new String[] {"--role=nope"}))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("Unknown role: nope");
+                .hasMessage("Unknown role. Use --role=api|worker|migrate|admin");
     }
 
     @Test

@@ -44,6 +44,7 @@ class ContentLinesTest {
             Map.entry(WEB + "servlet.DispatcherServlet", "Said in a way that no version has yet: " + BODY),
             Map.entry(WEB + "client.DefaultRestClient", "Writing [" + BODY + "] as \"application/json\""),
             Map.entry("org.springframework.http.converter.StringHttpMessageConverter", "Wrote " + BODY),
+            Map.entry("org.springframework.boot.context.config.ConfigDataImporter", "Considering resource URL [https://config/app.yaml?token=" + BODY + "]"),
             Map.entry("org.apache.coyote.http11.Http11InputBuffer", "Received [POST / HTTP/1.1\r\nAuthorization: Bearer the key\r\n\r\n" + BODY + "]"),
             Map.entry("org.apache.coyote.ReaderThatNoVersionHasYet", "Read " + BODY),
             Map.entry("org.apache.tomcat.util.http.Rfc6265CookieProcessor", "Cookies: Parsing b[]: a=" + BODY),

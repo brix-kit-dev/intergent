@@ -27,7 +27,7 @@ import java.util.regex.Pattern;
  * <p>A model provider's key that an application placed is masked after its kind, such as sk-ant-api03-, before anything
  * else is looked at (point 53-2-2, S-6): nothing logs one, and should anything ever do, the line still holds none. So are
  * the engine's own server keys, site keys and session tokens (point 113), should a library log one with the headers of a
- * request.
+ * request, and the password in an address (point 116), such as the database's, which its driver logs at DEBUG.
  */
 final class RedactingEncoder extends ContextAwareBase implements Encoder<ILoggingEvent> {
 
@@ -35,11 +35,13 @@ final class RedactingEncoder extends ContextAwareBase implements Encoder<ILoggin
     /**
      * A model provider's key, in the shape verify.sh looks for in a build's log, which BuildLogKeysTest holds to every
      * kind of key the providers make, also behind a line break or a control character as JSON writes it, whose last letter
-     * would pass for the start of a word; a server key or a site key of the engine's, of any length; and a session token,
-     * which starts as every JWT does. The start of each stays, so a line still says which kind it was.
+     * would pass for the start of a word; a server key or a site key of the engine's, of any length; a session token,
+     * which starts as every JWT does; and the password in an address, before its host, as Go's URL.Redacted masks it, or as
+     * a parameter, such as sslpassword. The start of each stays, so a line still says which kind it was.
      */
     private static final Pattern SECRETS = Pattern.compile("(?:\\b|(?<=\\\\[bfnrt])|(?<=\\\\u[0-9A-Fa-f]{4}))"
-            + "(sk-(?:[a-z]+[0-9]*-){0,2})[A-Za-z0-9_-]{20,}|(aie_(?:site_)?(?:live|test)_[a-z0-9]{1,8}_)[0-9A-Za-z]+|(eyJ)[A-Za-z0-9_.-]{10,}");
+            + "(sk-(?:[a-z]+[0-9]*-){0,2})[A-Za-z0-9_-]{20,}|(aie_(?:site_)?(?:live|test)_[a-z0-9]{1,8}_)[0-9A-Za-z]+|(eyJ)[A-Za-z0-9_.-]{10,}"
+            + "|(://[^\\s/?#@:\"\\\\]*:)[^\\s/?#@\"\\\\]++(?=@)|((?i:password)=)[^\\s&\"\\\\]+");
     /** The engine's IDs, which the rules leave alone: trace IDs, and IDs with a prefix and a ULID. */
     private static final Pattern IDS = Pattern.compile(
             "(?<![0-9A-Za-z])(?:[0-9a-f]{32}|[a-z]{2,8}_[0-9A-HJKMNP-TV-Z]{26})(?![0-9A-Za-z])");
@@ -68,7 +70,7 @@ final class RedactingEncoder extends ContextAwareBase implements Encoder<ILoggin
 
     /** A text with its keys, session tokens and personal data masked, and the engine's IDs in it as they were. */
     static String redacted(String text) {
-        String keyless = SECRETS.matcher(text).replaceAll("$1$2$3<masked>");
+        String keyless = SECRETS.matcher(text).replaceAll("$1$2$3$4$5<masked>");
         Matcher ids = IDS.matcher(keyless);
         StringBuilder masked = new StringBuilder(keyless.length());
         int from = 0;

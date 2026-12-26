@@ -32,7 +32,8 @@ final class MonthlyBudgets {
     static BigDecimal amount(String value, String what) {
         String plain = value.strip();
         if (!AMOUNT.matcher(plain).matches()) {
-            throw new IllegalArgumentException(what + " must be a number of US dollars such as 100 or 12.50, not " + plain);
+            // Not what was given: with the variables mixed up, it may be a secret (point 116).
+            throw new IllegalArgumentException(what + " must be a number of US dollars such as 100 or 12.50");
         }
         return new BigDecimal(plain);
     }

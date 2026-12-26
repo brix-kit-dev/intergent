@@ -606,8 +606,8 @@ class AdminRoleTest {
 
         assertThat(admin(args.toArray(String[]::new))).isEqualTo(EngineApplication.EXIT_USAGE);
 
-        assertThat(output.getErr()).containsAnyOf("must be an RFC 3339 time, such as 2026-11-21T09:00:00+09:00, not 20",
-                "must be an RFC 3339 time, such as 2026-11-21T09:00:00+09:00, not 17", "--from must come before --to.");
+        assertThat(output.getErr()).containsAnyOf("must be an RFC 3339 time, such as 2026-11-21T09:00:00+09:00.",
+                "--from must come before --to.");
         assertThat(output.getErr()).contains("Usage: --role=admin <command>", "audit --tenant=<tenant id> [--from=<RFC 3339 time>]");
         assertThat(output.getOut().substring(from)).isEmpty();
     }
@@ -624,7 +624,7 @@ class AdminRoleTest {
         assertThat(admin(args.toArray(String[]::new))).isEqualTo(EngineApplication.EXIT_USAGE);
 
         assertThat(output.getErr()).containsAnyOf("audit needs --tenant.", "audit does not take --application.",
-                "audit does not take --since.");
+                "audit does not take one of the options it was given.");
     }
 
     /** This month in the tests' pack's time zone, before and after a command ran, so that a month that ends meanwhile still matches. */
@@ -794,7 +794,7 @@ class AdminRoleTest {
         assertThat(admin("set-budget", "--tenant=ten_x", "--monthly=" + amount, "--engine.database.url=jdbc:postgresql://127.0.0.1:1/none"))
                 .isEqualTo(EngineApplication.EXIT_USAGE);
 
-        assertThat(output.getErr()).contains("--monthly must be a number of US dollars such as 100 or 12.50, not " + amount.strip(),
+        assertThat(output.getErr()).contains("--monthly must be a number of US dollars such as 100 or 12.50",
                 "set-budget --tenant=<tenant id> [--application=<application id>] --monthly=<US dollars>");
         assertThat(output.getOut().substring(from)).isEmpty();
     }
@@ -812,10 +812,9 @@ class AdminRoleTest {
         assertThat(admin("budget", "--tenant=ten_x", setting, "--engine.database.url=jdbc:postgresql://127.0.0.1:1/none"))
                 .isEqualTo(EngineApplication.EXIT_FAILED);
 
-        assertThat(output.getErr()).containsAnyOf("Admin failed: DEPLOY_REGION is required", "Admin failed: There is no region pack xx",
+        assertThat(output.getErr()).containsAnyOf("Admin failed: DEPLOY_REGION is required", "Admin failed: DEPLOY_REGION must name a region",
                 "Admin failed: ENGINE_DEFAULT_MONTHLY_BUDGET_USD is required",
-                "Admin failed: ENGINE_DEFAULT_MONTHLY_BUDGET_USD must be a number of US dollars such as 100 or 12.50, not lots",
-                "Admin failed: ENGINE_DEFAULT_MONTHLY_BUDGET_USD must be a number of US dollars such as 100 or 12.50, not -5");
+                "Admin failed: ENGINE_DEFAULT_MONTHLY_BUDGET_USD must be a number of US dollars such as 100 or 12.50");
         assertThat(output.getErr()).doesNotContain("Connection", "127.0.0.1");
         assertThat(output.getOut().substring(from)).isEmpty();
     }

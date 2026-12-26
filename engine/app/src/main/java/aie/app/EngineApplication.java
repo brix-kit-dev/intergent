@@ -45,6 +45,12 @@ public final class EngineApplication {
         };
     }
 
+    /** Says on standard error why a role failed, masked as a line of the log is (S-6, point 116), and gives its exit code. */
+    static int failed(String why) {
+        System.err.println(RedactingEncoder.redacted(why));
+        return EXIT_FAILED;
+    }
+
     private static int notImplemented(EngineRole role) {
         System.err.println("Role " + role.argument() + " is not implemented yet.");
         return EXIT_NOT_IMPLEMENTED;

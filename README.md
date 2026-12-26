@@ -273,6 +273,10 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 
 **追踪和指标送到哪里（M3-7-3-1、M3-7-4-1）：** `api` 的 span 和指标送到 `OTEL_EXPORTER_OTLP_ENDPOINT` 指的 OpenTelemetry 收集器，比如 `http://127.0.0.1:4318`，按 OTLP over HTTP；不设就不往外送。设了但不是带主机的 http 或 https 地址，就在连数据库之前拒绝启动，退出码 1，报错里写明变量名和规则。见“接口约定”里的“追踪”和“指标”。
 
+**设置给什么就用什么（第 116 点）：** 引擎自己的设置原样使用，密码里可以有 `${`。Spring Boot 会把值里的 `${名字}` 换成另一个设置，引擎读自己的设置时不换；`SERVER_...` 这些 Spring Boot 自己的设置照旧会换。要引用别的变量，先由部署工具展开，比如 docker compose。
+
+**启动失败的报错不带设置的值（第 116 点）：** 只写是哪个设置或选项、该填成什么样；`application.yaml` 写坏了，写第几行第几列；读设置时出的别的错，写种类和代码位置。连不上数据库时写主机和端口，不写密码。密码和密钥只放在引擎自己的设置里：填进 Spring Boot 自己的设置（`LOGGING_...`、`SPRING_...`、`SERVER_...`），它的个别报错会把值带出来。TLS 由前面的负载均衡做，所以私钥也不要用 `SERVER_SSL_...` 交给引擎。
+
 **日志格式（M3-7-1）：** 默认是文本。正式环境加 `LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs`，一行一个 JSON。两种格式写出之前都脱敏，见“接口约定”里的“日志脱敏”。
 
 **自带的日志配置（第 114 点）：** 日志只用这几种设置来配：级别（`LOGGING_LEVEL_...`）、写到文件（`LOGGING_FILE_NAME`，多大换一个、留几天用 `LOGGING_LOGBACK_ROLLINGPOLICY_...`）和格式。自带一份配置会让日志绕过脱敏，密钥和个人信息原样写出去，而且没有提示，比如 Logback 里常见的 `AsyncAppender`。所以给了下面任何一个，每个角色都拒绝启动，报错里写明是哪几个：`LOGGING_CONFIG`（`logging.config`），以及 JVM 的选项 `-Dorg.springframework.boot.logging.LoggingSystem`、`-Dlogback.configurationFile`、`-Dslf4j.provider`、`-Dorg.apache.commons.logging.Log`、`-Dorg.apache.commons.logging.LogFactory`、`-Djava.util.logging.config.class`、`-Djava.util.logging.config.file` 和 `-Djava.util.logging.manager`。最后两个，单独安装的 Tomcat 的启动脚本里就有，照搬它的参数时要去掉。类路径上的 `logback.xml` 和 JRE 自己的 `conf/logging.properties` 不妨碍启动，但里面写的输出一行日志也收不到，最多建出一个空文件。
@@ -1330,6 +1334,7 @@ ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_K
   - **规则总会漏掉一些：** 比如被截断的邮箱认不出来。所以 `sensitive` 的行另有一道（下一条），日志的访问权限也还要另外做。
   - **厂商的密钥（第 53-2-2 点）：** 在这些规则之前，先把像 Anthropic、OpenAI 密钥的字符串遮成 `sk-ant-api03-<masked>` 这样，只留它是哪一种。样子和 `verify.sh` 查构建输出的一样，`BuildLogKeysTest` 查着两边对得上。引擎不写应用的模型密钥，这是第二道。
   - **引擎自己的密钥和令牌（第 113 点）：** 服务端密钥、站点密钥和会话令牌也在这一步里遮，写成 `aie_live_jp1_<masked>`、`eyJ<masked>`，只留它是哪一种。引擎不写它们，Tomcat 引用的请求原文也不写（见下面），这是第二道。
+  - **地址里的密码（第 116 点）：** 地址里不该放密码。万一放了，`://用户:密码@` 里的密码，`password=`、`sslpassword=` 后面的值，也在这一步里遮成 `<masked>`。启动失败时写到标准错误的那一行，同样先过这一道。
 - **`sensitive` 的行只留元数据（M3-7-2-2，蓝图 7.3）：** 一行日志属于一次 `sensitive` 的调用时（看第三个方括号，即日志上下文里的等级，M3-7-2-1），写出前先换成只有元数据的样子，然后照样过上面那道遮盖：
   - **引擎自己写的行：** 照写。引擎的行只写号、名字和数字，不写谁说了什么；唯一会引用内容的是模型的失败原因，`sensitive` 时网关只写失败的类别。
   - **别的库写的行**（Spring、Tomcat、数据库驱动等，日志名不以 `aie.` 开头）：只留时间、级别、线程、日志名和日志上下文，内容写成 `[withheld]`，因为管不住它们写什么。
@@ -1344,6 +1349,7 @@ ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_K
 - **INFO 以下，Spring 的网页部分和 Tomcat 只写认得的几种行（M3-7-2-3，第 113 点）：** 日志开到 DEBUG 或 TRACE 时，它们会用很多种行写出请求和回答：正文、请求头、控制器拿到的参数，还有引用了这些的异常说明。按等级挡不住：这些行在引擎知道等级之前就写了（等级就写在请求正文里），或者写的是读消息的回答，里面有各种等级的消息。一种一种地挡总会漏掉几种，所以反过来，只写认得的、不含内容的，别的一律不写，以后的版本多出来的也一样（只有 Tomcat 管连接的那个包例外，见下面）：
   - **Spring**（`org.springframework.web`、`org.springframework.http`）：请求的方法和网址（`GET "/v1/..."`）、由哪个方法处理（`Mapped to ...`）、出错时由哪个方法回答（`Using @ExceptionHandler ...`）、最后的状态（`Completed ...`、`Exiting ...`）。请求头只有在 `spring.mvc.log-request-details` 打开时才写，那时 `api` 拒绝启动（第 56 点）。请求为什么被拒，看引擎自己的一行（`aie.http.ProblemAdvice`，DEBUG）：状态和异常的类名，不带说明，比如 `Refused with 400: ...HttpMessageNotReadableException, caused by ...`。
   - **Tomcat**（`org.apache`）：连接和 TLS 的行（`org.apache.tomcat.util.net`，整个包照写，以后的版本多出来的也会写；现在只有字节数、连接和 TLS 的名字），和说请求哪里不对的行，值都去掉。后一种来自四个日志名：`Http11Processor`、`StreamProcessor`、`Http2UpgradeHandler` 和 `Cookie`。它们第一次写在 INFO，之后 24 小时写在 DEBUG。前两个是每个处理请求的对象各算各的，所以同一种错一天里会在 INFO 出现很多次，但不是每次都在；要数次数，得开到 DEBUG。
+  - **Spring Boot 从哪里读设置（第 116 点）：** 它只在 TRACE 写这些行，里面是设置文件的地址，可能带着密码或令牌，所以一行都不写。
   - **INFO 和以上照写，** 只有一种不写：打开 `spring.mvc.log-resolved-exception` 以后，Spring 在 WARN 写它回答过的异常（`Resolved [...]`），说明里可能有正文。
   - **怎么做到：** `aie.app.ContentLines` 是 Logback 的过滤器。`RedactingLoggingSystem` 每次设置好日志以后加上它，只加一个。
   - **别的库不在这条里：** 比如 Spring JDBC 和 PostgreSQL 驱动在 TRACE 会写参数的值，由前面两条管：个人信息遮盖，`sensitive` 的调用不写内容。要看一条消息的内容，用请求号到数据库查。
