@@ -68,8 +68,8 @@ class ApiRole {
 
     /** Requests run on virtual threads, so the pool, not the thread count, caps the database connections. */
     static final int POOL_SIZE = 10;
-    /** How many model calls one tenant may have under way on an instance at once, without a setting (M3-6 decision 5). */
-    static final int DEFAULT_TENANT_CALLS = 8;
+    /** How many model calls one tenant may have under way on an instance at once, without a setting (point 131). */
+    static final int DEFAULT_TENANT_CALLS = 16;
     /** The words that Spring reads as off for a switch of its own. */
     private static final Set<String> OFF = Set.of("false", "off", "no", "0");
 
@@ -257,7 +257,7 @@ class ApiRole {
     /**
      * How many model calls one tenant may have under way on the instance at once (M3-6-3): engine.tenant.calls.max, a
      * whole number from 1 to {@link Answers#MAX_RUNNING}, since an instance never has more under way, half of which one
-     * tenant's answers get at most (point 119), or 8 without one. Anything else refuses startup, by the variable an
+     * tenant's answers get at most (point 119), or 16 without one. Anything else refuses startup, by the variable an
      * operator sets.
      */
     static int tenantCalls(RoleSettings settings) {

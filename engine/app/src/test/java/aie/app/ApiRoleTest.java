@@ -1206,10 +1206,10 @@ class ApiRoleTest {
         }
     }
 
-    /** M3-6 decision 5: without a setting a tenant may have 8 model calls under way on an instance; with one, its value. */
+    /** Point 131: without a setting a tenant may have 16 model calls under way on an instance; with one, its value. */
     @Test
-    void aTenantMayHave8CallsUnderWayWithoutASetting() {
-        assertThat(ApiRole.tenantCalls(RoleSettings.read())).isEqualTo(8);
+    void aTenantMayHave16CallsUnderWayWithoutASetting() {
+        assertThat(ApiRole.tenantCalls(RoleSettings.read())).isEqualTo(16);
         assertThat(ApiRole.tenantCalls(RoleSettings.read("--engine.tenant.calls.max= 3 "))).isEqualTo(3);
         assertThat(ApiRole.tenantCalls(RoleSettings.read("--engine.tenant.calls.max=1"))).isEqualTo(1);
         assertThat(ApiRole.tenantCalls(RoleSettings.read("--engine.tenant.calls.max=64"))).isEqualTo(64);
