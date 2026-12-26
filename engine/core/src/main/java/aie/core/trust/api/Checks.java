@@ -20,7 +20,8 @@ public interface Checks {
 
     /**
      * What a model may be shown of a text: the text with its personal data masked, such as {@code [phone]} for a
-     * telephone number (M3-4-2). The text itself stays as it was wherever it is kept.
+     * telephone number (M3-4-2), and {@code [number]} for a number that may be one or not (point 117). The text itself
+     * stays as it was wherever it is kept.
      *
      * @throws IllegalArgumentException for a text that is missing
      */
@@ -45,8 +46,8 @@ public interface Checks {
      *   <li>{@link CheckMode#FULL}: the whole answer, until the model has completed it;
      *   <li>{@link CheckMode#INPUT}: nothing, since the input check is the only one; each piece goes out as it is.
      * </ul>
-     * What they let out is masked as a model's input is. A text that repeats a long stretch of the instructions stops the
-     * answer (M3-4 decision 3).
+     * What they let out is masked as a model's input is, but for the numbers that may be personal data or not. A text that
+     * repeats a long stretch of the instructions stops the answer (M3-4 decision 3).
      *
      * @param instructions the prompt the model was given, which the answer must not give away
      * @throws IllegalArgumentException for a task, a mode or instructions that are missing
@@ -108,8 +109,9 @@ public interface Checks {
     /**
      * The text may be stored and sent.
      *
-     * @param dataClass the least data class of a call with this text: personal when the check found personal data in
-     *     it, public otherwise (blueprint 7.3). Masking the data does not lower it, since rules always miss some.
+     * @param dataClass the least data class of a call with this text: personal when the check found what is likely
+     *     personal data in it, public otherwise (blueprint 7.3). Masking the data does not lower it, since rules always
+     *     miss some.
      */
     record Passed(DataClass dataClass) implements Input {
 

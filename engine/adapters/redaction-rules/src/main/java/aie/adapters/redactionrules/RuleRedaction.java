@@ -9,7 +9,7 @@ import java.util.Set;
  * {@link RedactionPort} by rules inside the engine (blueprint 4.1, M3 decision 5): no text leaves the process. It masks
  * the personal data a customer most often types (M3-4-2): email addresses ({@link Addresses}), and payment card numbers
  * and telephone numbers ({@link Numbers}). Each kind has its placeholder, {@code [email]}, {@code [card]} and
- * {@code [phone]}.
+ * {@code [phone]}; a number that may as well be something else, such as an order's, has {@code [number]} (point 117).
  *
  * <p>The rules mask what looks like such data and leave the rest of the text as it was. Emails go first, so the digits of
  * an address are not read as a phone. Rules always miss some personal data, so masking never lowers a data class
@@ -20,13 +20,16 @@ import java.util.Set;
  */
 public final class RuleRedaction implements RedactionPort {
 
+    /** The placeholder of a number that may be a telephone's or a card's, or something else. */
+    static final String ANY_NUMBER = "[number]";
+
     @Override
-    public Redacted redact(String text) {
-        if (text == null) {
-            throw new IllegalArgumentException("Masking needs a text");
+    public Redacted redact(String text, Likelihood least) {
+        if (text == null || least == null) {
+            throw new IllegalArgumentException("Masking needs a text, and how likely what it masks must be personal data");
         }
         Set<Kind> found = EnumSet.noneOf(Kind.class);
-        String masked = Numbers.masked(Addresses.masked(text, found), found);
+        String masked = Numbers.masked(Addresses.masked(text, found), least, found);
         return new Redacted(masked, Set.copyOf(found));
     }
 

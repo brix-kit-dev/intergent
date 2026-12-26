@@ -15,14 +15,16 @@ public interface RedactionPort {
     /**
      * Masks the personal data of one text.
      *
-     * @throws IllegalArgumentException for a text that is missing
+     * @param least how likely something must be personal data, at least, to be masked
+     * @throws IllegalArgumentException for a text or a likelihood that is missing
      */
-    Redacted redact(String text);
+    Redacted redact(String text, Likelihood least);
 
     /**
      * A text with its personal data masked.
      *
-     * @param text the text with each piece of personal data it found replaced by the placeholder of its kind
+     * @param text the text with each piece of personal data it found replaced by the placeholder of its kind, or by
+     *     {@code [number]} where a number may as well be something else
      * @param found the kinds of personal data it found, none when the text is as it was
      */
     record Redacted(String text, Set<Kind> found) {
@@ -36,5 +38,18 @@ public interface RedactionPort {
         EMAIL,
         /** A payment card number, masked as {@code [card]}. */
         CARD
+    }
+
+    /**
+     * How likely something is personal data. Eleven digits can be the number of a telephone or of an order, and often
+     * nothing in the text tells which. So whoever asks says how likely it must be (point 117): to hide a number from a model
+     * takes little, since it is of no use to the model; to refuse a whole text takes more, since whoever wrote it can go no
+     * further.
+     */
+    enum Likelihood {
+        /** It may be, but it may as well be something else. */
+        POSSIBLE,
+        /** It is, as far as its form and the words before it tell. */
+        LIKELY
     }
 }

@@ -5,6 +5,7 @@ import aie.core.trust.api.Checks;
 import aie.core.trust.api.DataClass;
 import aie.ports.ModerationPort;
 import aie.ports.RedactionPort;
+import aie.ports.RedactionPort.Likelihood;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -19,6 +20,10 @@ import java.util.function.Supplier;
  * passes and holds personal data calls for the personal class at least (M3-4-2). What a model is shown is masked by the
  * redaction. An answer is held by its route's check mode, checked unit by unit and let out masked (M3-4-3), see
  * {@link HeldOutput}.
+ *
+ * <p>Whether some digits are a telephone's number or an order's, a text often does not tell (point 117). A model is shown
+ * neither. The personal class takes a number that is likely a telephone's, since a task whose models may not see that class
+ * refuses the whole text, and whoever only asks for an order could go no further.
  *
  * <p>What end users say is checked and masked by half of the processors at most, one text, or one history, at a time each
  * (point 100). A text may be 32,000 characters long, and a history has 50 of them; to read one computes for some tens of
@@ -51,7 +56,7 @@ public final class TrustChecks implements Checks {
         }
         return read(() -> switch (moderation.moderate(new ModerationPort.Content(ModerationPort.Direction.INPUT, text))) {
             case ModerationPort.Allowed allowed ->
-                    new Passed(redaction.redact(text).found().isEmpty() ? DataClass.PUBLIC : DataClass.PERSONAL);
+                    new Passed(redaction.redact(text, Likelihood.LIKELY).found().isEmpty() ? DataClass.PUBLIC : DataClass.PERSONAL);
             case ModerationPort.Blocked blocked -> new Blocked(blocked.rule());
         });
     }
@@ -69,7 +74,8 @@ public final class TrustChecks implements Checks {
         if (texts == null || texts.stream().anyMatch(Objects::isNull)) {
             throw new IllegalArgumentException("Only a text can be masked");
         }
-        return read(() -> texts.stream().map(text -> Objects.requireNonNull(redaction.redact(text).text(), "The redaction gave no text"))
+        return read(() -> texts.stream()
+                .map(text -> Objects.requireNonNull(redaction.redact(text, Likelihood.POSSIBLE).text(), "The redaction gave no text"))
                 .toList());
     }
 
