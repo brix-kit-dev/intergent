@@ -1,5 +1,6 @@
 package aie.adapters.modelopenai;
 
+import aie.adapters.modeltokens.TokenCount;
 import aie.ports.ModelPort;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.json.JsonMapper;
@@ -68,11 +69,9 @@ import okhttp3.Protocol;
  *       reason names the status, the codes and the exception's classes, never the service's message, which may quote the
  *       key.
  *   <li><b>Usage:</b> what the service counted, from the stream's last chunk. A call stopped or broken before that chunk
- *       has none, so it gets an estimate that would rather be high than low: the text received as the output, counted as
- *       the input is and each piece a token at least (point 106); and the characters of the prompt and the turns as the
- *       input, each one that is not ASCII as a token and every four that are as one, with {@link #MESSAGE_TOKENS} more
- *       for each message and {@link #REPLY_TOKENS} for the reply. A request the service refused with a status, or that
- *       never reached it, used no input.
+ *       has none, so it gets an estimate: {@link TokenCount} counts the text received as the output (point 106), and the
+ *       prompt and the turns as the input (point 122). A request the service refused with a status, or that never
+ *       reached it, used no input.
  * </ul>
  * It also checks the keys that applications bring (point 53-4). A check asks the API for its list of models with the
  * key as the bearer token and no other key: the platform's goes only with the calls that have none of their own. It has
@@ -102,10 +101,6 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
      * connection while it waits, and the time counts from then.
      */
     static final Duration DRAIN = Duration.ofMillis(500);
-    /** The tokens an estimate adds for each message, the prompt's and each turn's. */
-    static final int MESSAGE_TOKENS = 4;
-    /** The tokens an estimate adds for the reply. */
-    static final int REPLY_TOKENS = 3;
     /** A chunk as the API streams it, which a new adapter reads once, so that the first call does not wait for that. */
     private static final String SAMPLE_CHUNK = "{\"id\":\"warm-up\",\"object\":\"chat.completion.chunk\",\"created\":0,"
             + "\"model\":\"warm-up\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\".\"},"
@@ -376,8 +371,12 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
         return value;
     }
 
-    /** The library reads its first chunk slowly, as it loads Kotlin's reflection then (V-4), so that happens here. */
+    /**
+     * The library reads its first chunk slowly, as it loads Kotlin's reflection then (V-4), and the first count of tokens
+     * loads the vocabulary, so both happen here.
+     */
     private static void warmUp() {
+        TokenCount.of(".");
         JsonMapper json = ObjectMappers.jsonMapper();
         try {
             json.writeValueAsString(ChatCompletionCreateParams.builder().model("warm-up").addUserMessage(".").build()._body());
@@ -437,49 +436,10 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
         return params.build();
     }
 
-    /**
-     * The input of a request as an estimate that would rather be high than low: each character that is not ASCII as a
-     * token, every four that are as one, and {@link #MESSAGE_TOKENS} for each message and {@link #REPLY_TOKENS} more.
-     */
+    /** {@inheritDoc} It counts by the vocabulary that OpenAI has published for its models (point 122). */
     @Override
     public long estimatedInput(String instructions, List<Turn> turns) {
-        List<String> texts = new ArrayList<>();
-        texts.add(instructions);
-        turns.forEach(turn -> texts.add(turn.text()));
-        long ascii = 0;
-        long other = 0;
-        for (String text : texts) {
-            for (int i = 0; i < text.length(); ) {
-                int point = text.codePointAt(i);
-                if (point < 0x80) {
-                    ascii++;
-                } else {
-                    other++;
-                }
-                i += Character.charCount(point);
-            }
-        }
-        return other + (ascii + 3) / 4 + (long) MESSAGE_TOKENS * texts.size() + REPLY_TOKENS;
-    }
-
-    /**
-     * The tokens of a piece of the output as an estimate that would rather be high than low, counted as
-     * {@link #estimatedInput} counts the input: each character that is not ASCII as a token, and every four that are as
-     * one, so a piece is a token at least (point 106).
-     */
-    static long estimatedTokens(String piece) {
-        long ascii = 0;
-        long other = 0;
-        for (int i = 0; i < piece.length(); ) {
-            int c = piece.codePointAt(i);
-            if (c < 0x80) {
-                ascii++;
-            } else {
-                other++;
-            }
-            i += Character.charCount(c);
-        }
-        return other + (ascii + 3) / 4;
+        return TokenCount.ofInput(instructions, turns);
     }
 
     /**
@@ -634,7 +594,7 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
         private volatile boolean ended;
         private final long deadline;
         private int pieces;
-        /** The output read, handed on or not, as {@link #estimatedTokens} counts it (point 106). */
+        /** The tokens of the output read, handed on or not, as {@link TokenCount} counts them (point 106). */
         private long tokensRead;
         private CompletionUsage usage;
         private ChatCompletionChunk.Choice.FinishReason finish;
@@ -709,7 +669,7 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
                     }
                     String piece = choice.delta().content().orElse("");
                     if (!piece.isEmpty()) {
-                        tokensRead += estimatedTokens(piece);
+                        tokensRead += TokenCount.of(piece);
                     }
                     if (piece.isEmpty() || stopsHere()) {
                         // Nothing to hand on, or the call is stopped and a piece is only counted (point 106).

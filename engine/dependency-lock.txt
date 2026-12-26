@@ -197,6 +197,8 @@ bca40746377bb6a0a8a133fd71ed45656faaa0424729ea18b03e2386008bcb51  com/googlecode
 35a32e705173440ba667b9649fd7553de212849003c18a345e0aefa1f1e11789  com/googlecode/libphonenumber/libphonenumber/9.0.46/libphonenumber-9.0.46.pom
 890daa95dd3892d34d9fabc27cd5153656e6f369358625c88f4dc7b79cbd6c5a  com/jayway/jsonpath/json-path/2.10.0/json-path-2.10.0.jar
 68caa1e4610b9657ca9a3cb8ee6a6f92be3223197dfa1aa4f2a98c2f4f5f04e5  com/jayway/jsonpath/json-path/2.10.0/json-path-2.10.0.pom
+1501ce0259ab897c6746ccfafa1d208acd404fb17e1ac62e157172f2678b1183  com/knuddels/jtokkit/1.1.0/jtokkit-1.1.0.jar
+71f8e830e333ab1f48e4d032ec54a2bb827a664f9caed1a5a3c87cd795bef1e0  com/knuddels/jtokkit/1.1.0/jtokkit-1.1.0.pom
 0edd2fbaab79e13f87d145d021f85a5c59956b2b6b5e761c0d664c87f94cda15  com/nimbusds/nimbus-jose-jwt/10.10/nimbus-jose-jwt-10.10.jar
 ffde352127bbf74d868d6c307791321f38911afd8458c56d89522cfe9793e11e  com/nimbusds/nimbus-jose-jwt/10.10/nimbus-jose-jwt-10.10.pom
 b236e0f9a0300a4c87b0975825a0db5e9b2b563607798f239e38718c0fc4caf4  com/openai/openai-java-client-okhttp/4.113.0/openai-java-client-okhttp-4.113.0.jar

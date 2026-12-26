@@ -447,7 +447,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 | `engine/core` | 平台核心（L2） | `ports` |
 | `engine/modules` | 能力模块（L3） | `core`、`ports` |
 | `engine/http` | 接口层（L4） | `modules`、`core` |
-| `engine/adapters` | 适配器（L0），每个适配器是它的子模块。现有 `store-postgres`、`model-fake`、`model-openai`、`model-anthropic`、`moderation-rules`、`redaction-rules`、`secrets-env` 和 `telemetry-otel` | `ports` |
+| `engine/adapters` | 适配器（L0），每个适配器是它的子模块。现有 `store-postgres`、`model-fake`、`model-openai`、`model-anthropic`、`moderation-rules`、`redaction-rules`、`secrets-env` 和 `telemetry-otel`；`model-tokens` 是两个厂商的模型适配器共用的，在本地数词元 | `ports` |
 | `engine/app` | 启动入口 | 引擎内所有层 |
 | `engine/guard` | 架构守卫、依赖检查和契约检查，只在构建时运行 | 不进运行时 |
 
@@ -555,9 +555,11 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
   429 里说钱用完了的，照 OpenAI 的错误代码表：错误代码是 `insufficient_quota`（老的余额用完）、`credit_balance_exhausted`（预付余额用完）、`organization_spend_limit_exceeded`、`project_spend_limit_exceeded`、`api_key_spend_limit_exceeded`（组织、项目、这把密钥自己的每月花费上限）、`organization_usage_limit_exceeded`（OpenAI 给组织定的用量上限），或者错误类型是 `insufficient_quota`。OpenAI 说这些重试都没用，要先加钱或改上限。
 
   原因只写状态码、错误代码、类型、参数名和异常的类名，不写服务回来的消息，因为 401 的消息会带出一部分密钥。服务给的代码、类型和参数名只留字母、数字和 `_.-`，别的字符换成 `?`，最长 64 个字符，所以断不了日志的行。
-- **用量：** 正常结束时，用服务数的；停下以后读到了结尾的，也用服务数的。取消、超时、半路出错，又没读到结尾的，没有服务数的用量，就估算，宁多不少：
-  - 输出按收到的文字估，停下以后读到的也算：和输入一样，不是 ASCII 的字符一个算一个词元，ASCII 字符四个算一个，每段至少算一个（第 106 点）。按段数算会少记：一段里可能有好几个词元。这个估算还没在真模型上对过：数字、标点、代码和表情，一个词元常只有一两个字符，会估少；日文、中文可能估多。
-  - 输入按提示词和对话的字符算：不是 ASCII 的字符一个算一个词元，ASCII 字符四个算一个；每条消息再加 4 个，回答再加 3 个。
+- **用量：** 正常结束时，用服务数的；停下以后读到了结尾的，也用服务数的。取消、超时、半路出错，又没读到结尾的，没有服务数的用量，就估算：
+  - **怎么估（第 122 点）：** 照 OpenAI 公开的词表 `o200k_base` 在本地数。输出数收到的文字，停下以后读到的也算（第 106 点）；输入数提示词和对话，每条消息再加 4 个，回答再加 3 个。词表和读它的代码来自现成的 [JTokkit](https://github.com/knuddelsgmbh/jtokkit)（MIT 许可），包在 `engine/adapters/model-tokens` 的 `TokenCount` 里。OpenAI 的[说明](https://developers.openai.com/api/docs/guides/token-counting)也说，纯文字可以用本地的分词器数。
+  - **为什么不按字符估：** 以前 ASCII 字符四个算一个词元，别的一个算一个。数字、代码、base64 和生僻字这样只估到实际的 25% 到 70%，访客挑这样的文字再取消，预算就少算。
+  - **对过：** 2026-12-27 拿 12 段短文字（英、日、中、韩文，数字、日期和价格、JSON、base64、大写字母、标点、生僻字、表情）问 OpenAI 自己的计数接口，gpt-6-luna 和 gpt-5.6-luna 的数都和它一个不差。一轮评测 60 次调用的输入，估算 4,840，OpenAI 收 4,718。
+  - **开销：** 词表在建适配器时读好，约 0.8 秒、30 MB 内存，两个适配器共用一份。数 128 KiB 最慢约 0.1 秒：文字按 200 个字符一段来数，因为很长一串没有空格的字母整段数要慢三倍。
   - 服务用状态码拒绝的、根本没连上的，输入记 0。
   - 用 `reasoning_effort` 让模型思考时，停在思考中途的那部分词元估不出来。
 - **不透露本机：**
@@ -612,10 +614,10 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
   结束原因是 `max_tokens` 或 `model_context_window_exceeded`（到了型号的上下文上限）时，回答算完成，和 OpenAI 的 `length` 一样。原因只写状态码、错误类型和错误代码、异常的类名；拒答只写类别，不写模型的说明。服务回的消息不写，因为它可能引用请求的内容。类型和代码的截法和 OpenAI 的一样。
 - **用量：**
   - 输入用回答开头 `message_start` 里服务数的。它在文字之前就到，所以取消、超时、半路出错时，输入也是准的。写入和读取缓存的词元也算输入。
-  - 输出用最后 `message_delta` 里的。没到最后时估算，宁多不少：收到的文字照 OpenAI 的办法估（停下以后读到的也算，同样没在真模型上对过），和开头数的输出取大的。
+  - 输出用最后 `message_delta` 里的。没到最后时估算收到的文字，停下以后读到的也算，和开头数的输出取大的。
   - 最后的数是整个调用的总数，给了哪个就替换开头的哪个。
-  - 回答还没开始就停了的，输入照 OpenAI 的办法估算。服务用状态码拒绝的、根本没连上的，输入记 0。
-  - **估算对过（M3-9-4）：** 在真模型上，估算是 Anthropic 数的 0.91 到 1.03 倍：只有系统提示词和一句短问题时是 0.91 到 0.92，对话里日文多了以后是 1.01 到 1.03。只有回答还没开始就停了的调用才用估算，比如第一次调用建连接慢，到了时限开头还没到，所以影响很小。
+  - 回答还没开始就停了的，输入也估算。服务用状态码拒绝的、根本没连上的，输入记 0。
+  - **怎么估（第 122 点）：** Anthropic 没有公开这些模型的词表，只有一个要另外发请求的计数接口，所以照 OpenAI 的词表数，再乘 2。2026-12-27 用那个接口对过 34 段文字：散文、代码、数字和随机字母是 OpenAI 的 1.0 到 1.9 倍，乘 2 不会少估，日文会多估三到五成；泰文、阿拉伯文和连着的表情到 2.5 倍，最多少估两成。
 - **不取环境里的东西：** 地址和密钥只从构造参数来，不调 `fromEnv()`。所以不读 `ANTHROPIC_BASE_URL`、`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`，也不去配置文件找登录凭据。
   - 关掉库的日志：`ANTHROPIC_LOG` 会让它把请求和回答写到 stderr。
   - **库的调试日志（M3-9-4）：** 在真模型上把 Anthropic 的库（`com.anthropic`）和 OkHttp（`okhttp3`）的日志开到 TRACE 看过：Anthropic 的库一行都不写；OkHttp 只写 HTTP/2 帧的方向、流号、长度和类型，以及它自己的任务调度和主机名，没有请求头、密钥和内容。

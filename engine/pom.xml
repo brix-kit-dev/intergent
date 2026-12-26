@@ -31,6 +31,7 @@
         <openai-java.version>4.113.0</openai-java.version>
         <anthropic-java.version>3.14.0</anthropic-java.version>
         <libphonenumber.version>9.0.46</libphonenumber.version>
+        <jtokkit.version>1.1.0</jtokkit.version>
 
         <maven-clean-plugin.version>3.5.0</maven-clean-plugin.version>
         <maven-resources-plugin.version>3.5.0</maven-resources-plugin.version>
@@ -72,6 +73,11 @@
                 <groupId>com.googlecode.libphonenumber</groupId>
                 <artifactId>libphonenumber</artifactId>
                 <version>${libphonenumber.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.knuddels</groupId>
+                <artifactId>jtokkit</artifactId>
+                <version>${jtokkit.version}</version>
             </dependency>
             <dependency>
                 <groupId>aie</groupId>
@@ -117,6 +123,11 @@
             <dependency>
                 <groupId>aie</groupId>
                 <artifactId>engine-adapter-model-anthropic</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>aie</groupId>
+                <artifactId>engine-adapter-model-tokens</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

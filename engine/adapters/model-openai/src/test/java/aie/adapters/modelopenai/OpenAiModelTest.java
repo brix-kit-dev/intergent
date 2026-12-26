@@ -535,13 +535,12 @@ class OpenAiModelTest {
     }
 
     /**
-     * Point 106: a call stopped before the last chunk counted its usage has an estimate that would rather be high than
-     * low, as the input's: one piece may hold several tokens, so the text read counts as the input's does, each character
-     * that is not ASCII as a token and every four that are as one, when that is more than the pieces.
+     * Points 106 and 122: a call stopped before the last chunk counted its usage has an estimate. One piece may hold
+     * several tokens, so the estimate counts those of the text, 7 for this one as OpenAI's cookbook prints, not the pieces.
      */
     @Test
-    void anEstimateCountsTheTextReadAsTheInputsDoes() throws Exception {
-        api.then(Script.stream("Hello, \u3053\u3093\u306b\u3061\u306f", "again").stallAfter(1, LONG));
+    void anEstimateCountsTheTokensOfTheTextRead() throws Exception {
+        api.then(Script.stream("2 + 2 = 4", "again").stallAfter(1, LONG));
         CountDownLatch first = new CountDownLatch(1);
         AtomicBoolean cancel = new AtomicBoolean();
         AtomicLong cancelledAt = new AtomicLong();
@@ -549,18 +548,16 @@ class OpenAiModelTest {
 
         Result result = model.generate(ask("Hi", WAIT, cancel::get), piece -> first.countDown());
 
-        assertThat(result).as("2 for the 7 ASCII characters and 5 for the others")
-                .isEqualTo(new Cancelled(new Usage(estimated("Hi"), 7)));
+        assertThat(result).isEqualTo(new Cancelled(new Usage(estimated("Hi"), 7)));
     }
 
     /**
      * Point 106: the pieces read after a stop, which nothing hands on, count by their text as well: 7 for the piece handed
-     * on, 6 for the 23 ASCII characters of the next and 5 for the last, not 3 for three pieces.
+     * on and 6 and 8 for the others, as OpenAI's cookbook prints, not 3 for three pieces.
      */
     @Test
     void anEstimateCountsTheTextReadOnAfterAStop() {
-        api.then(Script.stream("Hello, \u3053\u3093\u306b\u3061\u306f", "Good morning, everyone.",
-                "\u3042\u308a\u304c\u3068\u3046").stallAfter(3, LONG));
+        api.then(Script.stream("2 + 2 = 4", "antidisestablishmentarianism", "お誕生日おめでとう").stallAfter(3, LONG));
         AtomicBoolean cancel = new AtomicBoolean();
         List<String> said = new ArrayList<>();
 
@@ -569,19 +566,8 @@ class OpenAiModelTest {
             cancel.set(true);
         });
 
-        assertThat(said).containsExactly("Hello, \u3053\u3093\u306b\u3061\u306f");
-        assertThat(result).isEqualTo(new Cancelled(new Usage(estimated("Hi"), 18)));
-    }
-
-    /** Point 106: a piece is estimated by its characters, a character outside the BMP as one, not as its two chars. */
-    @Test
-    void aPieceIsEstimatedByItsCharacters() {
-        assertThat(OpenAiModel.estimatedTokens("a")).isEqualTo(1);
-        assertThat(OpenAiModel.estimatedTokens("Hello world")).isEqualTo(3);
-        assertThat(OpenAiModel.estimatedTokens("\u3053\u3093\u306b\u3061\u306f")).isEqualTo(5);
-        assertThat(OpenAiModel.estimatedTokens("\uD83D\uDE00")).isEqualTo(1);
-        assertThat(OpenAiModel.estimatedTokens("\uD83D\uDE00 ok")).isEqualTo(2);
-        assertThat(OpenAiModel.estimatedTokens("")).isZero();
+        assertThat(said).containsExactly("2 + 2 = 4");
+        assertThat(result).isEqualTo(new Cancelled(new Usage(estimated("Hi"), 7 + 6 + 8)));
     }
 
     @Test
@@ -853,13 +839,11 @@ class OpenAiModelTest {
         assertThat(model.generate(ask("Hi"), piece -> { })).isEqualTo(new Completed(new Usage(estimated("Hi"), 3)));
     }
 
+    /** Point 122: 7, 6 and 8 tokens, as OpenAI's cookbook prints, with 4 for each of the messages and 3 for the reply. */
     @Test
-    void anEstimateCountsEachCharacterThatIsNotAsciiAndEveryFourThatAreAndEachMessage() {
-        assertThat(model.estimatedInput("abcd", List.of(new Turn(Role.USER, "日本語"))))
-                .isEqualTo(3 + 1 + 2 * OpenAiModel.MESSAGE_TOKENS + OpenAiModel.REPLY_TOKENS);
-        assertThat(model.estimatedInput("abcde", List.of(new Turn(Role.USER, "😀"), new Turn(Role.ASSISTANT, ""))))
-                .as("five ASCII characters round up, and a pair of surrogates is one character")
-                .isEqualTo(2 + 1 + 3 * OpenAiModel.MESSAGE_TOKENS + OpenAiModel.REPLY_TOKENS);
+    void anEstimateOfTheInputCountsItsTokensAndThoseOfEachMessage() {
+        assertThat(model.estimatedInput("2 + 2 = 4", List.of(new Turn(Role.USER, "antidisestablishmentarianism"),
+                new Turn(Role.ASSISTANT, "お誕生日おめでとう")))).isEqualTo(7 + 6 + 8 + 3 * 4 + 3);
     }
 
     @Test

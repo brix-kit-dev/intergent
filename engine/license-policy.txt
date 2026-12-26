@@ -9,6 +9,7 @@ allow BSD-2-Clause
 allow EPL 2.0
 allow EPL-2.0
 allow MIT
+allow MIT License
 allow The Apache License, Version 2.0
 allow The Apache Software License, Version 2.0
 allow The MIT License

@@ -1,5 +1,6 @@
 package aie.adapters.modelanthropic;
 
+import aie.adapters.modeltokens.TokenCount;
 import aie.ports.ModelPort;
 import com.anthropic.backends.AnthropicBackend;
 import com.anthropic.client.AnthropicClient;
@@ -70,13 +71,10 @@ import java.util.concurrent.locks.LockSupport;
  *       exception's classes, never the service's message, which may quote the request or the key.
  *   <li><b>Usage:</b> what the service counted. The input, with what the model wrote to its cache or read from it, comes
  *       with the start of the answer, before any text, so a call stopped or broken after that has it all the same; the
- *       output comes with the end. Without them, a call gets an
- *       estimate that would rather be high than low, as OpenAI's adapter makes it (M3-11): the text received as the
- *       output, counted as the input is and each piece a token at least (point 106), or the few tokens the start counted
- *       when more; and the characters of the prompt and the turns as the
- *       input, each one that is not ASCII as a token and every four that are as one, with {@link #MESSAGE_TOKENS} more for
- *       each message and {@link #REPLY_TOKENS} for the reply. A request the service refused with a status, or that never
- *       reached it, used no input.
+ *       output comes with the end. Without them, a call gets an estimate: {@value #ANTHROPIC_PER_OPENAI} tokens for each
+ *       that {@link TokenCount} counts, in the text received as the output (point 106), or the few tokens the start
+ *       counted when more, and in the prompt and the turns as the input (point 122). A request the service refused with a
+ *       status, or that never reached it, used no input.
  * </ul>
  * It also checks the keys that applications bring (point 53-4). A check asks the API for its list of models, the first
  * model alone, with the key in {@code x-api-key} and no other key: the platform's goes with the calls only. It goes
@@ -107,10 +105,12 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
      * connection while it waits, and the time counts from then.
      */
     static final Duration DRAIN = Duration.ofMillis(500);
-    /** The tokens an estimate adds for each message, the prompt's and each turn's. */
-    static final int MESSAGE_TOKENS = 4;
-    /** The tokens an estimate adds for the reply. */
-    static final int REPLY_TOKENS = 3;
+    /**
+     * How many tokens an estimate has for each of OpenAI's (point 122). Anthropic publishes no vocabulary of these models,
+     * only a counter that takes a request of its own. For each token of OpenAI's, that counter found 1.0 to 1.9 in prose,
+     * code, numbers and random letters, and up to 2.5 in Thai, Arabic and emoji.
+     */
+    private static final int ANTHROPIC_PER_OPENAI = 2;
     /** What the headers about this machine say instead. */
     static final String UNKNOWN = "unknown";
     /** The library's headers that tell about this machine: its operating system, its CPU and its runtimes. */
@@ -377,8 +377,12 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
         return value;
     }
 
-    /** The library reads its first events slowly, as it loads Kotlin's reflection then (V-4), so that happens here. */
+    /**
+     * The library reads its first events slowly, as it loads Kotlin's reflection then (V-4), and the first count of tokens
+     * loads the vocabulary, so both happen here.
+     */
     private static void warmUp() {
+        TokenCount.of(".");
         JsonMapper json = ObjectMappers.jsonMapper();
         try {
             json.writeValueAsString(MessageCreateParams.builder().model("warm-up").maxTokens(1).system(".")
@@ -441,49 +445,10 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
         return params.build();
     }
 
-    /**
-     * The input of a request as an estimate that would rather be high than low: each character that is not ASCII as a
-     * token, every four that are as one, and {@link #MESSAGE_TOKENS} for each message and {@link #REPLY_TOKENS} more.
-     */
+    /** {@inheritDoc} It counts by OpenAI's vocabulary and {@link #ANTHROPIC_PER_OPENAI} (point 122). */
     @Override
     public long estimatedInput(String instructions, List<Turn> turns) {
-        List<String> texts = new ArrayList<>();
-        texts.add(instructions);
-        turns.forEach(turn -> texts.add(turn.text()));
-        long ascii = 0;
-        long other = 0;
-        for (String text : texts) {
-            for (int i = 0; i < text.length(); ) {
-                int point = text.codePointAt(i);
-                if (point < 0x80) {
-                    ascii++;
-                } else {
-                    other++;
-                }
-                i += Character.charCount(point);
-            }
-        }
-        return other + (ascii + 3) / 4 + (long) MESSAGE_TOKENS * texts.size() + REPLY_TOKENS;
-    }
-
-    /**
-     * The tokens of a piece of the output as an estimate that would rather be high than low, counted as
-     * {@link #estimatedInput} counts the input: each character that is not ASCII as a token, and every four that are as
-     * one, so a piece is a token at least (point 106).
-     */
-    static long estimatedTokens(String piece) {
-        long ascii = 0;
-        long other = 0;
-        for (int i = 0; i < piece.length(); ) {
-            int c = piece.codePointAt(i);
-            if (c < 0x80) {
-                ascii++;
-            } else {
-                other++;
-            }
-            i += Character.charCount(c);
-        }
-        return other + (ascii + 3) / 4;
+        return ANTHROPIC_PER_OPENAI * TokenCount.ofInput(instructions, turns);
     }
 
     /**
@@ -637,7 +602,7 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
         private volatile boolean ended;
         private final long deadline;
         private int pieces;
-        /** The output read, handed on or not, as {@link #estimatedTokens} counts it (point 106). */
+        /** The tokens of the output read, handed on or not, as an estimate (point 106). */
         private long tokensRead;
         /**
          * The input the service counted, which comes with the start of the answer and may come again with its end; null
@@ -742,7 +707,7 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
             if (text.isEmpty()) {
                 return;
             }
-            tokensRead += estimatedTokens(text);
+            tokensRead += ANTHROPIC_PER_OPENAI * TokenCount.of(text);
             if (stopsHere()) {
                 return;
             }

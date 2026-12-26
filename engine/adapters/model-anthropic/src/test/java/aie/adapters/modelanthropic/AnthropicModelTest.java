@@ -61,6 +61,8 @@ class AnthropicModelTest {
     private static final Options OPTIONS = new Options(1024L, null);
     /** The input the fake counts at the start of each answer, unless a test gives another. */
     private static final long COUNTED = 11;
+    /** What an estimate counts for a piece of one token of OpenAI's vocabulary, such as "1" (point 122). */
+    private static final long PIECE = 2;
     private static final Duration WAIT = Duration.ofSeconds(10);
     /** How long the fake thinks or stalls when a test stops the call long before. */
     private static final Duration LONG = Duration.ofSeconds(30);
@@ -395,7 +397,7 @@ class AnthropicModelTest {
             cancel.set(said.size() == 2);
         });
 
-        assertThat(result).isEqualTo(new Cancelled(new Usage(COUNTED, 2)));
+        assertThat(result).isEqualTo(new Cancelled(new Usage(COUNTED, 2 * PIECE)));
         assertThat(said).containsExactly("1", "2");
         Exchange seen = api.exchange(0, WAIT);
         assertThat(seen.awaitGone(SOON)).as("the connection closed").isTrue();
@@ -510,20 +512,20 @@ class AnthropicModelTest {
         Result result = model.generate(ask("Hi", WAIT, cancel::get), piece -> first.countDown());
 
         assertThat(since(cancelledAt.get())).isLessThan(SOON);
-        assertThat(result).isEqualTo(new Cancelled(new Usage(COUNTED, 1)));
+        assertThat(result).isEqualTo(new Cancelled(new Usage(COUNTED, PIECE)));
         Exchange seen = api.exchange(0, WAIT);
         assertThat(seen.awaitGone(SOON)).as("the connection closed").isTrue();
         assertThat(Duration.ofNanos(seen.goneAt() - cancelledAt.get())).isLessThan(SOON);
     }
 
     /**
-     * Point 106: a call stopped before the end counted its output has an estimate that would rather be high than low, as
-     * the input's: one piece may hold several tokens, so the text read counts as the input's does, each character that is
-     * not ASCII as a token and every four that are as one, when that is more than the pieces.
+     * Points 106 and 122: a call stopped before the end counted its output has an estimate. One piece may hold several
+     * tokens, so the estimate counts those of the text, twice the 7 that OpenAI's cookbook prints for this one, not the
+     * pieces.
      */
     @Test
-    void anEstimateCountsTheTextReadAsTheInputsDoes() throws Exception {
-        api.then(Script.stream("Hello, \u3053\u3093\u306b\u3061\u306f", "again").stallAfter(1, LONG));
+    void anEstimateCountsTheTokensOfTheTextRead() throws Exception {
+        api.then(Script.stream("2 + 2 = 4", "again").stallAfter(1, LONG));
         CountDownLatch first = new CountDownLatch(1);
         AtomicBoolean cancel = new AtomicBoolean();
         AtomicLong cancelledAt = new AtomicLong();
@@ -531,18 +533,16 @@ class AnthropicModelTest {
 
         Result result = model.generate(ask("Hi", WAIT, cancel::get), piece -> first.countDown());
 
-        assertThat(result).as("2 for the 7 ASCII characters and 5 for the others")
-                .isEqualTo(new Cancelled(new Usage(COUNTED, 7)));
+        assertThat(result).isEqualTo(new Cancelled(new Usage(COUNTED, 2 * 7)));
     }
 
     /**
-     * Point 106: the pieces read after a stop, which nothing hands on, count by their text as well: 7 for the piece handed
-     * on, 6 for the 23 ASCII characters of the next and 5 for the last, not 3 for three pieces.
+     * Point 106: the pieces read after a stop, which nothing hands on, count by their text as well: twice the 7 of the
+     * piece handed on and the 6 and 8 of the others, as OpenAI's cookbook prints them, not three pieces.
      */
     @Test
     void anEstimateCountsTheTextReadOnAfterAStop() {
-        api.then(Script.stream("Hello, \u3053\u3093\u306b\u3061\u306f", "Good morning, everyone.",
-                "\u3042\u308a\u304c\u3068\u3046").stallAfter(3, LONG));
+        api.then(Script.stream("2 + 2 = 4", "antidisestablishmentarianism", "お誕生日おめでとう").stallAfter(3, LONG));
         AtomicBoolean cancel = new AtomicBoolean();
         List<String> said = new ArrayList<>();
 
@@ -551,19 +551,8 @@ class AnthropicModelTest {
             cancel.set(true);
         });
 
-        assertThat(said).containsExactly("Hello, \u3053\u3093\u306b\u3061\u306f");
-        assertThat(result).isEqualTo(new Cancelled(new Usage(COUNTED, 18)));
-    }
-
-    /** Point 106: a piece is estimated by its characters, a character outside the BMP as one, not as its two chars. */
-    @Test
-    void aPieceIsEstimatedByItsCharacters() {
-        assertThat(AnthropicModel.estimatedTokens("a")).isEqualTo(1);
-        assertThat(AnthropicModel.estimatedTokens("Hello world")).isEqualTo(3);
-        assertThat(AnthropicModel.estimatedTokens("\u3053\u3093\u306b\u3061\u306f")).isEqualTo(5);
-        assertThat(AnthropicModel.estimatedTokens("\uD83D\uDE00")).isEqualTo(1);
-        assertThat(AnthropicModel.estimatedTokens("\uD83D\uDE00 ok")).isEqualTo(2);
-        assertThat(AnthropicModel.estimatedTokens("")).isZero();
+        assertThat(said).containsExactly("2 + 2 = 4");
+        assertThat(result).isEqualTo(new Cancelled(new Usage(COUNTED, 2 * (7 + 6 + 8))));
     }
 
     /**
@@ -701,7 +690,7 @@ class AnthropicModelTest {
         assertThat(result).isInstanceOfSatisfying(Failed.class, failed -> {
             assertThat(failed.kind()).isEqualTo(Kind.TIMED_OUT);
             assertThat(failed.pieces()).isEqualTo(1);
-            assertThat(failed.usage()).isEqualTo(new Usage(COUNTED, 1));
+            assertThat(failed.usage()).isEqualTo(new Usage(COUNTED, PIECE));
         });
         assertThat(api.exchange(0, WAIT).awaitGone(SOON)).as("the connection closed").isTrue();
     }
@@ -763,7 +752,7 @@ class AnthropicModelTest {
             assertThat(failed.kind()).isEqualTo(Kind.MODEL_ERROR);
             assertThat(failed.status()).as("no status: the failure is no answer of the service's").isNull();
             assertThat(failed.pieces()).isEqualTo(2);
-            assertThat(failed.usage()).isEqualTo(new Usage(COUNTED, 2));
+            assertThat(failed.usage()).isEqualTo(new Usage(COUNTED, 2 * PIECE));
             assertThat(failed.reason()).matches("The answer broke off: " + CLASSES_ONLY).endsWith(", after 2 piece(s)");
         });
     }
@@ -779,7 +768,7 @@ class AnthropicModelTest {
             assertThat(failed.kind()).isEqualTo(Kind.MODEL_ERROR);
             assertThat(failed.status()).as("no status: the failure is no answer of the service's").isNull();
             assertThat(failed.pieces()).isEqualTo(1);
-            assertThat(failed.usage()).isEqualTo(new Usage(COUNTED, 1));
+            assertThat(failed.usage()).isEqualTo(new Usage(COUNTED, PIECE));
             assertThat(failed.reason()).contains("in the answer").contains("type overloaded_error").doesNotContain("private");
         });
     }
@@ -867,7 +856,7 @@ class AnthropicModelTest {
             assertThat(failed.kind()).isEqualTo(Kind.MODEL_ERROR);
             assertThat(failed.status()).as("no status: the failure is no answer of the service's").isNull();
             assertThat(failed.pieces()).isEqualTo(2);
-            assertThat(failed.usage()).isEqualTo(new Usage(COUNTED, 2));
+            assertThat(failed.usage()).isEqualTo(new Usage(COUNTED, 2 * PIECE));
             assertThat(failed.reason()).contains("without its end");
         });
     }
@@ -905,13 +894,40 @@ class AnthropicModelTest {
         assertThat(model.generate(ask("Hi"), piece -> { })).isEqualTo(new Completed(new Usage(7 + 100 + 2000, 9)));
     }
 
+    /** Point 122: twice the 7, 6 and 8 that OpenAI's cookbook prints, the 4 of each message and the 3 of the reply. */
     @Test
-    void anEstimateCountsEachCharacterThatIsNotAsciiAndEveryFourThatAreAndEachMessage() {
-        assertThat(model.estimatedInput("abcd", List.of(new Turn(Role.USER, "日本語"))))
-                .isEqualTo(3 + 1 + 2 * AnthropicModel.MESSAGE_TOKENS + AnthropicModel.REPLY_TOKENS);
-        assertThat(model.estimatedInput("abcde", List.of(new Turn(Role.USER, "😀"), new Turn(Role.ASSISTANT, ""))))
-                .as("five ASCII characters round up, and a pair of surrogates is one character")
-                .isEqualTo(2 + 1 + 3 * AnthropicModel.MESSAGE_TOKENS + AnthropicModel.REPLY_TOKENS);
+    void anEstimateOfTheInputCountsTwiceTheTokensOfOpenAisVocabulary() {
+        assertThat(model.estimatedInput("2 + 2 = 4", List.of(new Turn(Role.USER, "antidisestablishmentarianism"),
+                new Turn(Role.ASSISTANT, "お誕生日おめでとう")))).isEqualTo(2 * (7 + 6 + 8 + 3 * 4 + 3));
+    }
+
+    /**
+     * Point 122: what Anthropic itself counts for a text, for claude-haiku-5-5 and claude-sonnet-5-5 alike, asked of its
+     * token counting endpoint on 2026-12-27, less the 8 of the message around it. Characters say little about it: the
+     * English line has 2.7 of them to a token, and the digits have one.
+     */
+    static Stream<Arguments> textsThatAnthropicCounted() {
+        return Stream.of(
+                arguments("Could you move my booking to three o'clock tomorrow afternoon?", 23),
+                arguments("予約の時間を明日の午後三時に変更したいのですが、可能でしょうか。", 30),
+                arguments("请问周六下午还有空位吗？我们一共四个人。", 21),
+                arguments("토요일 오후에 예약할 수 있을까요? 네 명입니다.", 27),
+                arguments("4 8 1 5 1 6 2 3 4 2 1 0 8 6 4 2 0 9 7 5", 39),
+                arguments("2026-12-27 10:30 ¥12,800; 2026-12-28 11:45 ¥9,600", 36),
+                arguments("{\"id\":17,\"name\":\"A-3\",\"size\":[12,7.5],\"ok\":true}", 29),
+                arguments("dGhpcyBpcyBub3QgYSBrZXksIGp1c3Qgc29tZSB0ZXh0IGluIGJhc2U2NA==", 57),
+                arguments("QXJZKWVPFGHTBNMLRDSCYEUOIA", 26),
+                arguments("!?#%&*()[]{}<>|~^;:,.-_=+/@$", 27),
+                arguments("𠮷𡈽𡌛𡑮𡢽", 20),
+                arguments("😀🎉🧑🏽‍💻", 15));
+    }
+
+    @ParameterizedTest
+    @MethodSource("textsThatAnthropicCounted")
+    void anEstimateIsNoLowerThanAnthropicsOwnCount(String text, long counted) {
+        api.then(Script.stream(text).finish(null));
+
+        assertThat(model.generate(ask("Hi"), piece -> { }).usage().outputTokens()).isBetween(counted, 2 * counted);
     }
 
     @Test
