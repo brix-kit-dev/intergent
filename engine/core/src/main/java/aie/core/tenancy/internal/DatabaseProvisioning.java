@@ -5,7 +5,9 @@ import aie.core.tenancy.api.ApiVersion;
 import aie.core.tenancy.api.Provisioning;
 import aie.core.tenancy.api.SiteKeys;
 import aie.ports.DatabasePort;
+import java.time.Duration;
 import java.util.List;
+import java.util.function.Consumer;
 
 /** {@link Provisioning} on the database. Each new row goes in as its own tenant, as row-level security requires. */
 public final class DatabaseProvisioning implements Provisioning {
@@ -24,7 +26,31 @@ public final class DatabaseProvisioning implements Provisioning {
             """;
     private static final String REVOKE_SITE_KEY =
             "UPDATE tenancy_site_keys SET revoked_at = now() WHERE site_key_id = ? AND revoked_at IS NULL";
-
+    /**
+     * How many keys one transaction revokes, which takes a second or two. Fewer would mean more steps, and each looks through
+     * all the application's keys.
+     */
+    private static final int KEYS_AT_ONCE = 10_000;
+    /** An autovacuum may hold the table for longer than a request would wait. */
+    private static final Duration UNTIL_IT_IS_FREE = Duration.ofMinutes(1);
+    /**
+     * Waits for the keys that are being added, and lets none be added until the transaction ends. Requests go on, since
+     * finding a key only reads.
+     */
+    private static final String HOLD_KEYS = "LOCK TABLE tenancy_api_keys IN SHARE ROW EXCLUSIVE MODE";
+    /**
+     * The oldest keys of an application first, up to the last of so many. That is a range and no join, so it takes one or two
+     * looks through the application's keys, however few the database believes there are.
+     */
+    private static final String REVOKE_KEYS = """
+            UPDATE tenancy_api_keys SET revoked_at = now()
+            WHERE application_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
+                AND key_id <= (SELECT max(key_id) FROM (
+                    SELECT key_id FROM tenancy_api_keys
+                    WHERE application_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
+                    ORDER BY key_id LIMIT ?) AS step)
+            RETURNING key_id
+            """;
 
     private final DatabasePort database;
 
@@ -68,9 +94,28 @@ public final class DatabaseProvisioning implements Provisioning {
     /** Row-level security hides the applications of other tenants, so one of them reads as missing. */
     @Override
     public IssuedKey createKey(String tenantId, String applicationId) {
-        KeyIssuing.Issued issued = database.inTenantTx(tenantId, tx -> KeyIssuing.issue(tx, tenantId, applicationId, null, null))
+        KeyIssuing.Issued issued = database.inTenantTx(tenantId, tx -> KeyIssuing.issue(tx, tenantId, applicationId, null, null, null))
                 .orElseThrow(() -> missingApplication(tenantId, applicationId));
         return new IssuedKey(issued.keyId(), issued.key());
+    }
+
+    /**
+     * In steps, since someone may have made more keys than one transaction has the time for. The last step finds none while no
+     * key can be added, so none is left.
+     */
+    @Override
+    public void revokeKeys(String tenantId, String applicationId, Consumer<String> revoked) {
+        List<String> step;
+        do {
+            step = database.inTenantTx(tenantId, UNTIL_IT_IS_FREE, tx -> {
+                if (tx.query(APPLICATION_EXISTS, row -> row.number("found"), applicationId).getFirst() == 0) {
+                    throw missingApplication(tenantId, applicationId);
+                }
+                tx.update(HOLD_KEYS);
+                return tx.query(REVOKE_KEYS, row -> row.string("key_id"), applicationId, applicationId, KEYS_AT_ONCE);
+            });
+            step.forEach(revoked);
+        } while (!step.isEmpty());
     }
 
     /** The key takes the application's environment and the tenant's cell, as an API key does. */

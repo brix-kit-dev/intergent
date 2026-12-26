@@ -131,6 +131,39 @@ paths:
       - $ref: "#/components/parameters/EngineVersion"
       - $ref: "#/components/parameters/Traceparent"
       - $ref: "#/components/parameters/OnBehalfOf"
+    get:
+      operationId: listApiKeys
+      summary: Read the application's keys that work, newest first.
+      description: |
+        A key can create others and revoke them. Once one has leaked, revoke it, then the keys it
+        created, which `created_by` tells, then those that they created, until the list holds none you
+        do not know. `created_by` may name a key that no longer works, which the list does not hold.
+        What a platform's key created for its lower tenants is in their lists: once that key is
+        revoked, read each with `On-Behalf-Of`. When someone goes on creating keys or revoking yours,
+        ask the engine's operator, who can revoke all of the application's keys at once.
+      tags: [identity]
+      x-callers: [server]
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page of keys, without their secrets.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKeyList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
     post:
       operationId: createApiKey
       summary: Create a key. Old and new keys work side by side during a rotation.
@@ -175,7 +208,7 @@ paths:
       - $ref: "#/components/parameters/KeyId"
     delete:
       operationId: deleteApiKey
-      summary: Revoke a key.
+      summary: Revoke a key. The keys that it created still work.
       tags: [identity]
       x-callers: [server]
       responses:
@@ -855,8 +888,8 @@ components:
         Kept for at least 24 hours, separately for each tenant and application. The same key on a
         different request returns `idempotency_key_reused`: another body, another operation, or
         a stream (`Accept: text/event-stream`) where the first request asked for JSON, or the
-        other way round. A 402, 403, 429 or 503 is not kept, as the request has done nothing then:
-        the same request with the same key runs once the cause is gone.
+        other way round. A 401, 402, 403, 429 or 503 is not kept, as the request has done nothing
+        then: the same request with the same key runs once the cause is gone.
       schema:
         type: string
         minLength: 1
@@ -1271,6 +1304,40 @@ components:
         expires_at:
           type: string
           format: date-time
+
+    ApiKey:
+      type: object
+      description: A key that works, without its secret.
+      required: [id, created_at]
+      properties:
+        id:
+          $ref: "#/components/schemas/KeyId"
+        name:
+          type: string
+        created_by:
+          allOf:
+            - $ref: "#/components/schemas/KeyId"
+          description: |
+            The key that created this one. It may be a key of the tenant that acts for yours
+            (`On-Behalf-Of`). Left out when the operator of the engine created it.
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+
+    ApiKeyList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ApiKey"
+        next_cursor:
+          type: [string, "null"]
+          description: Pass it as `cursor` for the next page. `null` on the last page.
 
     CreateConversationRequest:
       type: object

@@ -11,7 +11,8 @@ final class SystemObjects {
 
     static final Set<String> TABLES = Set.of();
     static final Set<String> FUNCTIONS = Set.of(
-            "tenancy_find_api_key", "tenancy_find_lower_applications", "tenancy_find_site_key", "tenancy_find_tenants_to_rewrap");
+            "tenancy_api_key_works", "tenancy_find_api_key", "tenancy_find_lower_applications", "tenancy_find_site_key",
+            "tenancy_find_tenants_to_rewrap");
 
     private SystemObjects() {
     }

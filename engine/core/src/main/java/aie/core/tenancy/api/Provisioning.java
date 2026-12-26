@@ -1,6 +1,7 @@
 package aie.core.tenancy.api;
 
 import java.util.List;
+import java.util.function.Consumer;
 
 /** Opens tenants and applications. Only the admin role does this, never the public API (blueprint 6.3). */
 public interface Provisioning {
@@ -16,6 +17,17 @@ public interface Provisioning {
 
     /** Issues a key for an application of the tenant. The key itself comes back this once and is stored nowhere. */
     IssuedKey createKey(String tenantId, String applicationId);
+
+    /**
+     * Revokes every key of the application that works. This stops whoever has a leaked key and makes others with it faster than
+     * they can be revoked one by one: none of its keys works after, not even one that was being made meanwhile.
+     * {@link #createKey} then issues the next first one. A key of the tenant above can go on making keys for the application,
+     * so when that one has leaked, its own application comes first.
+     *
+     * @param revoked gets the ID of each once it works no more, so they are known although a later step fails. Another call
+     *     then goes on with the rest
+     */
+    void revokeKeys(String tenantId, String applicationId, Consumer<String> revoked);
 
     /**
      * Issues a site key for an application of the tenant, for browsers on these origins only. Like an API key, it comes

@@ -72,6 +72,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 
@@ -635,7 +636,21 @@ final class TestApi {
         public CreatedKey create(Owner caller, String name, Instant expiresAt) {
             calls.add(caller.keyId() + " of " + caller.tenantId() + "/" + caller.applicationId() + " creates " + name
                     + (expiresAt == null ? "" : " until " + expiresAt));
+            if ("stopped".equals(name)) {
+                throw new KeyStoppedException(caller.keyId());
+            }
             return new CreatedKey("key_created" + calls.size(), "aie_test_dev_" + "5".repeat(40), name, CREATED_AT, expiresAt);
+        }
+
+        /** One key more than a page of 20 holds, newest first; every other one has no more than it must. */
+        static final List<WorkingKey> WORKING = IntStream.iterate(30, number -> number > 9, number -> number - 1)
+                .mapToObj(number -> number % 2 == 0 ? new WorkingKey("key_" + number, null, null, CREATED_AT, null)
+                        : new WorkingKey("key_" + number, "ci", "key_test", CREATED_AT, CREATED_AT.plusSeconds(number))).toList();
+
+        @Override
+        public List<WorkingKey> list(Owner caller, int limit, String after) {
+            calls.add(caller.keyId() + " of " + caller.tenantId() + "/" + caller.applicationId() + " lists its keys");
+            return WORKING.stream().filter(key -> after == null || key.keyId().compareTo(after) < 0).limit(limit).toList();
         }
 
         @Override

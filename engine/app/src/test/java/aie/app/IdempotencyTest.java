@@ -198,11 +198,12 @@ class IdempotencyTest {
     }
 
     /**
-     * A 429 or 503 says that nothing ran, and so does a 402 or 403 (point 111). It is not stored and the key is let go, so a
+     * A 429 or 503 says that nothing ran, and so does a 402 or 403 (point 111), or a 401 for a key that was revoked while its
+     * request came in, which another key of the application may send again (point 89). It is not stored and the key is let go, so a
      * retry with the same key really runs once the cause is gone, and the answer of that run is the one kept.
      */
     @ParameterizedTest
-    @CsvSource({"402, budget_exceeded", "403, forbidden", "429, rate_limited", "503, internal_error"})
+    @CsvSource({"401, unauthorized", "402, budget_exceeded", "403, forbidden", "429, rate_limited", "503, internal_error"})
     void aRequestTurnedAwayKeepsNothingAndTheSameKeyRunsLater(int status, String code) throws Exception {
         String path = WHEN_FREE + "?status=" + status + "&code=" + code;
         RequestProbes.BUSY.set(1);

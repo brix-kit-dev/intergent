@@ -25,6 +25,7 @@ import aie.core.tenancy.internal.DatabaseProvisioning;
 import aie.core.tenancy.internal.SignedSessionTokens;
 import aie.core.trust.api.DataClass;
 import aie.http.api.model.Conversation;
+import aie.http.api.model.ApiKeyList;
 import aie.http.api.model.CreatedApiKey;
 import aie.http.api.model.Message;
 import aie.http.api.model.MessageList;
@@ -1412,6 +1413,13 @@ class ApiRoleTest {
                         "SELECT tenant_id || ' ' || application_id FROM engine.tenancy_idempotency_keys WHERE idempotency_key = 'for-lower-1'"))
                 .containsExactly(lower + " " + lowerApplication);
         assertThat(onBehalfOf(at("/v1/test/caller"), platformKey.key(), unrelated).statusCode()).isEqualTo(403);
+        // Point 89: the lower tenant sees the key that the platform made in its application, and that one of its own did not.
+        HttpResponse<String> listed = HttpClient.newHttpClient().send(
+                at("/v1/api-keys").header("Authorization", "Bearer " + lowerKey).build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(JSON.readValue(listed.body(), ApiKeyList.class).getData()).singleElement().satisfies(key -> {
+            assertThat(key.getId()).isEqualTo(JSON.readValue(created.body(), CreatedApiKey.class).getId());
+            assertThat(key.getCreatedBy()).isEqualTo(platformKey.keyId());
+        });
     }
 
     private static HttpResponse<String> startConversation(String key, String idempotencyKey, String body) throws Exception {

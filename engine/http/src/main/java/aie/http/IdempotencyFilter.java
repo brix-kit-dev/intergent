@@ -41,15 +41,16 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The Idempotency-Key of blueprint 6.2 on every POST of the public API. The same key with the same request gets the
- * first answer again, whatever it was but for the four below, so the work runs once; a retry that should run again takes
+ * first answer again, whatever it was but for those below, so the work runs once; a retry that should run again takes
  * a new key. The same key with a different request is refused. This runs after the key and version checks, so it knows the tenant and the
  * application, and a request those checks refuse leaves the key free. A browser's request is told apart by its end user
  * too, so one end user's key never brings back another's answer.
  *
  * <p>A 429 says that nothing ran and that the caller should come back after Retry-After, and so does a 503, when the
  * database is busy (point 82). A 402 and a 403 say that nothing ran either, and what they say changes with a setting, such
- * as a raised budget (ADR-0005). So none of them is stored, and the key is let go: a retry with the same key runs the
- * request.
+ * as a raised budget (ADR-0005). A 401 comes this late only for a server key that was revoked while its request came in,
+ * and the application may send that again with another (point 89). So none of them is stored, and the key is let go: a
+ * retry with the same key runs the request.
  *
  * <p>The answer is stored after the controller has given it. A process that dies in between, or a request that ends
  * in an exception no controller turned into an answer, leaves the key claimed until its lease runs out; then a retry
@@ -71,7 +72,7 @@ class IdempotencyFilter extends OncePerRequestFilter {
     /** The contract allows 1 to 255 characters. */
     static final int MAX_KEY = 255;
     /** The answers of a request that did nothing and may fare otherwise when it comes again, so they are never replayed. */
-    static final Set<Integer> COME_AGAIN = Set.of(402, 403, 429, 503);
+    static final Set<Integer> COME_AGAIN = Set.of(401, 402, 403, 429, 503);
     /**
      * A request attribute a controller sets to the top-level fields of its JSON answer that must not be stored, such as
      * a new key's secret. A replay then leaves them out, so no secret is kept for the 24 hours of a key.

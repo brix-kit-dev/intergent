@@ -114,11 +114,12 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_OWNER_PASSWO
 
 **改已有的系统函数：** 函数归 `engine_system` 所有，`engine_owner` 改不了它。照 [V6__revoke_api_keys.sql](engine/core/src/main/resources/db/migration/tenancy/V6__revoke_api_keys.sql) 写：先临时授予 schema 的 `CREATE`，`SET ROLE engine_system` 后用 `CREATE OR REPLACE` 改写，再 `RESET ROLE`，收回授权。`CREATE OR REPLACE` 保留所有者和 `EXECUTE` 授权，但 `SECURITY DEFINER` 和 `search_path` 要重新写上，漏了目录检查会失败。函数读到新列时，记得给 `engine_system` 加这一列的读权限。
 
-现有四个系统函数，`engine_system` 只能读它们用到的列，而且只能读不能写：
+现有五个系统函数，`engine_system` 只能读它们用到的列，而且只能读不能写：
 
 | 函数 | 做什么 | 读哪些列 |
 | --- | --- | --- |
 | `tenancy_find_api_key` | 按哈希找到正在使用的密钥属于哪个租户和应用，已吊销和已过期的都找不到 | 密钥表六列 |
+| `tenancy_api_key_works` | 按密钥号回答一把密钥还能不能用，只答是或不是。密钥要建另一把时再查它自己一次，因为请求可能来得很慢，途中它被吊销了（第 89 点）。平台替下级租户建时，它是上级租户的密钥，下级租户的事务看不到 | 密钥表三列 |
 | `tenancy_find_lower_applications` | 判断一个租户是不是调用方的直接下级，并列出它在某个环境的应用，给 `On-Behalf-Of` 用 | 租户表两列、应用表三列 |
 | `tenancy_find_site_key` | 按哈希找到正在使用的站点键属于哪个租户和应用，再说明请求的来源在不在它的名单里。来源名单本身不出数据库。已吊销的找不到，和没发过的一样 | 站点键表六列 |
 | `tenancy_find_tenants_to_rewrap` | 列出还有在用的模型密钥不是给定主密钥加密的租户，`admin rewrap-model-keys` 再一个租户一个租户地重新加密（第 53-3 点）。只给租户号：不给应用、厂商和密钥，也不说是哪把主密钥加密的 | 模型密钥表两列 |
@@ -363,6 +364,7 @@ read -r KEY_ID API_KEY <<< "$(deploy/dev/admin.sh create-key --tenant="$TENANT" 
 | `create-tenant` | `--parent=<租户号>`：上级租户，可以在别的数据库或单元 | 新租户号，如 `ten_01M6...` |
 | `create-application` | `--tenant`：必填；`--environment=test\|live`：默认 `test`；`--data-class`：默认 `internal` | 新应用号，如 `app_01M6...` |
 | `create-key` | `--tenant`、`--application`：都必填 | 一行：密钥号和密钥，如 `key_01M6... aie_test_dev_...` |
+| `revoke-keys` | `--tenant`、`--application`：都必填 | 刚吊销的密钥号，一行一个：这个应用能用的全部密钥，见[接口约定](#接口约定)里“列出密钥”一段（第 89 点）。本来就没有能用的，就什么都不输出。密钥很多时分批吊销，每批一万把，停掉一批就输出一批；中途出错，再跑一次就接着做 |
 | `create-site-key` | `--tenant`、`--application`、`--origins`：都必填；`--origins` 用逗号隔开，如 `https://shop.example.com,http://localhost:3000` | 一行：站点键号和站点键，如 `site_01M6... aie_site_test_dev_...` |
 | `revoke-site-key` | `--tenant`、`--site-key=<站点键号>`：都必填 | 吊销了的站点键号 |
 | `audit` | `--tenant`：必填；`--from`、`--to`：RFC 3339 时间，都可以不写 | 这个租户的审计记录，一条一行 JSON，按时间先后（M3-5-2） |
@@ -1482,6 +1484,23 @@ ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_K
   - **别的写法都回答 400：** 说明是 “expires_at must be a date and time such as 2026-01-01T00:00:00Z”，什么都不建。比如首尾多了空白或 NUL、空字符串、全是空格、数字、`+0900` 这种不带冒号的时区、不存在的日期。
   - **为什么自己解析：** Jackson 自带的解析会先去掉首尾空白，还把空字符串当成没写，那样会建出一把永不过期的密钥；它还收秒数和不标准的时区。请求里的日期时间都由 `RequestDateTimes` 按契约解析，以后新加的日期时间字段也一样。
 
+**列出密钥（第 89 点）：** `GET /v1/api-keys` 列出同一个应用现在能用的密钥，新的在前，只给服务端密钥用：
+
+```json
+{"data":[{"id":"key_01M7...","name":"ci","created_by":"key_01M6...","created_at":"2026-12-27T00:10:00Z","expires_at":"2027-03-27T00:00:00Z"},{"id":"key_01M6...","created_at":"2026-12-01T00:00:00Z"}],"next_cursor":null}
+```
+
+- **有哪些：** 没吊销、没过期的。密钥本身不在里面，库里只有它的哈希；没有名称、一直有效的，就不写 `name`、`expires_at`。
+- **谁建的：** `created_by` 是建它的那把密钥的号，`admin` 发的不写。平台用 `On-Behalf-Of` 替下级租户建的，写的是平台那把密钥的号，所以下级租户看得出自己的应用里有它建的密钥。
+- **密钥泄露以后：** 一把密钥能建别的，也能吊销别的，所以只吊销它一把不够：
+  - **先自己清：** 吊销它，再列出来，把它建的也吊销，再看那些又建了哪些，直到没有不认识的。建它的那把已经失效时，`created_by` 的号在列表里找不到。吊销一把不会连带吊销它建的，因为轮换正是用旧的建新的。
+  - **泄露的是平台的密钥：** 它建在下级租户应用里的不在自己的列表里。先停掉它，再用 `On-Behalf-Of` 把每个下级租户这样查一遍；顺序反了，它还能接着往下级租户里建。
+  - **对方还在建、还在吊销你的：** 让运维跑 `admin revoke-keys`，一次吊销这个应用的全部密钥，正在建的也算上，再用 `create-key` 发一把新的。
+  - **吊销时还在路上的请求：** 建不出新密钥。真正建的时候再查一次建它的那把，失效了就回答 401。前后只差几毫秒的还可能漏掉，所以清完再列一次。
+  - **换出的令牌：** 用它换的浏览器令牌不能吊销，最多还能用 1 小时。
+- **分页：** `limit` 是 1 到 100，默认 20；下一页把 `next_cursor` 作为 `cursor` 传回来，最后一页是 `null`。
+- **日志：** 每次新建、吊销都写一行 INFO：哪把密钥做的、对哪把、哪个应用和租户。
+
 **读用量（M3-6-4）：** `GET /v1/usage` 返回调用方应用在一段时间里调用模型用了多少、花了多少钱（M3-6 第 6 项），只给服务端密钥用：
 
 ```bash
@@ -1608,7 +1627,7 @@ const answer = await fetch("https://引擎地址/v1/anonymous-sessions", {
 | 上一次还在处理 | `idempotency_key_in_use`（409）。提问除外：等到或者接上同一条回答，见下面 |
 | 上一次已经完成 | 原样返回上一次的结果，失败也一样，下面两行除外 |
 | 上一次回答了 429 `rate_limited`，或者数据库忙时的 503 | 当作新键：这两种都表示这次什么都没做，所以结果不存，键也放开。先放键，最多等 0.2 秒就回答，所以要等过 `Retry-After` 再用同一个键发，那时会真的执行。数据库一直忙、放不开时，这个键最多再占 5 分钟 |
-| 上一次回答了 402 `budget_exceeded` 或 403 `forbidden` | 也当作新键：这次什么都没做，而加了预算、开放了任务以后就不一样了（第 111 点，[ADR-0005](docs/adr/0005-stricter-rules-before-release.md)）。原因还在的话，再发一次还是被拒 |
+| 上一次回答了 401 `unauthorized`、402 `budget_exceeded` 或 403 `forbidden` | 也当作新键：这次什么都没做，而换了密钥、加了预算、开放了任务以后就不一样了（第 111 点，[ADR-0005](docs/adr/0005-stricter-rules-before-release.md)）。原因还在的话，再发一次还是被拒 |
 | 请求内容不同 | `idempotency_key_reused`（422），不管上一次完成没有 |
 | 上一次的进程中途死了，5 分钟没有完成 | 这一次接管，重新执行。提问不用等，也不会再生成一次，见下面 |
 | 超过 24 小时 | 当作新键。提问的键从最后一次重试算起，因为 402、403 以后可能过很久才真的问 |

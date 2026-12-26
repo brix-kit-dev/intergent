@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import aie.core.tenancy.api.SessionTokens;
 import aie.core.tenancy.api.SessionTokens.IdentityLevel;
 import aie.http.api.IdentityApi;
+import aie.http.api.model.ApiKey;
+import aie.http.api.model.ApiKeyList;
 import aie.http.api.model.CreatedApiKey;
 import aie.http.api.model.Problem;
 import aie.http.api.model.Session;
@@ -246,6 +248,72 @@ class IdentityControllerTest {
         assertThat(id.getAnnotation(Size.class).max()).isEqualTo(64);
     }
 
+    private static HttpResponse<String> list(String query) throws Exception {
+        return send(request("/v1/api-keys" + query).header("Authorization", TestApi.AUTHORIZATION));
+    }
+
+    private static ApiKeyList page(HttpResponse<String> response) {
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        return JSON.readValue(response.body(), ApiKeyList.class);
+    }
+
+    /** Point 89: whose keys work, who created each and when, and never a key. What a key does not have is left out. */
+    @Test
+    void theKeysThatWorkAreListedWithoutTheirSecrets() throws Exception {
+        HttpResponse<String> response = list("?limit=2");
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(JSON.readTree(response.body())).isEqualTo(JSON.readTree("""
+                {"data": [{"id": "key_30", "created_at": "2026-11-08T00:00:00Z"},
+                          {"id": "key_29", "name": "ci", "created_by": "key_test", "created_at": "2026-11-08T00:00:00Z",
+                           "expires_at": "2026-11-08T00:00:29Z"}],
+                 "next_cursor": "key_29"}"""));
+        assertThat(KEYS.calls).containsExactly(CALLER + " lists its keys");
+    }
+
+    @Test
+    void theListGoesOnFromItsCursorToItsLastPage() throws Exception {
+        ApiKeyList first = page(list(""));
+        ApiKeyList last = page(list("?cursor=" + first.getNextCursor()));
+
+        assertThat(first.getData()).hasSize(20);
+        assertThat(last.getData()).extracting(ApiKey::getId).containsExactly("key_10");
+        assertThat(last.getNextCursor()).isNull();
+        assertThat(page(list("?limit=21")).getNextCursor()).as("a page that holds the last key").isNull();
+        assertThat(page(list("?limit=1")).getData()).hasSize(1);
+        assertThat(page(list("?limit=100")).getData()).hasSize(21);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "101", "-1", "abc"})
+    void aLimitOutOfItsRangeIsRefused(String limit) throws Exception {
+        HttpResponse<String> response = list("?limit=" + limit);
+
+        assertProblem(response, 400, "invalid_request");
+        assertThat(detail(response)).isEqualTo("limit must be a whole number from 1 to 100");
+        assertThat(KEYS.calls).isEmpty();
+    }
+
+    /** A cursor is written as a key ID is; an empty one is refused, so a null next_cursor sent as empty is not taken. */
+    @ParameterizedTest
+    @ValueSource(strings = {"", "key_", "conv_1", "key_a-b"})
+    void aCursorThatIsNoKeyIdIsRefused(String cursor) throws Exception {
+        HttpResponse<String> response = list("?cursor=" + cursor);
+
+        assertProblem(response, 400, "invalid_request");
+        assertThat(detail(response)).isEqualTo("cursor must be a next_cursor of this list");
+        assertThat(KEYS.calls).isEmpty();
+    }
+
+    /** On-Behalf-Of: the platform's key reads the keys of the lower tenant's application. */
+    @Test
+    void aPlatformListsTheKeysOfItsLowerTenant() throws Exception {
+        assertThat(send(request("/v1/api-keys").header("Authorization", TestApi.AUTHORIZATION)
+                .header("On-Behalf-Of", "ten_lower")).statusCode()).isEqualTo(200);
+
+        assertThat(KEYS.calls).containsExactly("key_test of ten_lower/app_lowertest lists its keys");
+    }
+
     @Test
     void creatingAKeyAnswersCreatedWithTheKeyOnce() throws Exception {
         HttpResponse<String> response = create("{\"name\":\"rotation\"}");
@@ -363,6 +431,17 @@ class IdentityControllerTest {
         assertProblem(response, 400, "invalid_request");
         assertThat(detail(response)).isEqualTo("name cannot hold a NUL character");
         assertThat(KEYS.calls).isEmpty();
+    }
+
+    /** Point 89: a key revoked while its request came in is answered as one that was revoked before. */
+    @Test
+    void aKeyThatStoppedWorkingMeanwhileIsRefusedAsAnyBadKey() throws Exception {
+        HttpResponse<String> stopped = create("{\"name\":\"stopped\"}");
+        HttpResponse<String> bad = send(request("/v1/api-keys").header("Authorization", "Bearer aie_test_dev_" + "0".repeat(40)));
+
+        assertProblem(stopped, 401, "unauthorized");
+        assertThat(detail(stopped)).isEqualTo(detail(bad));
+        assertThat(stopped.headers().allValues("WWW-Authenticate")).isNotEmpty().isEqualTo(bad.headers().allValues("WWW-Authenticate"));
     }
 
     @Test

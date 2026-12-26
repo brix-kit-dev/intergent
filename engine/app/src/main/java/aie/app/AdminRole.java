@@ -34,10 +34,11 @@ import org.springframework.boot.DefaultApplicationArguments;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * The admin role of blueprint 12.5: opens tenants and applications, issues their first key, issues and revokes their
- * site keys, reads a tenant's audit (M3-5-2), sets and reads a tenant's monthly budget (M3-6-2) and its applications'
- * monthly limits for their own keys (point 53-6-1), and seals the
- * applications' own model keys again with a new master key (point 53-3), from the command line, with no HTTP entry.
+ * The admin role of blueprint 12.5: opens tenants and applications, issues their first key, revokes all of an
+ * application's keys at once when one has leaked (point 89), issues and revokes their site keys, reads a tenant's audit
+ * (M3-5-2), sets and reads a tenant's monthly budget (M3-6-2) and its applications' monthly limits for their own keys
+ * (point 53-6-1), and seals the applications' own model keys again with a new master key (point 53-3), from the command
+ * line, with no HTTP entry.
  * With the log at INFO, as it is unless set otherwise, and an exit code of 0, standard output holds only what was created,
  * revoked, set, read or sealed again, so a script can take it from there.
  */
@@ -49,6 +50,7 @@ final class AdminRole {
               create-application --tenant=<tenant id> [--environment=test|live] \
             [--data-class=public|internal|personal|sensitive]
               create-key --tenant=<tenant id> --application=<application id>
+              revoke-keys --tenant=<tenant id> --application=<application id>
               create-site-key --tenant=<tenant id> --application=<application id> --origins=<origin>[,<origin>...]
               revoke-site-key --tenant=<tenant id> --site-key=<site key id>
               audit --tenant=<tenant id> [--from=<RFC 3339 time>] [--to=<RFC 3339 time>]
@@ -71,6 +73,7 @@ final class AdminRole {
             "create-tenant", new Options(Set.of(), Set.of("parent")),
             "create-application", new Options(Set.of("tenant"), Set.of("environment", "data-class")),
             "create-key", new Options(Set.of("tenant", "application"), Set.of()),
+            "revoke-keys", new Options(Set.of("tenant", "application"), Set.of()),
             "create-site-key", new Options(Set.of("tenant", "application", "origins"), Set.of()),
             "revoke-site-key", new Options(Set.of("tenant", "site-key"), Set.of()),
             "audit", new Options(Set.of("tenant"), Set.of("from", "to")),
@@ -124,6 +127,10 @@ final class AdminRole {
                 return 0;
             }
             Provisioning provisioning = new DatabaseProvisioning(database);
+            if (command.name().equals("revoke-keys")) {
+                provisioning.revokeKeys(command.option("tenant"), command.option("application"), System.out::println);
+                return 0;
+            }
             if (zone != null) {
                 String tenantId = command.option("tenant");
                 if (!provisioning.hasTenant(tenantId)) {

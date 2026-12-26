@@ -21,8 +21,8 @@ final class KeyIssuing {
             WHERE a.application_id = ?
             """;
     private static final String ADD_KEY = """
-            INSERT INTO tenancy_api_keys (key_id, tenant_id, application_id, key_hash, name, expires_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO tenancy_api_keys (key_id, tenant_id, application_id, key_hash, name, expires_at, created_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             RETURNING created_at
             """;
 
@@ -36,16 +36,18 @@ final class KeyIssuing {
     /**
      * Issues a key inside the tenant's transaction. Row-level security hides the applications of other tenants, so one
      * of them reads as missing and gets nothing. The name and the expiry may be null.
+     *
+     * @param createdBy the ID of the key that asks for this one, or null for admin
      */
-    static Optional<Issued> issue(Tx tx, String tenantId, String applicationId, String name, Instant expiresAt) {
+    static Optional<Issued> issue(Tx tx, String tenantId, String applicationId, String name, Instant expiresAt, String createdBy) {
         List<String> keys = tx.query(KEY_PARTS, row -> ApiKeys.issue(row.string("environment"), row.string("cell_id")), applicationId);
         if (keys.isEmpty()) {
             return Optional.empty();
         }
         String keyId = Ids.next("key");
         String key = keys.getFirst();
-        Instant createdAt = tx.query(ADD_KEY, row -> row.time("created_at"), keyId, tenantId, applicationId, ApiKeys.hash(key), name, expiresAt)
-                .getFirst();
+        Instant createdAt = tx.query(ADD_KEY, row -> row.time("created_at"), keyId, tenantId, applicationId, ApiKeys.hash(key), name,
+                expiresAt, createdBy).getFirst();
         return Optional.of(new Issued(keyId, key, createdAt));
     }
 }

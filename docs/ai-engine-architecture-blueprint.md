@@ -416,7 +416,7 @@ deploy/            镜像、Compose、Helm、ECS 配置
 | 版本 | 路径 `/v1`，加日期版本头 `Engine-Version: 2026-11-05`。每个应用锁定一个日期版本 | Stripe。Dev 阶段只有一个版本，版本转换层在第一次破坏性变更时才写 |
 | 兼容规则 | 新增字段、新增可选参数、新增事件类型、新增枚举值不算破坏性。删除、改名、改语义才算。客户端必须忽略不认识的事件和字段。引擎不忽略：请求正文里有契约没写的字段就回 400，说出是哪个 | Stripe |
 | 错误 | `application/problem+json`，带稳定的 `code` | RFC 9457 |
-| 幂等 | 所有有副作用的 POST 接受 `Idempotency-Key`。键按租户和应用隔离，保留 24 小时。同一个键配不同的请求体返回 422。402、403、429、503 说明什么都没做，所以不存，同一个键再发会真的执行 | Stripe；IETF 草案 08 |
+| 幂等 | 所有有副作用的 POST 接受 `Idempotency-Key`。键按租户和应用隔离，保留 24 小时。同一个键配不同的请求体返回 422。401、402、403、429、503 说明什么都没做，所以不存，同一个键再发会真的执行 | Stripe；IETF 草案 08 |
 | 追踪 | 接收并透传 `traceparent`，响应返回 `Request-Id` | W3C Trace Context |
 | 分页 | 游标分页，不用页码 | Stripe |
 | ID | 带类型前缀的可排序字符串，如 `conv_...`。密钥带环境和单元码（见 12.1），如 `aie_live_jp1_...`，不查库就能解析。前缀不用品牌名，产品改名不影响存量密钥 | Stripe。为将来按单元路由留口子 |
@@ -429,7 +429,7 @@ deploy/            镜像、Compose、Helm、ECS 配置
 | --- | --- | --- | --- |
 | `POST /v1/sessions` | 宿主后端为终端用户换取短期令牌 | 服务端 | 做 |
 | `POST /v1/anonymous-sessions` | 用公开站点键换取最低权限令牌 | 浏览器 | 做 |
-| `POST/DELETE /v1/api-keys` | 轮换密钥，新旧可以并存 | 服务端 | 做 |
+| `GET/POST/DELETE /v1/api-keys` | 轮换密钥，新旧可以并存；列出能用的密钥，各是哪把密钥建的 | 服务端 | 做 |
 | `POST /v1/conversations`、`GET /{id}` | 建会话、读会话 | 服务端、浏览器 | 做 |
 | `POST/GET /v1/conversations/{id}/messages` | 发消息、读历史。`Accept: text/event-stream` 时流式 | 服务端、浏览器 | 做 |
 | `GET .../messages/{messageId}`、`.../events` | 读一条消息；断线续传 | 服务端、浏览器 | 做 |

@@ -71,7 +71,9 @@ class ApiKeyFilter extends OncePerRequestFilter {
 
     private static final String SCHEME = "Bearer";
     /** RFC 6750 3.1: a request without Bearer credentials gets the challenge alone, a bad key gets the error too. */
-    private static final String INVALID_KEY = SCHEME + " error=\"invalid_token\"";
+    static final String INVALID_KEY = SCHEME + " error=\"invalid_token\"";
+    /** What is said of an API key that is unknown, revoked or expired alike. */
+    static final String NOT_VALID = "The API key is not valid";
     /** RFC 6750 3.1: a valid token that may not make this request. */
     private static final String SERVER_KEY_NEEDED = SCHEME + " error=\"insufficient_scope\"";
     /** Every API key starts this way (blueprint 6.2), and a session token, a signed JWT, never does. */
@@ -123,7 +125,7 @@ class ApiKeyFilter extends OncePerRequestFilter {
         Optional<Owner> owner = keys.find(token);
         if (owner.isEmpty()) {
             allowPage(request, response);
-            refuse(response, INVALID_KEY, "The API key is not valid");
+            refuse(response, INVALID_KEY, NOT_VALID);
             return;
         }
         Owner caller = owner.get();

@@ -19,7 +19,9 @@ import aie.core.trust.api.DataClass;
 import aie.core.trust.internal.DatabaseAudit;
 import aie.ports.DatabasePort;
 import java.io.IOException;
+import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -28,6 +30,11 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
@@ -431,6 +438,57 @@ class AdminRoleTest {
         assertThat(admin("create-site-key", "--tenant=ten_x", "--application=app_x")).isEqualTo(EngineApplication.EXIT_USAGE);
 
         assertThat(output.getErr()).contains("create-site-key needs --origins.");
+    }
+
+    /** Point 89: every key that works stops at once, each on a line of its own, and create-key issues the next. */
+    @Test
+    void revokeKeysPrintsTheIdsOfAllTheKeysItStopped(CapturedOutput output) throws SQLException {
+        String tenant = created(output, "create-tenant");
+        String application = created(output, "create-application", "--tenant=" + tenant);
+        String first = created(output, "create-key", "--tenant=" + tenant, "--application=" + application).split(" ")[0];
+        String second = created(output, "create-key", "--tenant=" + tenant, "--application=" + application).split(" ")[0];
+
+        assertThat(created(output, "revoke-keys", "--tenant=" + tenant, "--application=" + application).lines())
+                .containsExactlyInAnyOrder(first, second);
+
+        assertThat(rows("SELECT count(*) FROM engine.tenancy_api_keys WHERE revoked_at IS NOT NULL")).containsExactly("2");
+        int before = output.getOut().length();
+        assertThat(admin("revoke-keys", "--tenant=" + tenant, "--application=" + application)).isZero();
+        assertThat(output.getOut().substring(before)).as("nothing was left to revoke").isEmpty();
+    }
+
+    /** An autovacuum may hold the table for longer than a request would wait, and someone makes keys meanwhile. */
+    @Test
+    void revokeKeysWaitsForAVacuumOfTheTable(CapturedOutput output) throws Exception {
+        String tenant = created(output, "create-tenant");
+        String application = created(output, "create-application", "--tenant=" + tenant);
+        String key = created(output, "create-key", "--tenant=" + tenant, "--application=" + application).split(" ")[0];
+        try (ExecutorService thread = Executors.newSingleThreadExecutor();
+                Connection vacuum = TestDatabase.admin(DATABASE); Statement statement = vacuum.createStatement()) {
+            vacuum.setAutoCommit(false);
+            statement.execute("LOCK TABLE engine.tenancy_api_keys IN SHARE UPDATE EXCLUSIVE MODE");
+            Future<String> revoked = thread.submit(
+                    () -> created(output, "revoke-keys", "--tenant=" + tenant, "--application=" + application));
+
+            assertThatThrownBy(() -> revoked.get(5, TimeUnit.SECONDS)).isInstanceOf(TimeoutException.class);
+            vacuum.rollback();
+
+            assertThat(revoked.get(10, TimeUnit.SECONDS)).isEqualTo(key);
+        }
+    }
+
+    @Test
+    void revokeKeysNeedsAnApplicationOfThatTenant(CapturedOutput output) throws SQLException {
+        String owner = created(output, "create-tenant");
+        String application = created(output, "create-application", "--tenant=" + owner);
+        created(output, "create-key", "--tenant=" + owner, "--application=" + application);
+        String other = created(output, "create-tenant");
+
+        assertThat(admin("revoke-keys", "--tenant=" + owner)).isEqualTo(EngineApplication.EXIT_USAGE);
+        assertThat(output.getErr()).contains("revoke-keys needs --application.");
+        assertThat(admin("revoke-keys", "--tenant=" + other, "--application=" + application)).isEqualTo(EngineApplication.EXIT_FAILED);
+        assertThat(output.getErr()).contains("Admin failed: Application " + application + " does not exist in tenant " + other);
+        assertThat(rows("SELECT count(*) FROM engine.tenancy_api_keys WHERE revoked_at IS NULL")).containsExactly("1");
     }
 
     /** The row stays, with the moment it was revoked, and a key revoked once cannot be revoked again. */
