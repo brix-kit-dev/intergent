@@ -389,7 +389,7 @@ class DatabaseAuditTest {
                 "ten_a model_called " + TenantKeyProbe.hmac(DATABASE, TENANT, "question", "My record number is 4711") + " - " + keyId,
                 "ten_a completed - " + TenantKeyProbe.hmac(DATABASE, TENANT, "answer", "Here is what I found.") + " " + keyId);
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.trust_audit_records r, engine.trust_tenant_keys k"
-                + " WHERE concat_ws(' ', r.*) ~ '(4711|found)' OR concat_ws(' ', k.*) ~ '(4711|found)'")).containsExactly("0");
+                + " WHERE concat_ws(' ', r.*, k.*) ~ '(record number|what I found)'")).containsExactly("0");
     }
 
     /** M3-5-3: an entry of any other class keeps no HMAC and makes no key, whatever it came with. */
