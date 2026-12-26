@@ -1098,7 +1098,11 @@ components:
       example: ja-JP
     ExternalUserId:
       type: string
-      description: The host's own identifier for the end user. The engine keeps no accounts.
+      description: |
+        The host's own identifier for the end user, compared exactly as sent. The engine keeps no
+        accounts. All unverified users of one identifier are one end user and reach the same
+        conversations, so give each their own that nobody can guess: one that your server made at
+        random for their browser, not one they typed, such as an email address.
       minLength: 1
       maxLength: 255
     IdentityLevel:
@@ -1162,7 +1166,9 @@ components:
           type: string
           description: |
             How far the host vouches for this user: `verified` when it has checked who they are, such
-            as by its own login. Defaults to `unverified`. `anonymous` belongs to site keys.
+            as by its own login. Defaults to `unverified`. An unverified user is another end user than
+            the verified one of the same external_user_id, and neither reaches the other's
+            conversations. `anonymous` belongs to site keys.
           enum: [unverified, verified]
         scopes:
           type: array
@@ -1267,7 +1273,10 @@ components:
         external_user_id:
           allOf:
             - $ref: "#/components/schemas/ExternalUserId"
-          description: Required with a server key. A browser token already names its user.
+          description: |
+            Required with a server key, and means the user whom the host has verified (see
+            CreateSessionRequest). A browser token already names its user, so start an unverified
+            user's conversation with their token.
         locale:
           $ref: "#/components/schemas/Locale"
 

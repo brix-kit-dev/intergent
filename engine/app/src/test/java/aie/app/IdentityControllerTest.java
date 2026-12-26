@@ -418,6 +418,7 @@ class IdentityControllerTest {
     void theHostMayVouchLess() throws Exception {
         assertThat(carried(createSession("{\"external_user_id\":\"u1\",\"identity_level\":\"unverified\"}")).identityLevel())
                 .isEqualTo(IdentityLevel.UNVERIFIED);
+        assertThat(END_USERS.calls).containsExactly("ten_test/app_test resolves unverified u1");
     }
 
     /** Anonymous tokens come from site keys, so a server key cannot ask for one. Jackson refuses the value. */
@@ -584,7 +585,7 @@ class IdentityControllerTest {
         SessionTokens.Session session = carried(response);
         assertThat(session.tenantId()).isEqualTo("ten_lower");
         assertThat(session.applicationId()).isEqualTo("app_lowertest");
-        assertThat(END_USERS.calls).containsExactly("ten_lower/app_lowertest resolves host-user-1");
+        assertThat(END_USERS.calls).containsExactly("ten_lower/app_lowertest resolves unverified host-user-1");
     }
 
     @Test

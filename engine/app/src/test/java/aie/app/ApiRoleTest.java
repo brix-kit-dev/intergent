@@ -929,7 +929,7 @@ class ApiRoleTest {
         Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
         String tenant = provisioning.createTenant("jp1", null);
         String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "internal")).key();
-        String visitor = sessionToken(key, "{\"external_user_id\":\"host-user-1\"}");
+        String visitor = sessionToken(key, "{\"external_user_id\":\"host-user-1\",\"identity_level\":\"verified\"}");
         List<String> conversations = new ArrayList<>();
         for (int i = 0; i < 6; i++) {
             conversations.add(JSON.readValue(startConversation(key, "slots-" + i, "{\"external_user_id\":\"host-user-1\"}").body(),
@@ -1528,8 +1528,8 @@ class ApiRoleTest {
         String tenant = provisioning.createTenant("jp1", null);
         String application = provisioning.createApplication(tenant, "test", "internal");
         String key = provisioning.createKey(tenant, application).key();
-        String alice = sessionToken(key, "{\"external_user_id\":\"alice\",\"locale\":\"ja-JP\"}");
-        String bob = sessionToken(key, "{\"external_user_id\":\"bob\"}");
+        String alice = sessionToken(key, "{\"external_user_id\":\"alice\",\"identity_level\":\"verified\",\"locale\":\"ja-JP\"}");
+        String bob = sessionToken(key, "{\"external_user_id\":\"bob\",\"identity_level\":\"verified\"}");
         String hosts = JSON.readValue(startConversation(key, "host-1", "{\"external_user_id\":\"alice\"}").body(), Conversation.class).getId();
         long endUsers = Long.parseLong(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.tenancy_end_users").getFirst());
 
@@ -1565,8 +1565,8 @@ class ApiRoleTest {
         String tenant = provisioning.createTenant("jp1", null);
         String application = provisioning.createApplication(tenant, "test", "internal");
         String key = provisioning.createKey(tenant, application).key();
-        String alice = sessionToken(key, "{\"external_user_id\":\"alice\"}");
-        String bob = sessionToken(key, "{\"external_user_id\":\"bob\"}");
+        String alice = sessionToken(key, "{\"external_user_id\":\"alice\",\"identity_level\":\"verified\"}");
+        String bob = sessionToken(key, "{\"external_user_id\":\"bob\",\"identity_level\":\"verified\"}");
 
         HttpResponse<String> first = startConversation(alice, "shared-1", "{}");
         HttpResponse<String> retry = startConversation(alice, "shared-1", "{}");
@@ -1594,8 +1594,8 @@ class ApiRoleTest {
         Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
         String tenant = provisioning.createTenant("jp1", null);
         String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "internal")).key();
-        String alice = sessionToken(key, "{\"external_user_id\":\"alice\"}");
-        String bob = sessionToken(key, "{\"external_user_id\":\"bob\"}");
+        String alice = sessionToken(key, "{\"external_user_id\":\"alice\",\"identity_level\":\"verified\"}");
+        String bob = sessionToken(key, "{\"external_user_id\":\"bob\",\"identity_level\":\"verified\"}");
         String id = JSON.readValue(startConversation(alice, "talk-1", "{}").body(), Conversation.class).getId();
         String streamedBody = "{\"text\":\"[fake pieces=2 delay=1ms] Hello\"}";
 
@@ -1852,7 +1852,7 @@ class ApiRoleTest {
         Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
         String tenant = provisioning.createTenant("jp1", null);
         String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "public")).key();
-        String token = sessionToken(key, "{\"external_user_id\":\"alice\"}");
+        String token = sessionToken(key, "{\"external_user_id\":\"alice\",\"identity_level\":\"verified\"}");
         String id = JSON.readValue(startConversation(token, "budget-1", "{}").body(), Conversation.class).getId();
         String other = provisioning.createTenant("jp1", null);
         String otherKey = provisioning.createKey(other, provisioning.createApplication(other, "test", "public")).key();
@@ -2462,8 +2462,8 @@ class ApiRoleTest {
         Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
         String tenant = provisioning.createTenant("jp1", null);
         String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "internal")).key();
-        String alice = sessionToken(key, "{\"external_user_id\":\"alice\"}");
-        String bob = sessionToken(key, "{\"external_user_id\":\"bob\"}");
+        String alice = sessionToken(key, "{\"external_user_id\":\"alice\",\"identity_level\":\"verified\"}");
+        String bob = sessionToken(key, "{\"external_user_id\":\"bob\",\"identity_level\":\"verified\"}");
         String id = JSON.readValue(startConversation(alice, "read-token-1", "{}").body(), Conversation.class).getId();
         HttpResponse<String> sent = sendMessage(alice, "read-token-2", id, "{\"text\":\"[fake pieces=2 delay=1ms] Hi\"}");
         String answer = JSON.readValue(sent.body(), Message.class).getId();
@@ -2563,8 +2563,8 @@ class ApiRoleTest {
         Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
         String tenant = provisioning.createTenant("jp1", null);
         String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "internal")).key();
-        String alice = sessionToken(key, "{\"external_user_id\":\"alice\"}");
-        String bob = sessionToken(key, "{\"external_user_id\":\"bob\"}");
+        String alice = sessionToken(key, "{\"external_user_id\":\"alice\",\"identity_level\":\"verified\"}");
+        String bob = sessionToken(key, "{\"external_user_id\":\"bob\",\"identity_level\":\"verified\"}");
         String id = JSON.readValue(startConversation(alice, "history-token-1", "{}").body(), Conversation.class).getId();
         Message answer = JSON.readValue(sendMessage(alice, "history-token-2", id, "{\"text\":\"[fake pieces=2 delay=1ms] Hi\"}")
                 .body(), Message.class);

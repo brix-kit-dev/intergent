@@ -17,6 +17,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -115,6 +117,13 @@ class EndUsersTest {
     @Test
     void requestsAtTheSameMomentGetOneEndUser() throws Exception {
         Owner caller = newApplication();
+
+        assertThat(new HashSet<>(atOnce(() -> endUsers.resolve(caller, "user-at-once")))).hasSize(1);
+        assertThat(rows()).hasSize(1);
+    }
+
+    /** What eight requests at the same moment get. */
+    private static List<String> atOnce(Callable<String> request) throws Exception {
         CyclicBarrier together = new CyclicBarrier(8);
         List<String> seen = new ArrayList<>();
         try (ExecutorService requests = Executors.newFixedThreadPool(8)) {
@@ -122,16 +131,14 @@ class EndUsersTest {
             for (int i = 0; i < 8; i++) {
                 running.add(requests.submit(() -> {
                     together.await();
-                    return endUsers.resolve(caller, "user-at-once");
+                    return request.call();
                 }));
             }
-            for (Future<String> request : running) {
-                seen.add(request.get());
+            for (Future<String> each : running) {
+                seen.add(each.get());
             }
         }
-
-        assertThat(new HashSet<>(seen)).hasSize(1);
-        assertThat(rows()).hasSize(1);
+        return seen;
     }
 
     /** The contract allows 1 to 255 characters; the database keeps that limit even if a caller does not. */
@@ -187,6 +194,49 @@ class EndUsersTest {
         assertThat(known).isNotEqualTo(anonymous);
         assertThat(endUsers.resolve(caller, "user-42")).isEqualTo(known);
         assertThat(allRows()).hasSize(2);
+    }
+
+    /** Point 125, ADR-0005: whom the host has not checked is never the checked one of the same ID, whoever comes first. */
+    @Test
+    void whomTheHostHasNotCheckedIsAnotherEndUser() throws SQLException {
+        Owner caller = newApplication();
+
+        String checked = endUsers.resolve(caller, "user-42");
+        String claimed = endUsers.resolveUnverified(caller, "user-42");
+        String claimedFirst = endUsers.resolveUnverified(caller, "user-43");
+        String checkedLater = endUsers.resolve(caller, "user-43");
+
+        assertThat(Set.of(checked, claimed, claimedFirst, checkedLater)).hasSize(4);
+        assertThat(endUsers.resolve(caller, "user-42")).isEqualTo(checked);
+        assertThat(endUsers.resolveUnverified(caller, "user-42")).isEqualTo(claimed);
+        assertThat(endUsers.resolveUnverified(caller, "user-43")).isEqualTo(claimedFirst);
+        assertThat(endUsers.resolveUnverified(anotherApplicationOf(caller), "user-42")).isNotEqualTo(claimed);
+        assertThat(allRows()).hasSize(5);
+    }
+
+    /** The other column has a unique key and limits of its own, so they are tried on it too. */
+    @Test
+    void anUncheckedUsersIdKeepsTheSameRules() throws Exception {
+        Owner caller = newApplication();
+
+        assertThat(new HashSet<>(atOnce(() -> endUsers.resolveUnverified(caller, "user-at-once")))).hasSize(1);
+        assertThat(allRows()).hasSize(1);
+        assertThat(endUsers.resolveUnverified(caller, "u".repeat(255))).startsWith("eu_");
+        assertThatThrownBy(() -> endUsers.resolveUnverified(caller, "")).isInstanceOf(DatabaseException.class);
+        assertThatThrownBy(() -> endUsers.resolveUnverified(caller, "u".repeat(256))).isInstanceOf(DatabaseException.class);
+        assertThatThrownBy(() -> endUsers.resolveUnverified(caller, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> endUsers.resolveUnverified(caller, "host\0user")).isInstanceOf(IllegalArgumentException.class);
+        assertThat(allRows()).hasSize(2);
+    }
+
+    /** The database takes no row that is both, so nothing can turn an unchecked user into the checked one. */
+    @Test
+    void aRowIsNeverBothTheCheckedUserAndTheUncheckedOne() {
+        String claimed = endUsers.resolveUnverified(newApplication(), "user-42");
+
+        assertThatThrownBy(() -> TestDatabase.asAdmin(DATABASE,
+                "UPDATE engine.tenancy_end_users SET external_id = 'user-42' WHERE end_user_id = '" + claimed + "'"))
+                .hasMessageContaining("violates check constraint");
     }
 
     /** Without an ID, resolve would make an anonymous end user and then fail to find it, so it refuses first. */

@@ -9,13 +9,22 @@ import aie.core.tenancy.api.ApiKeyLookup.Owner;
 public interface EndUsers {
 
     /**
-     * The end user behind the host's ID in the caller's application, made the first time it is seen. The same ID
-     * always gives the same end user, also when two requests bring it at the same moment.
+     * The end user behind the host's ID in the caller's application, whom the host has checked to be this user, made the
+     * first time the ID is seen. The same ID always gives the same end user, also when two requests bring it at the same
+     * moment.
      *
      * @throws IllegalArgumentException without an ID, because only {@link #anonymous} makes end users without one, or
      *     for an ID that holds a NUL, which the database cannot store
      */
     String resolve(Owner caller, String externalId);
+
+    /**
+     * Like {@link #resolve}, for a user whom the host has not checked and who may be anyone. It is never the end user that
+     * {@link #resolve} gives for the same ID, so neither reaches what the other has said (ADR-0005).
+     *
+     * @throws IllegalArgumentException as {@link #resolve}
+     */
+    String resolveUnverified(Owner caller, String externalId);
 
     /**
      * A new end user of the caller's application for one anonymous session (blueprint 6.5). It has no host ID, so it is

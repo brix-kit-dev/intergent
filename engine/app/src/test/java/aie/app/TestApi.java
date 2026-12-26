@@ -659,8 +659,8 @@ final class TestApi {
     }
 
     /**
-     * Gives each host ID of each application, and each anonymous session, an end user of its own, and remembers every
-     * call.
+     * Gives each host ID of each application, checked by the host or not, and each anonymous session an end user of its
+     * own, and remembers every call.
      */
     static final class StandInEndUsers implements EndUsers {
 
@@ -673,6 +673,13 @@ final class TestApi {
             String application = caller.tenantId() + "/" + caller.applicationId();
             calls.add(application + " resolves " + externalId);
             return ids.computeIfAbsent(application + " " + externalId, unused -> "eu_stand" + made.incrementAndGet());
+        }
+
+        @Override
+        public String resolveUnverified(Owner caller, String externalId) {
+            String application = caller.tenantId() + "/" + caller.applicationId();
+            calls.add(application + " resolves unverified " + externalId);
+            return ids.computeIfAbsent(application + " unverified " + externalId, unused -> "eu_stand" + made.incrementAndGet());
         }
 
         @Override

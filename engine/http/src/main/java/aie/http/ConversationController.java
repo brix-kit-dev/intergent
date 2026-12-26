@@ -136,8 +136,8 @@ class ConversationController implements ConversationsApi, StreamsApi {
 
     /**
      * A conversation for an end user of the caller's application. A server key names no user, so external_user_id is
-     * required, and the end user is made the first time the ID is seen. For On-Behalf-Of, the caller is already the lower
-     * tenant's application. A browser's session token names its own end user, so it may not send external_user_id, and
+     * required, and the end user is made the first time the ID is seen; it is the one whom the host has checked
+     * (ADR-0005). For On-Behalf-Of, the caller is already the lower tenant's application. A browser's session token names its own end user, so it may not send external_user_id, and
      * its language is the conversation's when the body gives none (M2-12-2). The body is checked before anything is
      * made. Finding the end user and starting the conversation are two transactions, one per module (A-4). An end user
      * left behind by a failed start does no harm, because the same ID finds it again.

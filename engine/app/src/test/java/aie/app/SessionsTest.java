@@ -8,6 +8,7 @@ import aie.core.tenancy.api.Provisioning;
 import aie.core.tenancy.api.SessionTokens;
 import aie.core.tenancy.api.SessionTokens.IdentityLevel;
 import aie.core.tenancy.internal.DatabaseProvisioning;
+import aie.http.api.model.Conversation;
 import aie.http.api.model.Problem;
 import aie.http.api.model.Session;
 import java.io.IOException;
@@ -17,6 +18,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -97,7 +99,7 @@ class SessionsTest {
     private static List<String> endUsers(String externalId) throws SQLException {
         return TestDatabase.firstColumn(DATABASE, """
                 SELECT tenant_id || ' ' || application_id || ' ' || end_user_id
-                FROM engine.tenancy_end_users WHERE external_id = '%s' ORDER BY created_at
+                FROM engine.tenancy_end_users WHERE '%s' IN (external_id, unverified_external_id) ORDER BY created_at
                 """.formatted(externalId));
     }
 
@@ -131,6 +133,40 @@ class SessionsTest {
         assertThat(again).isEqualTo(first);
         assertThat(other).isNotEqualTo(first);
         assertThat(endUsers(hostId)).hasSize(2);
+    }
+
+    /**
+     * Point 125, ADR-0005: a host that has not checked who a user is may only repeat what a browser told it. So that user
+     * is never the one of the same host ID whom the host has checked, and neither reaches the other's conversations. A
+     * server key that names a user itself means the checked one.
+     */
+    @Test
+    void aUserTheHostHasNotCheckedIsNeverTheCheckedOneOfTheSameHostId() throws Exception {
+        String hostId = newHostId();
+        String body = "{\"external_user_id\":\"" + hostId + "\",\"identity_level\":\"%s\"}";
+        Session checked = answer(post(key, body.formatted("verified")));
+        Session claimed = answer(post(key, body.formatted("unverified")));
+        List<String> conversations = List.of(conversation(key, "{\"external_user_id\":\"" + hostId + "\"}"),
+                conversation(checked.getToken(), "{}"), conversation(claimed.getToken(), "{}"));
+
+        assertThat(statuses(checked.getToken(), conversations)).containsExactly(200, 200, 404);
+        assertThat(statuses(claimed.getToken(), conversations)).containsExactly(404, 404, 200);
+        assertThat(answer(post(key, body.formatted("verified"))).getEndUserId()).isEqualTo(checked.getEndUserId());
+        assertThat(answer(post(key, body.formatted("unverified"))).getEndUserId()).isEqualTo(claimed.getEndUserId());
+    }
+
+    private static String conversation(String credential, String body) throws IOException, InterruptedException {
+        HttpResponse<String> started = send(credential, "POST", "/v1/conversations", body);
+        assertThat(started.statusCode()).isEqualTo(201);
+        return JSON.readValue(started.body(), Conversation.class).getId();
+    }
+
+    private static List<Integer> statuses(String credential, List<String> conversations) throws IOException, InterruptedException {
+        List<Integer> statuses = new ArrayList<>();
+        for (String conversation : conversations) {
+            statuses.add(send(credential, "GET", "/v1/conversations/" + conversation, null).statusCode());
+        }
+        return statuses;
     }
 
     /** The engine never stores a token, so a replay gives the first answer without it, and the row holds none. */

@@ -107,16 +107,19 @@ class IdentityController implements IdentityApi {
     }
 
     /**
-     * A token for an end user of the caller's application, with the end user made the first time the host's ID is seen.
-     * For On-Behalf-Of, the caller is already the lower tenant's application. The engine never stores a token, so the
-     * answer stored for an Idempotency-Key leaves it out (contract: Session.token).
+     * A token for an end user of the caller's application, with the end user made the first time the host's ID is seen. A
+     * user whom the host has not checked is another one than the checked one of the same ID (ADR-0005). For On-Behalf-Of,
+     * the caller is already the lower tenant's application. The engine never stores a token, so the answer stored for an
+     * Idempotency-Key leaves it out (contract: Session.token).
      */
     @Override
     public ResponseEntity<Session> createSession(CreateSessionRequest body, @Nullable String idempotencyKey,
             @Nullable String engineVersion, @Nullable String traceparent, @Nullable String onBehalfOf) {
         SessionRequests.Checked checked = SessionRequests.check(body, sessionTokens);
         Owner caller = caller();
-        String endUserId = endUsers.resolve(caller, checked.externalId());
+        String endUserId = checked.identityLevel() == IdentityLevel.VERIFIED
+                ? endUsers.resolve(caller, checked.externalId())
+                : endUsers.resolveUnverified(caller, checked.externalId());
         Issued issued = sessionTokens.issue(new SessionTokens.Session(caller.tenantId(), caller.applicationId(), endUserId,
                 checked.identityLevel(), checked.scopes(), checked.context(), checked.locale()));
         request.setAttribute(IdempotencyFilter.NOT_STORED, Set.of("token"));
