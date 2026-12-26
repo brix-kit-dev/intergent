@@ -294,7 +294,7 @@ M4 以后，新的模块做完就加进轮换。
 | | 换了线程以后，日志里还有请求编号吗？ |
 | | 数据库会不会收下契约说不可能出现的状态？ |
 | | 数据库或网络无声断开、不回 RST 时，正在等它的线程要等多久？ |
-| | 到模型的连接无声断开以后，下一次调用还会用它吗？要多久才换新的？ |
+| | 到模型的连接无声断开以后，下一次调用还会用它吗？要多久才换新的？正有调用卡在往里写时呢？ |
 | | 一个回答卡住，会不会拖住别的回答的续约？ |
 | | 实例在任何一步被杀，同一个幂等键重试会不会再生成一次？ |
 | | 堆用尽的那一刻，归还名额和内存的那几步会不会也失败？失败以后还补得回来吗？ |
@@ -348,6 +348,7 @@ M4 以后，新的模块做完就加进轮换。
 | 熔断 | 同一篇 Amazon 文章说，熔断让系统多了一种难测试的状态 | 熔断打开、试探、恢复，各有没有测过？ |
 | 过载 | [Amazon](https://builder.aws.com/content/3Eun1EEyX6p2e3VYNyRLSJzLuMV/using-load-shedding-to-avoid-overload) 尽早拒绝，不排队。[Google](https://sre.google/sre-book/addressing-cascading-failures/) 把服务压到坏，看它怎么坏 | 满了以后，第一个被拒绝的是谁？多快被拒绝？ |
 | 租户公平 | [Amazon](https://builder.aws.com/content/3Eupj3d2bo4fEvlzYbICMZNhQ3B/fairness-in-multi-tenant-systems) 给每个租户设配额，分几层把关。[NVIDIA](https://networking-docs.nvidia.com/onyxum/3104408lts/shared+buffers) 的交换机在端口之间分共享缓存：占用小于 α 倍的空闲才能再占，占得越多越先等，另外给每一份留一个最低保证（2026-12-27 核对） | 一个租户能不能占满连接、线程或模型名额？几个租户一起呢？ |
+| 到外部服务的长连接 | [OpenAI 的 Python 库](https://github.com/openai/openai-python/blob/main/src/openai/_base_client.py)用 [HTTPX2](https://pydantic.dev/docs/httpx2/guides/http2/)，默认只用 HTTP/1.1，因为它成熟、久经考验。[gRPC](https://grpc.io/docs/guides/keepalive/) 定时发 HTTP/2 的 PING，时限内没有回音就关掉连接；间隔建议不要比一分钟短很多。[Elastic](https://www.elastic.co/docs/deploy-manage/deploy/self-managed/system-config-tcpretries) 把 Linux 的 `tcp_retries2` 从 15 改成 5，约 13 秒就放弃死连接，不用等 15 分钟（2026-12-27 核对） | 多少调用共用一条连接？它无声断开以后，谁发现，多久换新的？ |
 | 一个 PostgreSQL 主库 | [OpenAI](https://openai.com/index/scaling-postgresql/) 到 2026 年 1 月还是只有一个写入主库。几次严重事故都来自数据库过载。办法是连接池、事务空闲超时、多层限流，改表结构 5 秒做不完就放弃 | 哪条请求会把数据库压垮？迁移会不会长时间锁表？ |
 | 单向门 | [Amazon](https://aws.amazon.com/executive-insights/content/how-amazon-defines-and-operationalizes-a-day-1-culture/)：后果重大又往往不可挽回的决定叫单向门，能退回的叫双向门，双向门直接走 | 第 4.2 节的八个“假如” |
 | 接口演进 | [Stripe](https://stripe.com/blog/api-versioning) 按日期出版本，账户锁定在自己的版本上。[Google](https://google.aip.dev/180)：删字段、改名、换类型、改默认值、改含义都算破坏 | 契约检查能不能发现改了含义？ |

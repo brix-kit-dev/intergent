@@ -17,6 +17,8 @@ import aie.ports.ModelPort.Result;
 import aie.ports.ModelPort.Role;
 import aie.ports.ModelPort.Turn;
 import aie.ports.ModelPort.Usage;
+import com.anthropic.backends.AnthropicBackend;
+import com.anthropic.client.okhttp.OkHttpClient;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.ByteArrayOutputStream;
@@ -183,6 +185,21 @@ class AnthropicModelTest {
         assertThat(body.get("messages")).hasSize(3);
         assertThat(body.get("messages").findValuesAsText("role")).containsExactly("user", "assistant", "user");
         assertThat(body.get("messages").findValuesAsText("content")).containsExactly("Hi", "Hello", "How are you?");
+    }
+
+    /**
+     * Point 118: a connection that a firewall forgot stays open and answers nothing, and all calls after it would go there.
+     * The library's client pings its connections every minute by itself, which closes such a one; this notices a new
+     * version that no longer does.
+     */
+    @Test
+    void theLibraryPingsItsConnectionsEveryMinuteToFindTheDeadOnes() throws Exception {
+        AnthropicBackend backend = AnthropicBackend.builder().baseUrl(api.baseUrl().toString()).build();
+        try (OkHttpClient http = OkHttpClient.builder().backend(backend).build()) {
+            // The library hides this method from Java's compiler, though not from Java.
+            var under = (okhttp3.OkHttpClient) OkHttpClient.class.getMethod("getOkHttpClient$anthropic_java_client_okhttp").invoke(http);
+            assertThat(under.pingIntervalMillis()).isEqualTo(60_000);
+        }
     }
 
     /** Nothing but what every request needs: the API of this library's version refuses temperature and the like. */

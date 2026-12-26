@@ -25,7 +25,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Anthropic's Messages API on a local socket, for the adapter's contract tests (A-9). It answers each request as its
- * {@link Script} says, in plain HTTP/1.1 with a chunked event stream of named events, as the real API streams.
+ * {@link Script} says, with an event stream of named events as the real API streams, but in plain HTTP/1.1, where the
+ * library speaks HTTP/2 to the real one.
  *
  * <p>It is a socket and not the JDK's HTTP server, because it must see the client hang up while it sends nothing, not even
  * its headers, as a service that keeps a request waiting: once a request is read, the client sends nothing more, so a

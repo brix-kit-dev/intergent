@@ -38,8 +38,11 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
+import okhttp3.ConnectionPool;
 import okhttp3.Dispatcher;
+import okhttp3.Protocol;
 
 /**
  * A model behind an OpenAI-compatible chat completions API (blueprint 8.5), called through OpenAI's own Java library,
@@ -54,9 +57,9 @@ import okhttp3.Dispatcher;
  *       too. Before the stream is closed, the reading thread reads on for {@link #DRAIN} what has come, handing none of
  *       it on, so that a call stopped while it was behind has what the last chunk counted (point 106).
  *   <li><b>Time:</b> the request's timeout bounds the whole call, here and in the library, also while the call waits in
- *       the library's line, as the library sends at most 64 requests of one adapter at once. The library never retries,
- *       since only the gateway does (blueprint 8.6). Only OkHttp, under it, sends a request once more at once when a 503
- *       says Retry-After: 0.
+ *       the library's line, as the library waits for at most 64 answers of one adapter to begin at once. The library never
+ *       retries, since only the gateway does (blueprint 8.6). Only OkHttp, under it, sends a request once more at once
+ *       when a 503 says Retry-After: 0.
  *   <li><b>Failures:</b> by status code, the service's error code and the exception, into the port's kinds. A 401, a
  *       402 or a 403 is a key the service would not take, and so is a 429 that says the money behind the key has run
  *       out (point 53-5-2): the prepaid credits, a monthly spend limit of the organization, the project or the key, or
@@ -79,7 +82,7 @@ import okhttp3.Dispatcher;
  * <p>A call may go with a key of its own instead of the platform's, an application's (point 53-5-2, ADR-0002). It goes
  * through a copy of a client of the library that never had the platform's key, a copy that takes the call's key as the
  * bearer token, so that the platform's key cannot go with it. That client shares the OkHttp client of the platform's
- * calls, with its connections, its timer and its executor, so a call with a key of its own makes no client, connection
+ * calls, with its pool of connections, its timer and its executor, so a call with a key of its own makes no client, pool
  * or thread of its own. One adapter made by {@link #checkingKeys}, without the platform's key, as for a deployment whose
  * models the platform calls with none of its own, checks keys and calls its model only with a key that the call goes
  * with.
@@ -266,7 +269,7 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
         }
     }
 
-    /** Ends the adapter's connections and threads. A call or a check after this fails. */
+    /** Ends the adapter's threads and the connections that no call uses. A call or a check after this fails. */
     @Override
     public void close() {
         // The clients of the calls share the OkHttp client, the timer and the executor, and the checks' the timer, which
@@ -289,15 +292,22 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
      * whole conversation to an address this adapter was never given (point 69). The builder of the library's own client
      * keeps its switch for that to itself, so the OkHttp client under it is built here, with the library's other choices:
      * OkHttp does not send a request again when the connection fails, and may send as many at once to one host as to all.
+     * It speaks HTTP/1.1 alone, as OpenAI's Python library does unless told otherwise, so each call has a connection of its
+     * own, which a stop closes. Over HTTP/2 all calls would share one, and one that a firewall forgot would take every
+     * call after it and answer none; a ping would not find that out while a call waits to write into it (point 118). For
+     * the next calls it keeps as many idle connections as that library, for as long: a firewall may forget one that is
+     * idle for minutes without telling anyone, and each such one would take a call too.
      * The library marks its constructor for such a client as internal, so a new version of it may not compile here.
      */
-    private static OkHttpClient http(String threads) {
+    static OkHttpClient http(String threads) {
         Dispatcher dispatcher = new Dispatcher(Executors.newCachedThreadPool(
                 Thread.ofPlatform().daemon().name(threads, 0).factory()));
         dispatcher.setMaxRequestsPerHost(dispatcher.getMaxRequests());
         return new OkHttpClient(new okhttp3.OkHttpClient.Builder()
                 .followRedirects(false)
                 .retryOnConnectionFailure(false)
+                .protocols(List.of(Protocol.HTTP_1_1))
+                .connectionPool(new ConnectionPool(100, 5, TimeUnit.SECONDS))
                 .dispatcher(dispatcher)
                 .build());
     }
@@ -660,8 +670,7 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
 
         /**
          * Stops the call once the caller asks or the time is up, whatever the reading thread waits for, and closes its answer
-         * once that has been read on for a while. Nothing interrupts it, as it may be writing to a connection that other
-         * calls share: a virtual thread interrupted while its write to a socket waits closes the socket (point 106).
+         * once that has been read on for a while.
          */
         private void watch() {
             while (!ended && !(stopsHere() && stop.closesOnceReadOn())) {

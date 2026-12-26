@@ -20,9 +20,13 @@ import aie.ports.ModelPort.Usage;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.io.UncheckedIOException;
+import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -35,6 +39,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
@@ -156,6 +162,82 @@ class OpenAiModelTest {
         assertThat(body.get("messages")).hasSize(4);
         assertThat(body.get("messages").findValuesAsText("role")).containsExactly("system", "user", "assistant", "user");
         assertThat(body.get("messages").findValuesAsText("content")).containsExactly(PROMPT, "Hi", "Hello", "How are you?");
+    }
+
+    /**
+     * Point 118: over HTTP/2 all calls share one connection, and one that a firewall forgot would take every call after it
+     * and answer none. A TLS client's first message lists the protocols it speaks: here HTTP/1.1 alone, by which each call
+     * has a connection of its own, and a stop closes it.
+     */
+    @Test
+    void offersNoOtherProtocolThanHttp11ForCallsAndForChecks() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 2, InetAddress.getLoopbackAddress());
+                OpenAiModel secure = new OpenAiModel(ID, URI.create("https://127.0.0.1:" + server.getLocalPort() + "/v1"),
+                        KEY, Options.NONE)) {
+            CompletableFuture<Boolean> called = CompletableFuture.supplyAsync(() -> offersHttp11Alone(server));
+            secure.generate(ask("Hi"), piece -> { });
+            assertThat(called.get(10, TimeUnit.SECONDS)).as("a call offers HTTP/1.1 alone").isTrue();
+
+            CompletableFuture<Boolean> checked = CompletableFuture.supplyAsync(() -> offersHttp11Alone(server));
+            secure.checkKey(KEY, WAIT);
+            assertThat(checked.get(10, TimeUnit.SECONDS)).as("a check offers HTTP/1.1 alone").isTrue();
+        }
+    }
+
+    /** Reads the first TLS record of the next connection, looks for its list of protocols, and hangs up. */
+    private static boolean offersHttp11Alone(ServerSocket server) {
+        try (Socket client = server.accept(); DataInputStream in = new DataInputStream(client.getInputStream())) {
+            in.skipNBytes(3);
+            String hello = new String(in.readNBytes(in.readUnsignedShort()), StandardCharsets.ISO_8859_1);
+            // The extension 16: its length, the length of the list, and the one name after its length.
+            return hello.contains("\0\20\0\13\0\11\10http/1.1");
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * Point 118: a call takes the connection that the one before it left, and a connection that nobody takes for 5 seconds
+     * is closed, as in OpenAI's Python library. A firewall may forget an idle connection after some minutes without telling
+     * anyone, and each one kept until then would take a call and answer nothing.
+     */
+    @Test
+    void anIdleConnectionServesTheNextCallAndIsClosedWithinSeconds() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 2, InetAddress.getLoopbackAddress());
+                OpenAiModel idle = new OpenAiModel(ID, URI.create("http://127.0.0.1:" + server.getLocalPort() + "/v1"), KEY,
+                        Options.NONE)) {
+            CompletableFuture<Duration> open = CompletableFuture.supplyAsync(() -> openAfterTwoAnswers(server));
+
+            assertThat(idle.generate(ask("Hi"), piece -> { })).isInstanceOf(Completed.class);
+            assertThat(idle.generate(ask("Hi"), piece -> { })).isInstanceOf(Completed.class);
+
+            assertThat(open.get(20, TimeUnit.SECONDS)).isBetween(Duration.ofSeconds(4), Duration.ofSeconds(9));
+        }
+    }
+
+    /** Takes one connection, answers two calls on it, and tells how long it stays open after them. */
+    private static Duration openAfterTwoAnswers(ServerSocket server) {
+        String answer = "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":"
+                + "[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        try (Socket client = server.accept(); DataInputStream in = new DataInputStream(client.getInputStream())) {
+            client.setSoTimeout(15_000);
+            for (int call = 0; call < 2; call++) {
+                StringBuilder head = new StringBuilder();
+                while (head.indexOf("\r\n\r\n") < 0) {
+                    head.append((char) in.readUnsignedByte());
+                }
+                Matcher length = Pattern.compile("(?i)content-length: (\\d+)").matcher(head);
+                assertThat(length.find()).isTrue();
+                in.skipNBytes(Long.parseLong(length.group(1)));
+                client.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: "
+                        + answer.length() + "\r\n\r\n" + answer).getBytes(StandardCharsets.US_ASCII));
+            }
+            long answered = System.nanoTime();
+            assertThat(in.read()).as("nothing more comes on it").isEqualTo(-1);
+            return since(answered);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     @Test

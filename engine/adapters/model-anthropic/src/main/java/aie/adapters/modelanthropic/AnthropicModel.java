@@ -54,7 +54,7 @@ import java.util.concurrent.locks.LockSupport;
  * <p>Each call streams its answer and ends as the port says:
  * <ul>
  *   <li><b>Stop:</b> a watcher looks at the cancel and the clock every {@link #LOOK}. It stops a call whose answer has not
- *       begun by cancelling its request, which closes the connection at once even while the service sends nothing; and
+ *       begun by cancelling its request, which ends the request at once even while the service sends nothing; and
  *       a call whose answer has begun by closing its stream. Anthropic begins its answer before the model thinks, so
  *       closing the stream also stops a model that thinks (V-4). Between pieces the reading thread looks too. Before
  *       the stream is closed, the reading thread reads on for {@link #DRAIN} what has come, handing none of it on, so
@@ -207,7 +207,9 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
         this.options = options;
         // Built as AnthropicOkHttpClient builds it, which takes no HTTP client of its own, with this adapter's layer
         // around the library's OkHttp client. The backend gives the address and the key; nothing reads the environment,
-        // and a backend without a key has no credentials at all.
+        // and a backend without a key has no credentials at all. That client has no switch for HTTP/1.1, so the calls
+        // share one HTTP/2 connection; it pings it every minute and closes a dead one, though not while a call waits to
+        // write into it, which only the kernel's own limit ends (point 118).
         AnthropicBackend.Builder backed = AnthropicBackend.builder().baseUrl(checked(baseUrl));
         apiKey.ifPresent(backed::apiKey);
         AnthropicBackend backend = backed.build();
