@@ -8,6 +8,7 @@ import aie.core.trust.api.Checks;
 import aie.core.trust.api.DataClass;
 import aie.ports.ModerationPort;
 import aie.ports.RedactionPort;
+import aie.ports.RedactionPort.Likelihood;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -36,11 +37,11 @@ class TrustChecksTest {
         };
     }
 
-    /** A port that notes each text and masks every digit as #, finding a phone when there was one. */
+    /** A port that notes each text and masks every digit as #, finding a phone when there was one. An N may be a digit. */
     private RedactionPort digits() {
-        return text -> {
+        return (text, least) -> {
             masked.add(text);
-            String result = text.replaceAll("[0-9]", "#");
+            String result = text.replaceAll(least == Likelihood.LIKELY ? "[0-9]" : "[0-9N]", "#");
             return new RedactionPort.Redacted(result,
                     result.equals(text) ? Set.of() : Set.of(RedactionPort.Kind.PHONE));
         };
@@ -67,7 +68,7 @@ class TrustChecksTest {
         Checks checks = new TrustChecks(content -> {
             read.run();
             return new ModerationPort.Allowed();
-        }, text -> {
+        }, (text, least) -> {
             read.run();
             return new RedactionPort.Redacted(text, Set.of());
         });
@@ -87,17 +88,31 @@ class TrustChecksTest {
         assertThat(reading).hasValue(0);
     }
 
-    /** Point 100: a history is masked together, each of its texts as it would be alone, and it takes one processor at a time. */
+    /**
+     * Point 100: a history is masked together, each of its texts as it would be alone, and it takes one processor at a time.
+     * The redaction is given all of it at once, so that it can limit how much of it it reads (point 117).
+     */
     @Test
     void aHistoryIsMaskedTogether() {
         AtomicInteger reading = new AtomicInteger();
-        Checks checks = new TrustChecks(content -> new ModerationPort.Allowed(), text -> {
-            assertThat(reading.incrementAndGet()).isEqualTo(1);
-            reading.decrementAndGet();
-            return new RedactionPort.Redacted(text.replace("0901", "####"), Set.of());
+        List<Integer> together = new ArrayList<>();
+        Checks checks = new TrustChecks(content -> new ModerationPort.Allowed(), new RedactionPort() {
+            @Override
+            public Redacted redact(String text, Likelihood least) {
+                assertThat(reading.incrementAndGet()).isEqualTo(1);
+                reading.decrementAndGet();
+                return new Redacted(text.replace("0901", "####"), Set.of());
+            }
+
+            @Override
+            public List<Redacted> redact(List<String> texts, Likelihood least) {
+                together.add(texts.size());
+                return RedactionPort.super.redact(texts, least);
+            }
         });
 
         assertThat(checks.masked(List.of("Call 0901", "Hello", ""))).containsExactly("Call ####", "Hello", "");
+        assertThat(together).containsExactly(3);
         assertThat(checks.masked(List.of())).isEmpty();
         assertThatThrownBy(() -> checks.masked(Arrays.asList("Hello", null))).isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("Only a text can be masked");
@@ -115,7 +130,7 @@ class TrustChecksTest {
                 throw new StackOverflowError("made up by the test");
             }
             return new ModerationPort.Allowed();
-        }, text -> new RedactionPort.Redacted(text, Set.of()));
+        }, (text, least) -> new RedactionPort.Redacted(text, Set.of()));
 
         for (int i = 0; i < failures; i++) {
             assertThatThrownBy(() -> checks.input("customer_chat", "Hello")).isInstanceOf(StackOverflowError.class);
@@ -152,6 +167,18 @@ class TrustChecksTest {
         assertThat(masked).containsExactly("Call 0901");
     }
 
+    /**
+     * Point 117: a number that may as well be an order's as a telephone's is hidden from the model, but does not make the text
+     * personal, which would refuse it where the models take internal data at most.
+     */
+    @Test
+    void aNumberThatMayBePersonalOrNotIsMaskedAndRaisesNoClass() {
+        Checks checks = new TrustChecks(giving(new ModerationPort.Allowed()), digits());
+
+        assertThat(checks.input("customer_chat", "Where is order NNNN?")).isEqualTo(new Checks.Passed(DataClass.PUBLIC));
+        assertThat(checks.masked("Where is order NNNN?")).isEqualTo("Where is order ####?");
+    }
+
     /** M3-4-2: what a model is shown is the redaction's text, and the text given stays as it was. */
     @Test
     void aModelIsShownTheMaskedText() {
@@ -180,8 +207,9 @@ class TrustChecksTest {
     /** A redaction that gives no answer, or no text, is the adapter's mistake too: nothing passes and nothing is shown. */
     @Test
     void aBrokenRedactionPassesNothing() {
-        Checks nothing = new TrustChecks(giving(new ModerationPort.Allowed()), text -> null);
-        Checks noText = new TrustChecks(giving(new ModerationPort.Allowed()), text -> new RedactionPort.Redacted(null, Set.of()));
+        Checks nothing = new TrustChecks(giving(new ModerationPort.Allowed()), (text, least) -> null);
+        Checks noText = new TrustChecks(giving(new ModerationPort.Allowed()),
+                (text, least) -> new RedactionPort.Redacted(null, Set.of()));
 
         assertThatThrownBy(() -> nothing.input("customer_chat", "Hello")).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> nothing.masked("Hello")).isInstanceOf(NullPointerException.class);
@@ -216,16 +244,19 @@ class TrustChecksTest {
         assertThat(masked).isEmpty();
     }
 
-    /** M3-4-3: the other modes hold the answer, check it through the moderation on its way out, and mask it. */
+    /**
+     * M3-4-3: the other modes hold the answer, check it through the moderation on its way out, and mask it, but not the
+     * numbers in it that may be personal or not (point 117).
+     */
     @Test
     void anAnswerHeldBySentenceOrWholeIsCheckedAndMasked() {
         Checks checks = new TrustChecks(giving(new ModerationPort.Allowed()), digits());
         Checks.Output bySentence = checks.output("customer_chat", CheckMode.SENTENCE, "Answer the test.");
         Checks.Output whole = checks.output("customer_chat", CheckMode.FULL, "Answer the test.");
 
-        assertThat(bySentence.piece("Call 0901. Or")).isEqualTo(new Checks.Release("Call ####. "));
-        assertThat(whole.piece("Call 0901. Or")).isEqualTo(new Checks.Release(""));
-        assertThat(whole.end()).isEqualTo(new Checks.Release("Call ####. Or"));
+        assertThat(bySentence.piece("Call 0901 about NNNN. Or")).isEqualTo(new Checks.Release("Call #### about NNNN. "));
+        assertThat(whole.piece("Call 0901 about NNNN. Or")).isEqualTo(new Checks.Release(""));
+        assertThat(whole.end()).isEqualTo(new Checks.Release("Call #### about NNNN. Or"));
         assertThat(asked).extracting(ModerationPort.Content::direction).containsOnly(ModerationPort.Direction.OUTPUT);
     }
 

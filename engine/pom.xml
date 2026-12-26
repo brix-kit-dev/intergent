@@ -30,6 +30,7 @@
         <nimbus-jose-jwt.version>10.10</nimbus-jose-jwt.version>
         <openai-java.version>4.113.0</openai-java.version>
         <anthropic-java.version>3.14.0</anthropic-java.version>
+        <libphonenumber.version>9.0.46</libphonenumber.version>
 
         <maven-clean-plugin.version>3.5.0</maven-clean-plugin.version>
         <maven-resources-plugin.version>3.5.0</maven-resources-plugin.version>
@@ -66,6 +67,11 @@
                 <groupId>com.anthropic</groupId>
                 <artifactId>anthropic-java</artifactId>
                 <version>${anthropic-java.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.googlecode.libphonenumber</groupId>
+                <artifactId>libphonenumber</artifactId>
+                <version>${libphonenumber.version}</version>
             </dependency>
             <dependency>
                 <groupId>aie</groupId>

@@ -1527,6 +1527,30 @@ class AnswersTest {
     }
 
     /**
+     * Point 117: eleven digits behind the word for an order may be a telephone's or not. The question is asked all the same,
+     * even of models that take internal data at most, and is stored as it was said; the model is shown no number.
+     */
+    @Test
+    void aNumberThatMayBePersonalOrNotIsAskedAboutAndShownMasked() throws Exception {
+        String said = "注文番号 15012345678 はいつ届きますか";
+        List<String> shown = new CopyOnWriteArrayList<>();
+        ModelPort model = (request, output) -> {
+            shown.add(request.turns().getLast().text());
+            output.text("Hi");
+            return new ModelPort.Completed(new ModelPort.Usage(1, 1));
+        };
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, stub(model, DataClass.INTERNAL), 1, Duration.ofSeconds(5))) {
+            Started started = started(answers.ask(caller, conversation, said, DataClass.PUBLIC));
+            awaitEnd(started);
+
+            assertThat(started.asked().dataClass()).isEqualTo(DataClass.PUBLIC);
+            assertThat(started.asked().question().text()).isEqualTo(said);
+        }
+        assertThat(shown).containsExactly("注文番号 [number] はいつ届きますか");
+        assertThat(watermark()).isEqualTo("public");
+    }
+
+    /**
      * M3-4-3: a sentence that gives the prompt away stops the answer: the model is told to stop, the answer ends blocked
      * with output_blocked and the model's usage, and the sentences that went out before are void, their deltas gone.
      */

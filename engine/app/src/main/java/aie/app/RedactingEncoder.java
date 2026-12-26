@@ -1,6 +1,7 @@
 package aie.app;
 
 import aie.adapters.redactionrules.RuleRedaction;
+import aie.ports.RedactionPort.Likelihood;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.encoder.Encoder;
 import ch.qos.logback.core.spi.ContextAwareBase;
@@ -12,9 +13,10 @@ import java.util.regex.Pattern;
 /**
  * Writes what an appender's own encoder wrote, with the personal data in it masked (S-6, M3-7-1): email addresses, card
  * numbers and telephone numbers, by the rules that mask what a model is shown (M3-4-2), as {@code [email]},
- * {@code [card]} and {@code [phone]}. It works on the line as written, so it masks the message, every exception's text
- * with its causes, and any field of a pattern or of a structured format alike, whoever logged it. It reads the bytes in
- * the charset they were written in, so other text keeps its form, and when it finds nothing it writes them unchanged.
+ * {@code [card]} and {@code [phone]}, and a number that may be one of them or not as {@code [number]} (point 117). It
+ * works on the line as written, so it masks the message, every exception's text with its causes, and any field of a
+ * pattern or of a structured format alike, whoever logged it. It reads the bytes in the charset they were written in, so
+ * other text keeps its form, and when it finds nothing it writes them unchanged.
  *
  * <p>A line of a sensitive call goes to the appender's encoder as its metadata only (M3-7-2-2, {@link MetadataOnly}), and
  * a line about a request that Tomcat read without what Tomcat quotes of it (point 113, {@link TomcatQuotes}).
@@ -75,10 +77,10 @@ final class RedactingEncoder extends ContextAwareBase implements Encoder<ILoggin
         StringBuilder masked = new StringBuilder(keyless.length());
         int from = 0;
         while (ids.find()) {
-            masked.append(RULES.redact(keyless.substring(from, ids.start())).text()).append(ids.group());
+            masked.append(RULES.redact(keyless.substring(from, ids.start()), Likelihood.POSSIBLE).text()).append(ids.group());
             from = ids.end();
         }
-        return masked.append(RULES.redact(keyless.substring(from)).text()).toString();
+        return masked.append(RULES.redact(keyless.substring(from), Likelihood.POSSIBLE).text()).toString();
     }
 
     @Override

@@ -303,7 +303,9 @@ M4 以后，新的模块做完就加进轮换。
 | | 框架自己的日志会不会写出请求头、请求体和参数？构建和 CI 的日志里呢？ |
 | | 启动失败的报错会不会写出设置的值？密码里有 `${...}`、配置文件写坏了、地址里带着密码、命令行打错一个字符，都试过吗？ |
 | | 请求体在哪一层限制大小？还没验身份时呢？ |
-| | 一段特制的文字，能让一次检查算多久、栈有多深？每个字符单独重复、混着重复都量过吗？语言自带的小写、归一、正则也算在内。检查出错的时候，占着的名额还得回来吗？ |
+| | 同一种个人信息换个常见的写法、旁边挨着日期和价格，还认得出来吗？没有个人信息的数字，会误遮、误拒多少？用别人写的句子试，不只用自己编的。用了库，再和库单独的结果比一遍。 |
+| | 一个拿不准的判断，是不是同时决定了两件代价不同的事，比如遮住一个号码和拒绝整句话？ |
+| | 一段特制的文字，能让一次检查算多久、栈有多深？一份历史有 50 段，合在一起呢？每个字符单独重复、混着重复都量过吗？语言自带的小写、归一、正则也算在内。检查出错的时候，占着的名额还得回来吗？ |
 | 模型、花钱和回答质量 | 模型不报错，只是一直不出字，会怎样？ |
 | | 厂商因为内容拒绝以后，同一段文字会不会又发给另一家？ |
 | | 会话很长时，实际发给模型多少？ |
@@ -357,6 +359,7 @@ M4 以后，新的模块做完就加进轮换。
 | 流里的错误 | [Claude](https://platform.claude.com/docs/en/build-with-claude/streaming)：流开始以后也会来错误事件；以后会有新的事件，调用方要能跳过不认识的 | 回答到一半出错，访客看到什么？ |
 | 重复提交 | [Stripe](https://docs.stripe.com/api/idempotent_requests)：同一个键返回第一次的结果，包括 500；参数不一样就报错；键至少留 24 小时 | 第一次还没做完，第二次来了会怎样？ |
 | 边生成边检查 | [Amazon Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-streaming.html) 默认先检查再发出；也可以先发后查，但会漏出不当内容，而且不能遮盖个人信息。[Azure OpenAI](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/content-streaming) 先发后查时，要应用自己撤掉已经显示的内容 | 有没有一条路能让没检查的内容出去？ |
+| 认出个人信息 | [Microsoft Presidio](https://github.com/microsoft/presidio/blob/main/presidio-analyzer/presidio_analyzer/predefined_recognizers/generic/phone_recognizer.py) 用 libphonenumber 认电话，附近的词会加分。[Google](https://docs.cloud.google.com/sensitive-data-protection/docs/likelihood) 给每个结果分档，调用方选最低要哪一档；[附近的词能改档，不想要的结果能排除](https://docs.cloud.google.com/sensitive-data-protection/docs/creating-custom-infotypes-rules)。[Amazon Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-sensitive-filters.html) 把拒绝整句和只遮住分成两种处理（2026-12-26 核对） | 拿不准的结果，是不是也按最重的办法处理？有没有自己写库里已有的规则？ |
 | 租户自己的密钥 | [Cloudflare](https://developers.cloudflare.com/changelog/post/2026-09-14-require-provider-credentials/) 可以设成：没有客户自己的密钥就返回 400，不改用平台的账号付钱 | 密钥失效时，钱会不会悄悄算到平台头上？ |
 | 花费上限 | [Cloudflare](https://developers.cloudflare.com/ai-gateway/features/spend-limits/) 说明它的上限不是实时的，同时来很多请求会短暂超出（页面注明这个功能会被 Policies 取代）。[Google Firebase](https://firebase.google.com/docs/projects/billing/spend-caps) 说明会晚几分钟，超出的照收，建议把上限设低一点 | 我们最多会超多少？写给客户了吗？ |
 | 转给人 | [Intercom Fin](https://www.intercom.com/help/en/articles/12396892-manage-fin-ai-agent-s-escalation-guidance-and-rules)：客户明说要找人、很生气、来回绕圈时转给人；找不到答案时在回答后面加一个转人工的按钮 | 引擎有没有告诉产品“这次没答上来”？ |
