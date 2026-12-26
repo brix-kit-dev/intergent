@@ -1,11 +1,8 @@
 package aie.http;
 
+import aie.core.Shares;
 import java.time.Duration;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
 import java.util.function.Supplier;
-import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
@@ -18,9 +15,10 @@ import org.springframework.web.ErrorResponseException;
  * has at most {@link #VISITOR}, whatever they are for and whichever token opened them, so that no one visitor takes what
  * the others need. A stream that follows an answer again, for a resume or a streamed retry, also takes one of the
  * instance's {@link StreamLimit#max()} slots. Half of them are for anonymous visitors, whose tokens a public site key
- * gives to anyone, and half for those a tenant answers for: its servers, and the users its servers signed in. One tenant
- * has at most half of each half, so at most half the slots, and whoever holds public site keys never takes what the
- * servers and the signed-in users need.
+ * gives to anyone, and half for those a tenant answers for: its servers, and the users its servers signed in. So whoever
+ * holds public site keys never takes what the servers and the signed-in users need. No tenant has more slots of a half
+ * than stay free in it, but for its first ({@link Shares}, point 119), so it has at most half of each half, and a few
+ * tenants leave some for the others.
  *
  * <p>The stream of a new question takes no slot, so a question is asked and answered however full the slots are. It reads
  * the log only while its answer is being written, and an instance writes few answers at once ({@code Answers.MAX_RUNNING}),
@@ -53,18 +51,15 @@ final class StreamSlots {
         }
     }
 
-    /** Open streams that count together: whose they are, how many there may be, and what the next one is told then. */
-    private record Count(String whose, int most, String full) {
-    }
-
-    private final int half;
-    private final int quarter;
-    /** The open streams of each count that has any. */
-    private final Map<String, Integer> open = new HashMap<>();
+    /** The streams of each visitor, by its end user's ID. */
+    private final Shares own = new Shares(Long.MAX_VALUE, VISITOR, VISITOR);
+    /** The slots of each half, by the tenant. */
+    private final Shares anonymous;
+    private final Shares known;
 
     StreamSlots(StreamLimit limit) {
-        this.half = limit.max() / 2;
-        this.quarter = limit.max() / 4;
+        this.anonymous = new Shares(limit.max() / 2, limit.max() / 2, 1);
+        this.known = new Shares(limit.max() / 2, limit.max() / 2, 1);
     }
 
     /**
@@ -72,10 +67,10 @@ final class StreamSlots {
      * streams open as it may have gets 429, and nothing is asked.
      */
     <T> T ask(Opener opener, Supplier<T> stream) {
-        return run(opener, switch (opener) {
-            case Opener.Visitor visitor -> List.of(own(visitor));
-            case Opener.Servers servers -> List.of();
-        }, stream);
+        return switch (opener) {
+            case Opener.Visitor visitor -> own(visitor, stream);
+            case Opener.Servers servers -> stream.get();
+        };
     }
 
     /**
@@ -83,66 +78,41 @@ final class StreamSlots {
      * its opener it does not run, and the caller gets 429.
      */
     <T> T follow(Opener opener, Supplier<T> stream) {
-        return run(opener, switch (opener) {
-            case Opener.Visitor visitor when visitor.anonymous() -> List.of(own(visitor),
-                    new Count("anonymous visitors of " + visitor.tenantId(), quarter,
-                            "The tenant's anonymous visitors have as many event streams open on this instance as they may"),
-                    new Count("anonymous visitors", half,
-                            "This instance has as many event streams open for anonymous visitors as it may"));
-            case Opener.Visitor visitor -> List.of(own(visitor), known(visitor), allKnown());
-            case Opener.Servers servers -> List.of(known(servers), allKnown());
-        }, stream);
+        return switch (opener) {
+            case Opener.Visitor visitor when visitor.anonymous() -> own(visitor, () -> slot(anonymous, opener, "anonymous visitors", stream));
+            case Opener.Visitor visitor -> own(visitor, () -> slot(known, opener, "servers and signed-in users", stream));
+            case Opener.Servers servers -> slot(known, opener, "servers and signed-in users", stream);
+        };
     }
 
-    private static Count own(Opener.Visitor visitor) {
-        return new Count("visitor " + visitor.endUserId(), VISITOR,
-                "This end user has as many event streams open as it may have at once");
-    }
-
-    private Count known(Opener opener) {
-        return new Count("servers and signed-in users of " + opener.tenantId(), quarter,
-                "The tenant's servers and signed-in users have as many event streams open on this instance as they may");
-    }
-
-    private Count allKnown() {
-        return new Count("servers and signed-in users", half,
-                "This instance has as many event streams open for servers and signed-in users as it may");
-    }
-
-    /** Runs the stream while it counts in each of these, and gives that back however it ends, a failure included. */
-    private <T> T run(Opener opener, List<Count> counts, Supplier<T> stream) {
-        String full = take(counts);
-        if (full != null) {
-            LOG.info("No stream opens for the tenant {}: {}", opener.tenantId(), full);
-            throw full(full);
+    /** Runs the stream while it counts as one of the visitor's. */
+    private <T> T own(Opener.Visitor visitor, Supplier<T> stream) {
+        if (!own.take(visitor.endUserId(), 1)) {
+            throw full(visitor, "This end user has as many event streams open as it may have at once");
         }
         try {
             return stream.get();
         } finally {
-            giveBack(counts);
+            own.giveBack(visitor.endUserId(), 1);
         }
     }
 
-    /** One more stream in each of these counts, or in none of them when one is full: then what to tell the caller. */
-    private synchronized @Nullable String take(List<Count> counts) {
-        for (Count count : counts) {
-            if (open.getOrDefault(count.whose(), 0) >= count.most()) {
-                return count.full();
-            }
+    /** Runs the stream while it holds one of the slots that are for these. */
+    private <T> T slot(Shares slots, Opener opener, String whose, Supplier<T> stream) {
+        if (!slots.take(opener.tenantId(), 1)) {
+            throw full(opener, slots.held(opener.tenantId()) > 0
+                    ? "The tenant's " + whose + " have as many event streams open on this instance as they may"
+                    : "This instance has as many event streams open for " + whose + " as it may");
         }
-        for (Count count : counts) {
-            open.merge(count.whose(), 1, Integer::sum);
-        }
-        return null;
-    }
-
-    private synchronized void giveBack(List<Count> counts) {
-        for (Count count : counts) {
-            open.computeIfPresent(count.whose(), (whose, streams) -> streams == 1 ? null : streams - 1);
+        try {
+            return stream.get();
+        } finally {
+            slots.giveBack(opener.tenantId(), 1);
         }
     }
 
-    private static ErrorResponseException full(String why) {
+    private static ErrorResponseException full(Opener opener, String why) {
+        LOG.info("No stream opens for the tenant {}: {}", opener.tenantId(), why);
         ErrorResponseException full = new ErrorResponseException(HttpStatus.TOO_MANY_REQUESTS, ProblemDetail.forStatusAndDetail(
                 HttpStatus.TOO_MANY_REQUESTS, why + ", so try again after Retry-After"), null);
         full.getHeaders().set(HttpHeaders.RETRY_AFTER, Long.toString(RETRY_AFTER.toSeconds()));

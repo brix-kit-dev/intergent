@@ -55,9 +55,11 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -65,9 +67,12 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.AfterAll;
@@ -851,13 +856,13 @@ class AnswersTest {
     /**
      * Point 81: eight requests with one key ask for the same answer at the same moment. One starts it, the others learn that
      * it was asked for, and the question is stored once. Each gives back what it took once: afterwards the instance has as
-     * many places as before, so it still takes no more answers than it may.
+     * many places as before, so it still takes no more answers than it may: eight of one tenant's in 16 places (point 119).
      */
     @Test
     void ofManyAsksForOneAnswerOneStartsItAndNoPlaceComesBackTwice() throws Exception {
         int limit = 8;
         CountDownLatch release = new CountDownLatch(1);
-        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, stub(waitingFor(release)), limit, Duration.ofSeconds(5));
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, stub(waitingFor(release)), 2 * limit, Duration.ofSeconds(5));
                 ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
             CyclicBarrier together = new CyclicBarrier(limit);
             List<Future<Start>> asks = new ArrayList<>();
@@ -893,7 +898,7 @@ class AnswersTest {
         int limit = 8;
         CountDownLatch release = new CountDownLatch(1);
         try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, limited(waitingFor(release), DataClass.SENSITIVE, limit),
-                2 * limit, Duration.ofSeconds(5));
+                3 * limit, Duration.ofSeconds(5));
                 ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
             CyclicBarrier together = new CyclicBarrier(limit);
             List<Future<Start>> asks = new ArrayList<>();
@@ -917,10 +922,11 @@ class AnswersTest {
         }
     }
 
+    /** A question that finds no place stores nothing, and the next is answered once there is one: a tenant has two of four. */
     @Test
-    void anInstanceGeneratesAtMostItsLimitAtOnce() throws Exception {
+    void aTenantGeneratesAtMostItsShareOfAnInstanceAtOnce() throws Exception {
         CountDownLatch release = new CountDownLatch(1);
-        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, stub(waitingFor(release)), 2, Duration.ofSeconds(5))) {
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, stub(waitingFor(release)), 4, Duration.ofSeconds(5))) {
             Started first = started(answers.ask(caller, conversation, "One", DataClass.PUBLIC));
             Started second = started(answers.ask(caller, conversation, "Two", DataClass.PUBLIC));
 
@@ -936,25 +942,76 @@ class AnswersTest {
         }
     }
 
+    /**
+     * An instance generates 64 answers at once without another limit. Point 119: of tenants that ask for all they can get,
+     * one after another, each has no more than places stay free, though the first answer of any takes whatever is free.
+     */
     @Test
-    void theDefaultLimitIs64() throws Exception {
+    void aTenantHasNoMoreOfThe64PlacesOfAnInstanceThanStayFree() throws Exception {
         CountDownLatch release = new CountDownLatch(1);
         try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, stub(waitingFor(release)))) {
-            List<Started> running = new ArrayList<>();
-            for (int i = 1; i <= 64; i++) {
-                running.add(started(answers.ask(caller, conversation, "Ask " + i, DataClass.PUBLIC)));
+            List<Integer> each = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                each.add(asksAllItCan(answers));
             }
 
-            // Another tenant, since this one has as many answers under way as the tests let a tenant have.
-            String tenant = provisioning.createTenant("jp1", null);
-            Owner other = new Owner("key_unused", tenant, provisioning.createApplication(tenant, "test", "internal"));
-            String otherConversation = conversations.start(other, endUsers.resolve(other, "user-1"), null).conversationId();
-            assertThat(answers.ask(other, otherConversation, "One too many", DataClass.PUBLIC)).isEqualTo(new Start.Busy());
-
+            assertThat(each).containsExactly(32, 16, 8, 4, 2, 1, 1, 0);
             release.countDown();
-            for (Started started : running) {
-                awaitEnd(started);
+        }
+    }
+
+    /** How many answers a new tenant has under way once the next is refused. */
+    private static int asksAllItCan(Answers answers) {
+        String tenant = provisioning.createTenant("jp1", null);
+        Owner owner = new Owner("key_unused", tenant, provisioning.createApplication(tenant, "test", "internal"));
+        String conversation = conversations.start(owner, endUsers.resolve(owner, "user-1"), null).conversationId();
+        int started = 0;
+        while (answers.ask(owner, conversation, "More", DataClass.PUBLIC) instanceof Started) {
+            started++;
+        }
+        return started;
+    }
+
+    /**
+     * Point 119: on a machine with no thread left, an answer's thread may run all the same, though starting it failed: here
+     * once before the ask has failed, and once after. Either way the answer's place goes back once, and once the ask has
+     * failed, no model is asked.
+     */
+    @Test
+    void anAnswerWhoseThreadRunsThoughItCouldNotStartGivesItsPlaceBackOnce() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        List<String> called = new CopyOnWriteArrayList<>();
+        ModelPort model = (request, output) -> {
+            String question = request.turns().getLast().text();
+            called.add(question);
+            return (List.of("Early", "Late").contains(question) ? writing("Hi") : waitingFor(release)).generate(request, output);
+        };
+        Queue<Consumer<Runnable>> failing = new ArrayDeque<>();
+        ExecutorService threads = new ThreadPoolExecutor(0, 64, 1, TimeUnit.SECONDS, new SynchronousQueue<>()) {
+            @Override
+            public void execute(Runnable answer) {
+                if (failing.isEmpty()) {
+                    super.execute(answer);
+                } else {
+                    failing.remove().accept(answer);
+                    throw new OutOfMemoryError("unable to create native thread");
+                }
             }
+        };
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, stub(model), 4, Duration.ofSeconds(5),
+                Duration.ofSeconds(5), Duration.ofMinutes(5), threads)) {
+            started(answers.ask(caller, conversation, "Under way", DataClass.PUBLIC));
+            failing.add(Runnable::run);
+            assertThatThrownBy(() -> answers.ask(caller, conversation, "Early", DataClass.PUBLIC)).isInstanceOf(OutOfMemoryError.class);
+            List<Runnable> late = new ArrayList<>();
+            failing.add(late::add);
+            assertThatThrownBy(() -> answers.ask(caller, conversation, "Late", DataClass.PUBLIC)).isInstanceOf(OutOfMemoryError.class);
+            late.getFirst().run();
+
+            assertThat(List.of(asksAllItCan(answers), asksAllItCan(answers), asksAllItCan(answers), asksAllItCan(answers)))
+                    .as("of four places, one is taken").containsExactly(1, 1, 1, 0);
+            assertThat(called).contains("Early").doesNotContain("Late");
+            release.countDown();
         }
     }
 
@@ -1002,6 +1059,30 @@ class AnswersTest {
             assertThat(read).containsExactly("find", "First");
             release.countDown();
             awaitEnd(first);
+        }
+    }
+
+    /** Point 100: a question that finds no place once its text is checked, as others took them all meanwhile, stores nothing. */
+    @Test
+    void anInstanceThatFillsUpWhileATextIsCheckedStoresNothingOfTheQuestion() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicReference<Answers> filling = new AtomicReference<>();
+        Checks slow = checking(text -> {
+            if (text.equals("Slow")) {
+                assertThat(List.of(asksAllItCan(filling.get()), asksAllItCan(filling.get()))).containsExactly(1, 1);
+            }
+        });
+        Gateway gateway = new RoutingGateway(Map.of("stub", new RoutingGateway.Model(waitingFor(release), DataClass.SENSITIVE, ModelSpec.Price.FREE)),
+                Map.of(Answers.TASK, new Route(List.of("stub"), Duration.ofSeconds(30), CheckMode.INPUT, TestApi.prompts(List.of("stub")))),
+                slow, new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool), TestApi.budgets(pool),
+                TestApi.TELEMETRY, TestApi.TENANT_CALLS, pool::insideTx);
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, gateway, 2, Duration.ofSeconds(5))) {
+            filling.set(answers);
+
+            assertThat(answers.ask(caller, conversation, "Slow", DataClass.PUBLIC)).isEqualTo(new Start.Busy());
+
+            assertThat(messages.list(caller, conversation)).isEmpty();
+            release.countDown();
         }
     }
 
@@ -1310,9 +1391,9 @@ class AnswersTest {
 
     /**
      * M3-6-3 on the real database and the real gateway: a tenant with as many answers under way as it may have at once,
-     * here one, gets TooManyCalls for its next question before anything is stored, and no model is called. The slot goes
-     * back, so the instance's other slot answers another tenant meanwhile; once the answer under way has ended, the
-     * tenant is answered again.
+     * here one, gets TooManyCalls for its next question before anything is stored, and no model is called. That question
+     * keeps no slot, so the instance's other three answer three more tenants meanwhile; once the answer under way has
+     * ended, the tenant is answered again.
      */
     @Test
     void aTenantWithAsManyAnswersUnderWayAsItMayStoresNothingMore() throws Exception {
@@ -1326,7 +1407,7 @@ class AnswersTest {
         String tenant = provisioning.createTenant("jp1", null);
         Owner other = new Owner("key_unused", tenant, provisioning.createApplication(tenant, "test", "internal"));
         String otherConversation = conversations.start(other, endUsers.resolve(other, "user-1"), null).conversationId();
-        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, limited(model, DataClass.SENSITIVE, 1), 2,
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, limited(model, DataClass.SENSITIVE, 1), 4,
                 Duration.ofSeconds(5))) {
             Started first = started(answers.ask(caller, conversation, "First", DataClass.PUBLIC));
             List<String> stored = rows();
@@ -1334,12 +1415,13 @@ class AnswersTest {
             assertThat(answers.ask(caller, conversation, "Second", DataClass.PUBLIC)).isEqualTo(new Start.TooManyCalls());
             assertThat(rows()).isEqualTo(stored);
             Started others = started(answers.ask(other, otherConversation, "Mine", DataClass.PUBLIC));
+            assertThat(List.of(asksAllItCan(answers), asksAllItCan(answers), asksAllItCan(answers))).containsExactly(1, 1, 0);
             release.countDown();
             awaitEnd(others);
             awaitEnd(first);
             awaitEnd(started(answers.ask(caller, conversation, "Third", DataClass.PUBLIC)));
 
-            assertThat(called).containsExactlyInAnyOrder("First", "Mine", "Third");
+            assertThat(called).containsExactlyInAnyOrder("First", "Mine", "More", "More", "Third");
         }
     }
 
@@ -1722,8 +1804,9 @@ class AnswersTest {
         try (PgPool own = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, ApiRole.POOL_SIZE);
                 Connection migration = TestDatabase.admin(DATABASE)) {
             DatabaseMessages ofTheApi = new DatabaseMessages(own);
+            // In twice as many places, since one tenant does not get them all (point 119).
             try (GeneratingAnswers answers = new GeneratingAnswers(ofTheApi, conversations,
-                    stub(writingOneThenWaiting(firstWritten, locked), own), count, Duration.ofMillis(100))) {
+                    stub(writingOneThenWaiting(firstWritten, locked), own), 2 * count, Duration.ofMillis(100))) {
                 List<Started> started = new ArrayList<>();
                 for (int i = 0; i < count; i++) {
                     String each = conversations.start(caller, endUsers.resolve(caller, "user-1"), null).conversationId();
@@ -1793,8 +1876,9 @@ class AnswersTest {
             return new ModelPort.Completed(new ModelPort.Usage(9, 4));
         };
         try (PgPool own = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, ApiRole.POOL_SIZE);
+                // In twice as many places, since one tenant does not get them all (point 119).
                 GeneratingAnswers answers = new GeneratingAnswers(new DatabaseMessages(own), conversations,
-                        stub(model, own), count, Duration.ofMillis(100));
+                        stub(model, own), 2 * count, Duration.ofMillis(100));
                 Connection migration = TestDatabase.admin(DATABASE)) {
             List<Started> started = new ArrayList<>();
             for (int i = 0; i < count; i++) {

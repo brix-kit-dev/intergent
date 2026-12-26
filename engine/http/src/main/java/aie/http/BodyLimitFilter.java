@@ -226,7 +226,7 @@ class BodyLimitFilter extends OncePerRequestFilter {
         private static final long serialVersionUID = 1L;
 
         TooBusy() {
-            super("This instance holds as many request bodies as it may, so try again after Retry-After");
+            super("This instance has no room for this request's body now, so try again after Retry-After");
         }
 
         @Override
@@ -429,10 +429,8 @@ class BodyLimitFilter extends OncePerRequestFilter {
         }
 
         void giveBack() {
-            if (held > 0) {
-                room.giveBack(holder, held);
-                held = 0;
-            }
+            room.giveBack(holder, held);
+            held = 0;
         }
 
         @Override

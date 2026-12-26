@@ -29,7 +29,8 @@ public record BodyLimits(long room, Duration deadline) {
     public static final BodyLimits DEFAULT = new BodyLimits(32 * MIB, Duration.ofSeconds(10));
 
     public BodyLimits {
-        if (room < 2) {
+        // The smallest part of it that Room tells apart is a 256th.
+        if (room < 256) {
             throw new IllegalArgumentException("Bodies must have room, not " + room + " bytes");
         }
         if (deadline == null || deadline.toMillis() < 2) {

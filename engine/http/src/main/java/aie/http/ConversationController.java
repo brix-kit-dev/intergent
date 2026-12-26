@@ -681,11 +681,14 @@ class ConversationController implements ConversationsApi, StreamsApi {
         }
     }
 
-    /** The instance generates as many answers as it may. Nothing was stored, so the same Idempotency-Key may come back. */
+    /**
+     * The instance has no place for another answer of the tenant ({@code Answers.Start.Busy}). Nothing was stored, so the
+     * same Idempotency-Key may come back.
+     */
     private static ErrorResponseException full() {
         ErrorResponseException full = new ErrorResponseException(HttpStatus.TOO_MANY_REQUESTS, ProblemDetail.forStatusAndDetail(
-                HttpStatus.TOO_MANY_REQUESTS, "This instance answers as many messages as it can, so try again after Retry-After"),
-                null);
+                HttpStatus.TOO_MANY_REQUESTS, "This instance has no place for another answer of the tenant now, so try again after"
+                        + " Retry-After"), null);
         full.getHeaders().set(HttpHeaders.RETRY_AFTER, Long.toString(RETRY_AFTER.toSeconds()));
         return full;
     }

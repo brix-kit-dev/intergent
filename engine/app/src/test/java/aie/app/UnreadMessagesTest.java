@@ -63,7 +63,8 @@ class UnreadMessagesTest {
     private static final int VISITORS = 2 * 1024 * KIB;
     /** Two bytes a character: read alone, it takes {@link #HELD}. */
     private static final String LONG = "a".repeat((HELD + FREE - MESSAGE) / 2);
-    private static final String BUSY = "This instance holds as many messages as it may at once, so try again after Retry-After";
+    private static final String BUSY = "This instance has no room for so much of the tenant's messages now, so try again after Retry-After,"
+            + " or ask for fewer messages at once";
     private static final String PAGE = "https://shop.example.com";
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final TestApi.StandInConversations CONVERSATIONS = new TestApi.StandInConversations();

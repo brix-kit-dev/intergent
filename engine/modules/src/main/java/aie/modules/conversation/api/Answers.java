@@ -18,7 +18,7 @@ public interface Answers {
     /** The task this module asks the gateway to answer. The route table decides which model answers it. */
     String TASK = "customer_chat";
 
-    /** How many answers one instance generates at once, at most. */
+    /** How many answers one instance generates at once, at most; for one tenant no more than places stay free (point 119). */
     int MAX_RUNNING = 64;
 
     /**
@@ -73,7 +73,10 @@ public interface Answers {
         record Started(Asked asked, CompletionStage<Void> ended) implements Start {
         }
 
-        /** This instance already generates as many answers as it may, or it is stopping. Nothing was stored. */
+        /**
+         * This instance has no place for another answer of the tenant: it already generates as many as it may, or the tenant
+         * would have more of them under way than places stay free (point 119), or the instance is stopping. Nothing was stored.
+         */
         record Busy() implements Start {
         }
 

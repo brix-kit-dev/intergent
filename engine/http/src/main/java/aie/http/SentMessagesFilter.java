@@ -39,9 +39,10 @@ import org.springframework.web.filter.OncePerRequestFilter;
 class SentMessagesFilter extends OncePerRequestFilter {
 
     /**
-     * 32 MiB: 16 for servers, 8 of them for one tenant's, and 16 for visitors, 2 of them for one tenant's. The smallest
-     * share has room for 14 pages of 100 short messages, for some 70 pages of 20, for 3 of the pages with the longest
+     * 32 MiB: 16 for servers, 8 of them for one tenant's at most, and 16 for visitors, 2 of them for one tenant's at most.
+     * Those 2 have room for 14 pages of 100 short messages, for some 70 pages of 20, for 3 of the pages with the longest
      * texts, or for 16 of the longest questions, all of them unread; a client that reads its page has it within moments.
+     * While others fill much of a half, a tenant has less of it ({@link Room}).
      */
     static final long ROOM = 32L * 1024 * 1024;
     /**
@@ -63,8 +64,15 @@ class SentMessagesFilter extends OncePerRequestFilter {
 
     private final Room room = new Room(ROOM);
 
-    /** The room a request holds, and whose it is. */
-    private record Held(Room.Holder holder, long bytes) {
+    /** The room a request holds, and whose it is; changed in place, so that a full heap loses none of it. */
+    private static final class Held {
+
+        private final Room.Holder holder;
+        private long bytes;
+
+        Held(Room.Holder holder) {
+            this.holder = holder;
+        }
     }
 
     @Override
@@ -74,8 +82,7 @@ class SentMessagesFilter extends OncePerRequestFilter {
             chain.doFilter(request, response);
         } finally {
             if (request.getAttribute(HELD) instanceof Held held) {
-                request.removeAttribute(HELD);
-                room.giveBack(held.holder(), held.bytes());
+                room.giveBack(held.holder, held.bytes);
             }
         }
     }
@@ -102,18 +109,23 @@ class SentMessagesFilter extends OncePerRequestFilter {
     /** Takes or gives back room, until the request holds what so many bytes take past the first {@link #FREE}. */
     private void hold(HttpServletRequest request, long all) {
         long bytes = Math.max(0, all - FREE);
-        Held before = request.getAttribute(HELD) instanceof Held held ? held : new Held(Room.Holder.of(request), 0);
-        long more = bytes - before.bytes();
+        Held held = (Held) request.getAttribute(HELD);
+        if (held == null) {
+            // Noted before it takes anything, so that whatever it takes is given back.
+            held = new Held(Room.Holder.of(request));
+            request.setAttribute(HELD, held);
+        }
+        long more = bytes - held.bytes;
         if (more < 0) {
-            room.giveBack(before.holder(), -more);
-        } else if (more > 0 && !room.take(before.holder(), more)) {
+            room.giveBack(held.holder, -more);
+        } else if (more > 0 && !room.take(held.holder, more)) {
             ErrorResponseException busy = new ErrorResponseException(HttpStatus.TOO_MANY_REQUESTS, ProblemDetail.forStatusAndDetail(
-                    HttpStatus.TOO_MANY_REQUESTS, "This instance holds as many messages as it may at once, so try again after Retry-After"),
-                    null);
+                    HttpStatus.TOO_MANY_REQUESTS, "This instance has no room for so much of the tenant's messages now, so try again"
+                            + " after Retry-After, or ask for fewer messages at once"), null);
             busy.getHeaders().set(HttpHeaders.RETRY_AFTER, Long.toString(RETRY_AFTER.toSeconds()));
             throw busy;
         }
-        request.setAttribute(HELD, new Held(before.holder(), bytes));
+        held.bytes = bytes;
     }
 
     /** What the holder's messages hold now. */

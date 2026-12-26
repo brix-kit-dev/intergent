@@ -65,7 +65,7 @@ class ApiKeyFilter extends OncePerRequestFilter {
      * The request attribute that holds the tenant of the server key a request was made with, the key's own even when the
      * request acts On-Behalf-Of a lower tenant: whose servers sent it, whose room its body takes (point 92) and whose
      * slots its streams do (point 86). It is not there for a session token. Whose data the request may touch,
-     * {@link #CALLER} says, never this.
+     * {@link #CALLER} says, never this, and whose budget and places its answers take.
      */
     static final String SERVER_TENANT = "aie.http.serverTenant";
 

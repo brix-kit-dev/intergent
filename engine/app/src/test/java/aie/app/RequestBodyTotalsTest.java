@@ -46,7 +46,8 @@ import org.springframework.context.ConfigurableApplicationContext;
  * ends: that is how these tests take room. Here the bodies may hold 1 MiB together. Half of it is the servers', with
  * server keys, and one tenant's servers hold at most half of that. Half is the visitors', with browsers' tokens, and one
  * tenant's visitors hold at most a sixteenth of the room, 64 KiB, as the bodies read before any credential do, which
- * only the trade of a site key for a token is. So a share that is full refuses only bodies past their first 8 KiB.
+ * only the trade of a site key for a token is. Nor does anyone hold more than stays free in its half, but for 4 KiB
+ * (point 119). So a share that is full refuses only bodies past their first 8 KiB.
  */
 @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class RequestBodyTotalsTest {
@@ -63,9 +64,9 @@ class RequestBodyTotalsTest {
     private static final String SERVER = "Authorization: " + TestApi.AUTHORIZATION + "\r\n";
     /** The headers of a trade of the site key, from the page. */
     private static final String FROM_THE_PAGE = "Origin: " + PAGE + "\r\n";
-    /** Eight tenants whose visitors, with a share each, fill the visitors' half of the room. */
-    private static final List<String> EIGHT = List.of("ten_a", "ten_b", "ten_c", "ten_d", "ten_e", "ten_f", "ten_g", "ten_h");
-    private static final String BUSY = "This instance holds as many request bodies as it may, so try again after Retry-After";
+    /** Seven tenants whose visitors, with a share each, leave one share free of the visitors' half of the room. */
+    private static final List<String> SEVEN = List.of("ten_a", "ten_b", "ten_c", "ten_d", "ten_e", "ten_f", "ten_g");
+    private static final String BUSY = "This instance has no room for this request's body now, so try again after Retry-After";
     private static final Pattern STARTED = Pattern.compile("\"message_id\":\"(msg_[^\"]+)\"");
     private static final TestApi.StandInAnswers ANSWERS = new TestApi.StandInAnswers();
     /** Idempotency-Keys whose retry follows an answer, as a retry of a streamed request does (M2-10-2). */
@@ -151,7 +152,7 @@ class RequestBodyTotalsTest {
         awaitServers("ten_lower", 0);
         awaitVisitors("ten_test", 0);
         awaitVisitors("ten_i", 0);
-        for (String tenant : EIGHT) {
+        for (String tenant : SEVEN) {
             awaitVisitors(tenant, 0);
         }
         awaitVisitors(null, 0);
@@ -172,19 +173,20 @@ class RequestBodyTotalsTest {
     }
 
     /**
-     * The visitors of all tenants hold at most half the room, and the servers keep the other half. A visitor's body of
-     * 8 KiB, which takes no room, is read still.
+     * Point 119: tenants whose visitors hold all they may leave some of the visitors' half to the others, half of which the
+     * next one's may have, and the servers' half to the servers. What fills all of it is in RoomTest.
      */
     @Test
-    void theVisitorsHoldHalfTheRoomAtMostTogether() throws IOException {
-        for (String tenant : EIGHT) {
+    void theVisitorsOfAFewTenantsLeaveRoomForTheOthers() throws IOException {
+        for (String tenant : SEVEN) {
             hold(asker(tenant), MESSAGES, FREE + 64 * KIB);
         }
-        for (String tenant : EIGHT) {
+        for (String tenant : SEVEN) {
             awaitVisitors(tenant, 64 * KIB);
         }
 
-        assertBusy(ask(asker("ten_i"), FREE + 1), true);
+        assertBusy(ask(asker("ten_i"), FREE + 32 * KIB + 1), true);
+        assertThat(status(ask(asker("ten_i"), FREE + 32 * KIB))).as("another tenant's visitor").isNotEqualTo(429);
         assertThat(status(ask(asker("ten_i"), FREE))).as("a visitor's body of 8 KiB").isNotEqualTo(429);
         assertThat(status(ask(SERVER, FREE + 64 * KIB))).as("the servers have their half").isNotEqualTo(429);
     }

@@ -256,8 +256,9 @@ class ApiRole {
 
     /**
      * How many model calls one tenant may have under way on the instance at once (M3-6-3): engine.tenant.calls.max, a
-     * whole number from 1 to {@link Answers#MAX_RUNNING}, since an instance never has more under way, or 8 without one.
-     * Anything else refuses startup, by the variable an operator sets.
+     * whole number from 1 to {@link Answers#MAX_RUNNING}, since an instance never has more under way, half of which one
+     * tenant's answers get at most (point 119), or 8 without one. Anything else refuses startup, by the variable an
+     * operator sets.
      */
     static int tenantCalls(RoleSettings settings) {
         return settings.optional(RoleSettings.TENANT_CALLS_MAX).map(value -> {

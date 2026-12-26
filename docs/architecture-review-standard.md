@@ -297,6 +297,7 @@ M4 以后，新的模块做完就加进轮换。
 | | 到模型的连接无声断开以后，下一次调用还会用它吗？要多久才换新的？ |
 | | 一个回答卡住，会不会拖住别的回答的续约？ |
 | | 实例在任何一步被杀，同一个幂等键重试会不会再生成一次？ |
+| | 堆用尽的那一刻，归还名额和内存的那几步会不会也失败？失败以后还补得回来吗？ |
 | | 一条发到一半就停下、或者不读回答的连接，占着哪些线程？这样的连接来几百条，别的请求还跑得动吗？ |
 | 安全、租户和隐私 | 外键、唯一约束和系统函数，会不会绕过行级安全？ |
 | | 在一个事务里，能不能换掉当前租户？ |
@@ -316,6 +317,7 @@ M4 以后，新的模块做完就加进轮换。
 | | 同时在读的请求体，一共能占多少内存？一个慢慢发的请求体，能占多久？额度满了挡住的是谁，谁能用多少代价占满它？ |
 | | 每一种请求，从开始到客户端读完，在内存里留着多少东西，留多久，最多同时有几个？三个数乘起来，会不会超过堆？客户端一直不读呢？ |
 | | 一个访客最多能开几条流？换几个匿名令牌以后呢？名额满了，新的问题还能不能问？ |
+| | 一个实例里共用的东西（回答的名额、流、内存），几个租户一起占得满？占满以后，后来的租户还能做什么？平常的租户会不会因为这个分法被误拒？ |
 
 ## 11. 大厂对照
 
@@ -345,7 +347,7 @@ M4 以后，新的模块做完就加进轮换。
 | 重试 | [Amazon](https://builder.aws.com/content/3EumjoZascWd1oZiEgL8ORlv3qE/timeouts-retries-and-backoff-with-jitter)：每个远程调用都设时限，只在一层重试，加随机等待。[Google](https://sre.google/sre-book/handling-overload/)：一个请求最多试三次，重试占比不超过一成 | 一次提问最坏会变成几次模型调用？ |
 | 熔断 | 同一篇 Amazon 文章说，熔断让系统多了一种难测试的状态 | 熔断打开、试探、恢复，各有没有测过？ |
 | 过载 | [Amazon](https://builder.aws.com/content/3Eun1EEyX6p2e3VYNyRLSJzLuMV/using-load-shedding-to-avoid-overload) 尽早拒绝，不排队。[Google](https://sre.google/sre-book/addressing-cascading-failures/) 把服务压到坏，看它怎么坏 | 满了以后，第一个被拒绝的是谁？多快被拒绝？ |
-| 租户公平 | [Amazon](https://builder.aws.com/content/3Eupj3d2bo4fEvlzYbICMZNhQ3B/fairness-in-multi-tenant-systems) 给每个租户设配额，分几层把关 | 一个租户能不能占满连接、线程或模型名额？ |
+| 租户公平 | [Amazon](https://builder.aws.com/content/3Eupj3d2bo4fEvlzYbICMZNhQ3B/fairness-in-multi-tenant-systems) 给每个租户设配额，分几层把关。[NVIDIA](https://networking-docs.nvidia.com/onyxum/3104408lts/shared+buffers) 的交换机在端口之间分共享缓存：占用小于 α 倍的空闲才能再占，占得越多越先等，另外给每一份留一个最低保证（2026-12-27 核对） | 一个租户能不能占满连接、线程或模型名额？几个租户一起呢？ |
 | 一个 PostgreSQL 主库 | [OpenAI](https://openai.com/index/scaling-postgresql/) 到 2026 年 1 月还是只有一个写入主库。几次严重事故都来自数据库过载。办法是连接池、事务空闲超时、多层限流，改表结构 5 秒做不完就放弃 | 哪条请求会把数据库压垮？迁移会不会长时间锁表？ |
 | 单向门 | [Amazon](https://aws.amazon.com/executive-insights/content/how-amazon-defines-and-operationalizes-a-day-1-culture/)：后果重大又往往不可挽回的决定叫单向门，能退回的叫双向门，双向门直接走 | 第 4.2 节的八个“假如” |
 | 接口演进 | [Stripe](https://stripe.com/blog/api-versioning) 按日期出版本，账户锁定在自己的版本上。[Google](https://google.aip.dev/180)：删字段、改名、换类型、改默认值、改含义都算破坏 | 契约检查能不能发现改了含义？ |

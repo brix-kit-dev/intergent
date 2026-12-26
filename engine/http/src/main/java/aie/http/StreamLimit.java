@@ -8,7 +8,7 @@ package aie.http;
  */
 public record StreamLimit(int max) {
 
-    /** A quarter of these is one tenant's share, so with fewer than these one visitor's five streams would fill it. */
+    /** One tenant's visitors have at most a quarter of these, so with fewer one visitor's five streams would fill that. */
     public static final int LEAST = 24;
     /** So many streams that see nothing new read the log 5,000 times a second already, on 10 connections. */
     public static final int MOST = 1_000;

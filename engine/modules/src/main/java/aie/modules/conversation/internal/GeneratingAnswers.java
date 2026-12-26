@@ -2,6 +2,7 @@ package aie.modules.conversation.internal;
 
 import aie.core.DatabaseBusy;
 import aie.core.LogContext;
+import aie.core.Shares;
 import aie.core.gateway.api.Gateway;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.trust.api.DataClass;
@@ -109,11 +110,14 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
     private final int maxRunning;
     private final Duration drain;
     private final Duration longest;
+    /** The places for answers under way, all of which {@link #close} takes. {@link #shares} says who gets one. */
     private final Semaphore slots;
+    /** The same places by the tenant: none has more than stay free, but for its first (point 119). */
+    private final Shares shares;
     private final Semaphore renewing = new Semaphore(RENEWING, true);
     /** The answers under way, by their message ID. */
     private final Map<String, Answer> running = new ConcurrentHashMap<>();
-    private final ExecutorService threads = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("answer-", 0).factory());
+    private final ExecutorService threads;
     private final ExecutorService renewals = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("lease-", 0).factory());
     /** Starts the renewals, round after round, and waits for none of them. */
     private final ScheduledExecutorService rounds =
@@ -145,6 +149,13 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
     /** With another time that an answer may be under way too, so that a test need not wait 5 minutes for one that hangs. */
     public GeneratingAnswers(Messages messages, Conversations conversations, Gateway gateway, int maxRunning, Duration drain,
             Duration renewal, Duration longest) {
+        this(messages, conversations, gateway, maxRunning, drain, renewal, longest,
+                Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("answer-", 0).factory()));
+    }
+
+    /** With other threads for the answers too, so that a test can have one that does not start. */
+    public GeneratingAnswers(Messages messages, Conversations conversations, Gateway gateway, int maxRunning, Duration drain,
+            Duration renewal, Duration longest, ExecutorService threads) {
         if (maxRunning < 1) {
             throw new IllegalArgumentException("At least one answer must be able to run, not " + maxRunning);
         }
@@ -160,7 +171,9 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
         this.maxRunning = maxRunning;
         this.drain = drain;
         this.longest = longest;
+        this.threads = threads;
         this.slots = new Semaphore(maxRunning);
+        this.shares = new Shares(maxRunning, maxRunning, 1);
         rounds.scheduleWithFixedDelay(this::renewAll, renewal.toNanos(), renewal.toNanos(), TimeUnit.NANOSECONDS);
     }
 
@@ -172,12 +185,13 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
      * (M3-6-2), and its receipt goes with the answer, so the text is checked once
      * (M3-4-1). The receipt holds one of the tenant's places among the calls under way on this instance, taken before the
      * check, so a tenant without a free place stores nothing either (M3-6-3). The instance's slot comes last, so that a text
-     * takes none while it is checked, however long that is (point 100); an instance that has none free says so before it
-     * reads anything, though. Both go back here unless
+     * takes none while it is checked, however long that is (point 100); an instance that has none free for the tenant says
+     * so before it reads anything, though. Both go back here unless
      * the answer's thread has started, whatever came of the ask, an error included (point 83); that thread gives them back
      * when the answer ends. Should the thread not start, as after {@link #close} has given up waiting, the answer stays in
-     * progress until a reader ends it. One that starts while the instance stops is told to stop at once. The class the
-     * check found raises the floor, such as personal for a telephone number (M3-4-2). The storage measures the call's class
+     * progress until a reader ends it; if it runs after all, as it may once a machine that had no thread left has one, it
+     * does nothing (point 119). An answer that starts while the instance stops is told to stop at once. The class the check
+     * found raises the floor, such as personal for a telephone number (M3-4-2). The storage measures the call's class
      * against the gateway's ceiling for the task while it holds the conversation's turn, so a call no model takes stores
      * nothing.
      *
@@ -189,7 +203,7 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
     public Start ask(Owner caller, String conversationId, String text, DataClass floor, String answerId) {
         MDC.put(LogContext.DATA_CLASS, floor.wireName());
         // A full instance says so before it reads anything. It is asked again once the text is checked, as it may fill up.
-        if (closing.get() || slots.availablePermits() == 0) {
+        if (closing.get() || !shares.mayTake(caller.tenantId(), 1)) {
             return new Start.Busy();
         }
         Gateway.Checked question = null;
@@ -214,7 +228,7 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
                     return new Start.TooManyCalls();
                 }
             }
-            slot = slots.tryAcquire();
+            slot = takeSlot(caller.tenantId());
             if (!slot) {
                 return new Start.Busy();
             }
@@ -246,6 +260,8 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
                 threads.execute(() -> generate(answer));
                 started = true;
             } finally {
+                // A thread that could not be started may run all the same, so whoever is first gives back what the answer holds.
+                started = started || !answer.begun.compareAndSet(false, true);
                 if (!started) {
                     running.remove(answer.id());
                 }
@@ -257,10 +273,20 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
                     question.release();
                 }
                 if (slot) {
-                    slots.release();
+                    giveBackSlot(caller.tenantId());
                 }
             }
         }
+    }
+
+    /** Takes one of the instance's slots, unless the tenant may have no more of them now or a closed instance keeps them all. */
+    private boolean takeSlot(String tenantId) {
+        return shares.take(tenantId, 1) && slots.tryAcquire();
+    }
+
+    private void giveBackSlot(String tenantId) {
+        slots.release();
+        shares.giveBack(tenantId, 1);
     }
 
     /**
@@ -271,6 +297,9 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
      * back here (M3-6-3).
      */
     private void generate(Answer answer) {
+        if (!answer.begun.compareAndSet(false, true)) {
+            return;
+        }
         try {
             answer.writer = Thread.currentThread();
             answer.logAs();
@@ -288,7 +317,7 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
         } finally {
             running.remove(answer.id());
             answer.question.release();
-            slots.release();
+            giveBackSlot(answer.caller.tenantId());
             answer.ended.complete(null);
             MDC.clear();
         }
@@ -456,6 +485,8 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
         private final long startedAt = System.nanoTime();
         /** When its last renewal started, by {@link System#nanoTime}, while that one is under way; empty when none is. */
         private final AtomicReference<Long> renewalStarted = new AtomicReference<>();
+        /** Set by the answer's thread as it begins, or by an ask that could not start it: only the first goes on. */
+        private final AtomicBoolean begun = new AtomicBoolean();
         /** The answer's own thread, once it runs. */
         private volatile Thread writer;
         /** Set while the instance stops, so that the model stops at its next look. */

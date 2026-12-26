@@ -46,8 +46,8 @@ import tools.jackson.databind.json.JsonMapper;
  * Points 40 and 86: who may have how many event streams open on an instance at once. A visitor, the end user of a
  * browser's token, has at most 5, whatever they are for. The streams that follow an answer again, resumes and streamed
  * retries, take a slot each, and the instance has 24 here: half of them are the anonymous visitors', and half the
- * servers' and signed-in users', by the tenant whose key or token it is; one tenant has at most half of each half, 6. The
- * stream of a new question takes no slot, since the answers an instance writes at once bound those: it opens however full
+ * servers' and signed-in users', by the tenant whose key or token it is; one tenant has at most half of each half, 6, and
+ * no more than stay free in that half, but for its first (point 119). The stream of a new question takes no slot, since the answers an instance writes at once bound those: it opens however full
  * the slots are. A stream that may not open is 429 with Retry-After and has asked nothing, and a slot comes back however
  * its stream ends. On the real web stack with stand-ins, whose answers stay in progress until a test ends them.
  */
@@ -373,19 +373,26 @@ class StreamLimitTest {
     /**
      * The anonymous visitors of all tenants together follow answers in half the slots at most, so that public site keys,
      * which let anyone be one, never take what the servers and the signed-in users need; and a visitor still asks new
-     * questions then.
+     * questions then. Point 119: a few tenants whose visitors open all the streams they can, one after another, leave some
+     * for the next.
      */
     @Test
-    void theAnonymousVisitorsTakeHalfTheSlotsAtMostTogether() throws Exception {
-        followsTimes(5, visitor("ten_test", "eu_1"));
-        followsTimes(1, visitor("ten_test", "eu_2"));
-        followsTimes(5, visitor("ten_a", "eu_3"));
-        followsTimes(1, visitor("ten_a", "eu_4"));
+    void theAnonymousVisitorsTakeHalfTheSlotsAtMostAndAFewTenantsLessThanThat() throws Exception {
+        List<Integer> each = new ArrayList<>();
+        for (String tenant : List.of("ten_a", "ten_b", "ten_c", "ten_d", "ten_e", "ten_f")) {
+            int streams = 0;
+            for (int visitor = 1; opensAnother(visitor(tenant, "eu_" + tenant.substring("ten_".length()) + visitor)); visitor++) {
+                streams++;
+            }
+            each.add(streams);
+        }
+        assertThat(each).containsExactly(SHARE, 3, 1, 1, 1, 0);
 
-        Caller other = visitor("ten_b", "eu_5");
+        Caller other = visitor("ten_f", "eu_5");
         assertFull(follow(running(other)), ALL_ANONYMOUS_FULL);
+        assertFull(follow(running(visitor("ten_b", "eu_6"))), ANONYMOUS_FULL);
         asks(other);
-        follows(signedIn("ten_b", "eu_6"));
+        follows(signedIn("ten_b", "eu_7"));
         follows(server("ten_b"));
     }
 
@@ -415,12 +422,30 @@ class StreamLimitTest {
     @Test
     void theServersAndSignedInUsersTakeHalfTheSlotsAtMostTogether() throws Exception {
         followsTimes(SHARE, server());
-        followsTimes(SHARE, server("ten_a"));
+        followsTimes(3, server("ten_a"));
+        assertFull(follow(running(server("ten_a"))), KNOWN_FULL);
+        for (String tenant : List.of("ten_c", "ten_d", "ten_e")) {
+            follows(signedIn(tenant, "eu_3"));
+        }
 
         assertFull(follow(running(server("ten_b"))), ALL_KNOWN_FULL);
         assertFull(follow(running(signedIn("ten_b", "eu_1"))), ALL_KNOWN_FULL);
         asks(server("ten_b"));
         follows(visitor("ten_b", "eu_2"));
+    }
+
+    /** Whether a caller could follow one more answer. */
+    private boolean opensAnother(Caller caller) throws Exception {
+        Running answer = running(caller);
+        HttpResponse<InputStream> response = send(follow(answer));
+        if (response.statusCode() != 200) {
+            response.body().close();
+            return false;
+        }
+        BufferedReader body = reader(response);
+        assertThat(started(body)).isEqualTo(answer.answerId());
+        opened.add(new OpenStream(answer, body));
+        return true;
     }
 
     /**
