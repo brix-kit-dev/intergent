@@ -23,7 +23,6 @@ import com.openai.models.chat.completions.ChatCompletionCreateParams;
 import com.openai.models.chat.completions.ChatCompletionStreamOptions;
 import com.openai.models.completions.CompletionUsage;
 import com.openai.models.models.ModelListParams;
-import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.ConnectException;
 import java.net.NoRouteToHostException;
@@ -40,6 +39,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.locks.LockSupport;
+import okhttp3.Dispatcher;
 
 /**
  * A model behind an OpenAI-compatible chat completions API (blueprint 8.5), called through OpenAI's own Java library,
@@ -56,12 +56,14 @@ import java.util.concurrent.locks.LockSupport;
  *   <li><b>Time:</b> the request's timeout bounds the whole call, here and in the library, also while the call waits in
  *       the library's line, as the library sends at most 64 requests of one adapter at once. The library never retries,
  *       since only the gateway does (blueprint 8.6). Only OkHttp, under it, sends a request once more at once when a 503
- *       says Retry-After: 0, and nothing outside OkHttp can turn that off.
+ *       says Retry-After: 0.
  *   <li><b>Failures:</b> by status code, the service's error code and the exception, into the port's kinds. A 401, a
  *       402 or a 403 is a key the service would not take, and so is a 429 that says the money behind the key has run
  *       out (point 53-5-2): the prepaid credits, a monthly spend limit of the organization, the project or the key, or
- *       the usage limit OpenAI gives the organization, none of which a retry gets past. A reason names the status, the
- *       codes and the exception's classes, never the service's message, which may quote the key.
+ *       the usage limit OpenAI gives the organization, none of which a retry gets past. A redirect is not followed,
+ *       since it would send the whole conversation elsewhere (point 69): it is a request the service would not take. A
+ *       reason names the status, the codes and the exception's classes, never the service's message, which may quote the
+ *       key.
  *   <li><b>Usage:</b> what the service counted, from the stream's last chunk. A call stopped or broken before that chunk
  *       has none, so it gets an estimate that would rather be high than low: the text received as the output, counted as
  *       the input is and each piece a token at least (point 106); and the characters of the prompt and the turns as the
@@ -72,9 +74,7 @@ import java.util.concurrent.locks.LockSupport;
  * It also checks the keys that applications bring (point 53-4). A check asks the API for its list of models with the
  * key as the bearer token and no other key: the platform's goes only with the calls that have none of their own. It has
  * an OkHttp client of its own, synchronous, so OkHttp's call timeout bounds each check whole. A 401 or a 403 refuses the
- * key; anything else is no answer about it. The library follows a redirect, and has no switch for it; OkHttp sends the
- * key on only to the same host, port and scheme. So a check takes no answer that came after a redirect, or after OkHttp
- * sent the request again of its own accord: that is no answer about the key either.
+ * key; anything else is no answer about it, a redirect too, which is not followed.
  *
  * <p>A call may go with a key of its own instead of the platform's, an application's (point 53-5-2, ADR-0002). It goes
  * through a copy of a client of the library that never had the platform's key, a copy that takes the call's key as the
@@ -170,7 +170,7 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
      * taking it closes nothing.
      */
     private final OpenAIClient keyless;
-    /** The checks' client, on an OkHttp client of its own that takes no answer after a redirect. */
+    /** The checks' client, on an OkHttp client of its own. */
     private final OpenAIClient checker;
 
     /**
@@ -203,31 +203,16 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
         this.name = nameIn(id);
         this.options = options;
         String address = checked(baseUrl);
-        OkHttpClient http = OkHttpClient.builder()
-                .dispatcherExecutorService(Executors.newCachedThreadPool(
-                        Thread.ofPlatform().daemon().name("openai-call-", 0).factory()))
-                .build();
         // The library starts a timer thread for the options of each client that is given none, which waits for retries,
         // and no client here retries; and it wraps the HTTP client it is given in one that closes it once nothing holds
         // the wrapper. A copy of the options shares the timer, the executor and the wrapper, so the platform's client
         // is a copy of the keyless one, and the checks' client takes the same timer: the adapter holds one thread of it.
-        ClientOptions shared = options(new StoppableHttpClient(http), address).apiKey(NO_KEY_OF_ITS_OWN).build();
+        ClientOptions shared = options(new StoppableHttpClient(http("openai-call-")), address).apiKey(NO_KEY_OF_ITS_OWN)
+                .build();
         this.keyless = new OpenAIClientImpl(shared);
         this.client = apiKey.isPresent() ? new OpenAIClientImpl(shared.toBuilder().apiKey(apiKey.get()).build()) : null;
-        OkHttpClient checking = OkHttpClient.builder()
-                .addInterceptor(chain -> {
-                    okhttp3.Response answer = chain.proceed(chain.request());
-                    if (answer.priorResponse() != null) {
-                        answer.close();
-                        throw new SentAgain();
-                    }
-                    return answer;
-                })
-                .dispatcherExecutorService(Executors.newCachedThreadPool(
-                        Thread.ofPlatform().daemon().name("openai-check-", 0).factory()))
-                .build();
-        this.checker = new OpenAIClientImpl(options(checking, address).apiKey(NO_KEY_OF_ITS_OWN).sleeper(shared.sleeper())
-                .build());
+        this.checker = new OpenAIClientImpl(options(http("openai-check-"), address).apiKey(NO_KEY_OF_ITS_OWN)
+                .sleeper(shared.sleeper()).build());
         warmUp();
     }
 
@@ -264,12 +249,9 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
             if (status == UNAUTHORIZED || status == FORBIDDEN) {
                 return new KeyRefused(reason);
             }
-            return new KeyUnchecked(reason, retryAfter(refused.headers().values("retry-after")));
+            return new KeyUnchecked(reason + (status >= 300 && status < 400 ? ", a redirect, which a check does not follow"
+                    : ""), retryAfter(refused.headers().values("retry-after")));
         } catch (OpenAIException failed) {
-            if (causedBy(failed, SentAgain.class)) {
-                return new KeyUnchecked("The service redirected the check, or OkHttp sent it again of its own accord, which"
-                        + " a check does not take", null);
-            }
             // The time can run out while the library reads the answer, which it then calls unreadable: the causes tell.
             if (causedBy(failed, InterruptedIOException.class)) {
                 return new KeyUnchecked("No answer within " + timeout + ": " + classes(failed), null);
@@ -302,6 +284,24 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
         }
     }
 
+    /**
+     * An HTTP client for the library, on daemon threads of its own named so, that follows no redirect: one would send the
+     * whole conversation to an address this adapter was never given (point 69). The builder of the library's own client
+     * keeps its switch for that to itself, so the OkHttp client under it is built here, with the library's other choices:
+     * OkHttp does not send a request again when the connection fails, and may send as many at once to one host as to all.
+     * The library marks its constructor for such a client as internal, so a new version of it may not compile here.
+     */
+    private static OkHttpClient http(String threads) {
+        Dispatcher dispatcher = new Dispatcher(Executors.newCachedThreadPool(
+                Thread.ofPlatform().daemon().name(threads, 0).factory()));
+        dispatcher.setMaxRequestsPerHost(dispatcher.getMaxRequests());
+        return new OkHttpClient(new okhttp3.OkHttpClient.Builder()
+                .followRedirects(false)
+                .retryOnConnectionFailure(false)
+                .dispatcher(dispatcher)
+                .build());
+    }
+
     /** The options both clients share: the address, no retries, no log and nothing about this machine. */
     private static ClientOptions.Builder options(HttpClient http, String address) {
         return ClientOptions.builder()
@@ -330,14 +330,6 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
         }
         String value = values.getFirst().trim();
         return value.matches("\\d{1,9}") ? Duration.ofSeconds(Long.parseLong(value)) : null;
-    }
-
-    /** A check's request that OkHttp sent again, after a redirect or a status it retries, before the check saw it. */
-    private static final class SentAgain extends IOException {
-
-        SentAgain() {
-            super("The request was sent again");
-        }
     }
 
     private static String nameIn(String id) {
@@ -477,7 +469,7 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
      * The kind of a status the service answered with, by the status and the service's error code or type. A 401, a 402
      * or a 403 is a key the service would not take (point 53-5-2), and so is a 429 that says the money behind the key has
      * run out: no call with the key goes through before someone sees to its account, or the limit resets. Any other 429
-     * is a rate limit.
+     * is a rate limit. A redirect is a request the service would not take here (point 69).
      */
     static Failed.Kind kind(int status, String code, String type) {
         if (status == TOO_MANY_REQUESTS) {
@@ -487,7 +479,7 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
         if (status == UNAUTHORIZED || status == PAYMENT_REQUIRED || status == FORBIDDEN) {
             return Failed.Kind.KEY_REFUSED;
         }
-        if (status >= 400 && status < 500 && status != REQUEST_TIMEOUT) {
+        if (status >= 300 && status < 500 && status != REQUEST_TIMEOUT) {
             return Failed.Kind.REJECTED;
         }
         return Failed.Kind.MODEL_ERROR;
@@ -752,9 +744,10 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
                 return failed(Failed.Kind.MODEL_ERROR, "The service sent an error in the answer: " + codes(inStream), true);
             }
             if (failure instanceof OpenAIServiceException refused) {
-                return failed(kind(refused.statusCode(), refused.code().orElse(null), refused.type().orElse(null)),
-                        "The service answered " + refused.statusCode() + " " + codes(refused), false,
-                        refused.statusCode());
+                int status = refused.statusCode();
+                return failed(kind(status, refused.code().orElse(null), refused.type().orElse(null)),
+                        "The service answered " + status + " " + codes(refused) + (status >= 300 && status < 400
+                                ? ", a redirect, which this adapter does not follow" : ""), false, status);
             }
             if (failure instanceof OpenAIInvalidDataException unreadable) {
                 return failed(Failed.Kind.MODEL_ERROR, "The service sent what the library cannot read: " + classes(unreadable),

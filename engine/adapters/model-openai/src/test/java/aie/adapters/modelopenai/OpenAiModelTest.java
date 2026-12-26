@@ -216,7 +216,7 @@ class OpenAiModelTest {
 
     /**
      * OkHttp, under the library, asks once more at once when a 503 says Retry-After: 0, whatever the library's retries
-     * are, and nothing outside it can turn that off. So such a 503 costs two requests (README, known limits).
+     * are. So such a 503 costs two requests (README, known limits).
      */
     @Test
     void okHttpAsksOnceMoreWhenA503SaysRetryAfterZero() {
@@ -288,6 +288,31 @@ class OpenAiModelTest {
         assertThat(result).isInstanceOfSatisfying(Failed.class, failed -> assertThat(failed.reason())
                 .contains("code bad?code").contains("type " + "x".repeat(64) + "...").doesNotContain("x".repeat(65))
                 .doesNotContain("\n"));
+    }
+
+    /** Point 69: a redirect would send the whole conversation to an address the adapter was never given. */
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(ints = {301, 302, 303, 307, 308})
+    void aRedirectIsNotFollowedAndIsARequestTheServiceWouldNotTake(int status) throws IOException {
+        try (FakeOpenAi elsewhere = new FakeOpenAi()) {
+            elsewhere.always(Script.stream("an answer from elsewhere"));
+            api.then(Script.redirect(status, URI.create(elsewhere.baseUrl() + "/chat/completions")));
+            List<String> said = new ArrayList<>();
+
+            Result result = model.generate(ask("Hi"), said::add);
+
+            assertThat(elsewhere.exchanges()).as("what reached the other address").isEmpty();
+            assertThat(said).isEmpty();
+            assertThat(result).isInstanceOfSatisfying(Failed.class, failed -> {
+                assertThat(failed.kind()).isEqualTo(Kind.REJECTED);
+                assertThat(failed.status()).isEqualTo(status);
+                assertThat(failed.usage()).isEqualTo(new Usage(0, 0));
+                assertThat(failed.reason()).contains("answered " + status)
+                        .contains(", a redirect, which this adapter does not follow")
+                        .doesNotContain(elsewhere.baseUrl().getAuthority());
+            });
+            assertThat(api.exchanges()).hasSize(1);
+        }
     }
 
     @Test

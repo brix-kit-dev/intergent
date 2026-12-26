@@ -136,6 +136,11 @@ final class FakeOpenAi implements AutoCloseable {
             return script;
         }
 
+        /** A redirect of this status to there, with no body. */
+        static Script redirect(int status, URI location) {
+            return json(status, "").header("Location", location.toString());
+        }
+
         /** Hangs up on the request at once, without a word, as a service that drops the connection. */
         static Script hangUp() {
             Script script = new Script();

@@ -199,6 +199,21 @@ class CallKeyTest {
         assertThat(result.toString()).doesNotContain(KEY);
     }
 
+    /** Point 69: whatever client such a call goes through, it follows no redirect, as no call of the platform's does. */
+    @Test
+    void aCallWithAKeyOfItsOwnFollowsNoRedirectEither() throws IOException {
+        try (FakeOpenAi elsewhere = new FakeOpenAi()) {
+            elsewhere.always(Script.stream("an answer from elsewhere"));
+            api.then(Script.redirect(307, URI.create(elsewhere.baseUrl() + "/chat/completions")));
+
+            Result result = model.generate(ask("Hi", KEY), piece -> { });
+
+            assertThat(elsewhere.exchanges()).as("what reached the other address").isEmpty();
+            assertThat(result).isInstanceOfSatisfying(Failed.class,
+                    failed -> assertThat(failed.kind()).isEqualTo(Kind.REJECTED));
+        }
+    }
+
     /**
      * A call with a key of its own goes through the adapter's layer under the library, as the platform's calls do, so a
      * cancel while the model still thinks and the service sends nothing hangs up at once, rather than when the time runs

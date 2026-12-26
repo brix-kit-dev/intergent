@@ -52,8 +52,6 @@ class KeyCheckTest {
     private static final String SLEEPER = "DefaultSleeper";
     /** What the checks' client holds in place of a key of its own, which no request may carry. */
     private static final String NO_KEY_OF_ITS_OWN = "no-key-of-its-own";
-    private static final String REDIRECTED = "The service redirected the check, or OkHttp sent it again of its own accord,"
-            + " which a check does not take";
 
     private FakeOpenAi api;
     private OpenAiModel model;
@@ -169,44 +167,22 @@ class KeyCheckTest {
                 "The service answered " + status + " (code none, type " + type + ", param none)", null));
     }
 
-    /**
-     * The library follows a redirect, but OkHttp sends the key on only to the same host, port and scheme, and the check
-     * takes no answer from elsewhere.
-     */
+    /** Point 69: a check follows no redirect, neither to another address nor within the service, and takes no answer there. */
     @ParameterizedTest
     @ValueSource(ints = {301, 302, 303, 307, 308})
-    void aRedirectElsewhereGetsNoKeyAndNoAnswerAboutIt(int status) throws Exception {
+    void aRedirectIsNotFollowedAndIsNoAnswerAboutTheKey(int status) throws Exception {
         try (FakeOpenAi elsewhere = new FakeOpenAi()) {
             elsewhere.always(Script.json(200, MODELS));
-            api.then(Script.json(status, "").header("Location", elsewhere.baseUrl() + "/models"));
+            for (URI to : List.of(URI.create(elsewhere.baseUrl() + "/models"), URI.create("/v1/models?moved=yes"))) {
+                api.then(Script.redirect(status, to));
 
-            assertThat(model.checkKey(KEY, WAIT)).isEqualTo(new KeyUnchecked(REDIRECTED, null));
+                assertThat(model.checkKey(KEY, WAIT)).as(to.toString()).isEqualTo(new KeyUnchecked("The service answered "
+                        + status + " (code none, type none, param none), a redirect, which a check does not follow", null));
+            }
 
-            assertThat(api.exchanges()).hasSize(1);
-            Exchange there = elsewhere.exchange(0, WAIT);
-            assertThat(there.headers).doesNotContainKey("authorization");
-            assertThat(there.headers.values().stream().flatMap(List::stream)).noneMatch(value -> value.contains(KEY));
+            assertThat(elsewhere.exchanges()).as("what reached the other address").isEmpty();
+            assertThat(api.exchanges()).as("one request for each check").hasSize(2);
         }
-    }
-
-    @Test
-    void aRedirectToTheSameServiceTakesTheKeyThereButGivesNoAnswerAboutIt() throws Exception {
-        api.then(Script.json(307, "").header("Location", "/v1/models?moved=yes")).then(Script.json(200, MODELS));
-
-        assertThat(model.checkKey(KEY, WAIT)).isEqualTo(new KeyUnchecked(REDIRECTED, null));
-
-        assertThat(api.exchange(1, WAIT).path).isEqualTo("/v1/models?moved=yes");
-        assertThat(api.exchange(1, WAIT).headers.get("authorization")).containsExactly("Bearer " + KEY);
-    }
-
-    /** OkHttp sends a request again of its own accord after a 503 that asks to wait no time (candidate 58). */
-    @Test
-    void anAnswerToARequestOkHttpSentAgainIsNoAnswerAboutTheKey() throws Exception {
-        api.then(Script.json(503, error(null, "server_error")).header("retry-after", "0")).then(Script.json(200, MODELS));
-
-        assertThat(model.checkKey(KEY, WAIT)).isEqualTo(new KeyUnchecked(REDIRECTED, null));
-
-        assertThat(api.exchange(1, WAIT).headers.get("authorization")).containsExactly("Bearer " + KEY);
     }
 
     @Test
