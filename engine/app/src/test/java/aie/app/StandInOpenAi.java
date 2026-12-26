@@ -26,6 +26,9 @@ final class StandInOpenAi implements AutoCloseable {
     /** What it answers, piece by piece: one sentence. */
     static final List<String> PIECES = List.of("Hello", " there.");
     static final long INPUT_TOKENS = 60;
+    /** Those of the input that it says it read from its cache, and those it wrote there (point 137). */
+    static final long CACHE_READ = 20;
+    static final long CACHE_WRITTEN = 30;
     static final long OUTPUT_TOKENS = 3;
 
     /** One request as the stand-in got it. */
@@ -95,7 +98,8 @@ final class StandInOpenAi implements AutoCloseable {
                 event(out, chunk("{}", "\"stop\""));
                 event(out, "{\"id\":\"chatcmpl-stand-in\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\","
                         + "\"choices\":[],\"usage\":{\"prompt_tokens\":" + INPUT_TOKENS + ",\"completion_tokens\":" + OUTPUT_TOKENS
-                        + ",\"total_tokens\":" + (INPUT_TOKENS + OUTPUT_TOKENS) + "}}");
+                        + ",\"total_tokens\":" + (INPUT_TOKENS + OUTPUT_TOKENS) + ",\"prompt_tokens_details\":{\"cached_tokens\":"
+                        + CACHE_READ + ",\"cache_write_tokens\":" + CACHE_WRITTEN + "}}}");
                 event(out, "[DONE]");
             }
         });

@@ -50,6 +50,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -124,6 +125,44 @@ class OpenAiModelTest {
 
         assertThat(said).containsExactly("こんにちは", "、", "world");
         assertThat(result).isEqualTo(new Completed(new Usage(25, 3)));
+    }
+
+    /**
+     * Point 137: OpenAI keeps a long input in its cache unasked, and tells how much of an input it read from there and how
+     * much it wrote, which have prices of their own. A service that tells of no cache used none, and one that tells of more
+     * than the whole input is held to it, so that no call costs less than nothing.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"cached_tokens":4000,"cache_write_tokens":7000,"audio_tokens":0}   | 4000  | 7000
+            {"cached_tokens":4000}                                              | 4000  | 0
+            {"cache_write_tokens":7000}                                         | 0     | 7000
+            {}                                                                  | 0     | 0
+            null                                                                | 0     | 0
+            {"cached_tokens":4000,"cache_write_tokens":9000}                    | 4000  | 8000
+            {"cached_tokens":13000,"cache_write_tokens":7000}                   | 12000 | 0
+            {"cached_tokens":-1,"cache_write_tokens":-1}                        | 0     | 0
+            """)
+    void theInputThatTheServiceReadFromItsCacheOrWroteToItIsToldApart(String details, long read, long written) {
+        api.then(Script.stream("1").usage(12_000, 1).inputDetails(details));
+
+        assertThat(model.generate(ask("Hi"), piece -> { })).isEqualTo(new Completed(new Usage(12_000, 1, read, written)));
+    }
+
+    /**
+     * Point 137: the counts of a service that tells one below zero, or one that is no number, are as none, so that the call
+     * ends with its answer and an estimate, as one whose service tells no usage does.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            -1    | 1  | null
+            25    | -1 | null
+            12000 | 1  | {"cached_tokens":"many"}
+            """)
+    void countsThatCannotBeLeaveAnEstimate(long input, long output, String details) {
+        api.then(Script.stream("1", "2").usage(input, output).inputDetails(details));
+
+        assertThat(model.generate(ask("Hi"), piece -> { })).isEqualTo(new Completed(new Usage(estimated("Hi"), 2)));
     }
 
     /** The adapter asks for one choice, so another one a service sends is not part of the answer. */

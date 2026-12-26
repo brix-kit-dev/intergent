@@ -1812,6 +1812,25 @@ class RoutingGatewayTest {
     }
 
     /**
+     * Point 137: the input that a model's service read from its cache, or wrote to it, costs its own price, while its
+     * tokens count as the others do. Before the call nobody knows of either, so the estimate has the plain price.
+     */
+    @Test
+    void theInputThatAServiceCachedIsMeteredAtItsOwnPrice() {
+        ModelSpec.Price cached = new ModelSpec.Price(new BigDecimal("3"), new BigDecimal("15"), new BigDecimal("0.3"),
+                new BigDecimal("3.75"), null);
+        Gateway gateway = new RoutingGateway(Map.of("m", new RoutingGateway.Model(
+                        (request, output) -> new ModelPort.Completed(new ModelPort.Usage(12_000, 10, 4000, 7000)), DataClass.SENSITIVE, cached)),
+                Map.of("chat", route("m")), PASSING, audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Completed(new Usage(12_000, 10)));
+
+        assertThat(metered).extracting(Metering.Use::inputTokens, Metering.Use::outputTokens).containsExactly(tuple(12_000L, 10L));
+        assertThat(metered.getFirst().cost()).isEqualByComparingTo("0.0306");
+        assertThat(begun.getFirst().cost()).as("21 tokens at 3 dollars a million").isEqualByComparingTo("0.000063");
+    }
+
+    /**
      * Point 120: a call counts from before its model is asked, with an estimate of its input at the model's price, for
      * whoever pays, so that it counts even if its end is never recorded. Each further call of an answer has one of its own.
      */

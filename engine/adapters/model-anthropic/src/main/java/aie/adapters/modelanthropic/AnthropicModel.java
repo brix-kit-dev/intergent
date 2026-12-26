@@ -808,7 +808,7 @@ public final class AnthropicModel implements ModelPort, ModelPort.KeyChecker, Au
             long input = inputTokens != null ? inputTokens + cacheWrites + cacheReads
                     : reached ? estimatedInput(request.instructions(), request.turns()) : 0;
             long output = outputTokens != null ? outputTokens : Math.max(tokensRead, outputTokensAtStart);
-            return new Usage(input, output);
+            return new Usage(input, output, cacheReads, cacheWrites);
         }
     }
 

@@ -263,7 +263,7 @@ class ModelsTest {
             });
             assertThat(metered).singleElement().satisfies(use -> {
                 assertThat(use.model()).isEqualTo(GPT);
-                assertThat(use.cost()).isEqualByComparingTo("0.0000075");
+                assertThat(use.cost()).as("each part of the input at its own price (point 137)").isEqualByComparingTo("0.00000645");
             });
             assertThat(claude.received()).isEmpty();
         }
@@ -374,7 +374,7 @@ class ModelsTest {
                     .containsExactly(tuple(GPT, 0L, 0L), tuple(CLAUDE, 0L, 0L),
                             tuple(GPT_FALLBACK, StandInOpenAi.INPUT_TOKENS, StandInOpenAi.OUTPUT_TOKENS));
             assertThat(metered.get(1).cost()).isEqualByComparingTo("0");
-            assertThat(metered.get(2).cost()).isEqualByComparingTo("0.0000156");
+            assertThat(metered.get(2).cost()).isEqualByComparingTo("0.0000135");
         }
     }
 
@@ -734,7 +734,7 @@ class ModelsTest {
             assertThat(checker.generate(new ModelPort.Request(model, "Be brief.", List.of(new ModelPort.Turn(ModelPort.Role.USER,
                     "Hi")), Duration.ofSeconds(5), () -> false, null, ModelPort.ApiKey.of(key)), piece -> { }))
                     .isEqualTo(new ModelPort.Completed(new ModelPort.Usage(StandInOpenAi.INPUT_TOKENS,
-                            StandInOpenAi.OUTPUT_TOKENS)));
+                            StandInOpenAi.OUTPUT_TOKENS, StandInOpenAi.CACHE_READ, StandInOpenAi.CACHE_WRITTEN)));
             assertThat(api.received()).extracting(StandInOpenAi.Received::method, StandInOpenAi.Received::path,
                     StandInOpenAi.Received::authorization).containsExactly(tuple("POST", "/v1/chat/completions", "Bearer " + key));
             JsonNode body = JsonMapper.builder().build().readTree(api.received().getLast().body());

@@ -79,10 +79,16 @@ final class RegionPacks {
     private static final String PAID_BY = "paid_by";
     private static final List<String> ALL_MODEL_FIELDS = Stream.concat(MODEL_FIELDS.stream(), Stream.of(OPTIONS, PAID_BY)).toList();
     private static final List<String> PRICE_FIELDS = List.of("input", "output");
+    /**
+     * Fields a price may leave out, as then they cost what any input does: input that the provider had in its cache, and
+     * input that it put there (point 137).
+     */
+    private static final String CACHE_READ = "cache_read";
+    private static final String CACHE_WRITE = "cache_write";
     /** A field a price may leave out: what a call costs instead whose input is longer than so many tokens (point 121). */
     private static final String ABOVE = "above";
-    private static final List<String> ALL_PRICE_FIELDS = Stream.concat(PRICE_FIELDS.stream(), Stream.of(ABOVE)).toList();
-    private static final List<String> ABOVE_FIELDS = Stream.concat(Stream.of("input_tokens"), PRICE_FIELDS.stream()).toList();
+    private static final List<String> ALL_PRICE_FIELDS = Stream.concat(PRICE_FIELDS.stream(),
+            Stream.of(CACHE_READ, CACHE_WRITE, ABOVE)).toList();
     /** The shortest silence a route may allow, in seconds: V-4's models took up to 1.7 to their first piece (point 84). */
     private static final int LEAST_SILENCE = 5;
     private static final List<String> ROUTE_FIELDS = List.of("models", "timeout_seconds", "silence_seconds", "checks",
@@ -419,19 +425,27 @@ final class RegionPacks {
     private static ModelSpec.Price price(Object value, String what) {
         Map<String, Object> price = map(value, what + ": price");
         fields(price, ALL_PRICE_FIELDS, PRICE_FIELDS, what + ": price");
-        return new ModelSpec.Price(number(price.get("input"), what + ": price input"),
-                number(price.get("output"), what + ": price output"), price.containsKey(ABOVE) ? above(price.get(ABOVE), what) : null);
+        return price(price, what + ": price", price.containsKey(ABOVE) ? above(price, what) : null);
     }
 
-    private static ModelSpec.Price.Above above(Object value, String what) {
+    /** What a long input costs, which names each price that the usual one names, so that none is left out unseen. */
+    private static ModelSpec.Price.Above above(Map<String, Object> price, String what) {
         String where = what + ": price above";
-        Map<String, Object> above = map(value, where);
-        fields(above, ABOVE_FIELDS, ABOVE_FIELDS, where);
+        Map<String, Object> above = map(price.get(ABOVE), where);
+        List<String> needed = Stream.concat(Stream.of("input_tokens"), price.keySet().stream().filter(key -> !key.equals(ABOVE)))
+                .toList();
+        fields(above, needed, needed, where);
         if (!(above.get("input_tokens") instanceof Integer inputTokens) || inputTokens < 1) {
             throw new IllegalArgumentException(where + ": input_tokens must be a whole number above zero, not " + above.get("input_tokens"));
         }
-        return new ModelSpec.Price.Above(inputTokens, new ModelSpec.Price(number(above.get("input"), where + " input"),
-                number(above.get("output"), where + " output")));
+        return new ModelSpec.Price.Above(inputTokens, price(above, where, null));
+    }
+
+    private static ModelSpec.Price price(Map<String, Object> price, String what, ModelSpec.Price.Above above) {
+        BigDecimal input = number(price.get("input"), what + " input");
+        return new ModelSpec.Price(input, number(price.get("output"), what + " output"),
+                price.containsKey(CACHE_READ) ? number(price.get(CACHE_READ), what + " " + CACHE_READ) : input,
+                price.containsKey(CACHE_WRITE) ? number(price.get(CACHE_WRITE), what + " " + CACHE_WRITE) : input, above);
     }
 
     /** Refuses a field that is not allowed, and one that is required but missing. */

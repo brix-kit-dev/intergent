@@ -105,6 +105,7 @@ final class FakeOpenAi implements AutoCloseable {
         private String errorEvent;
         private String finish = "stop";
         private long[] usage;
+        private String details = "";
         private String rawChunk;
 
         /** A stream of these pieces, ending as stop, with no usage unless asked for. */
@@ -193,6 +194,12 @@ final class FakeOpenAi implements AutoCloseable {
             return this;
         }
 
+        /** Tells these details of the usage's input too, as they are, such as what the service's cache held of it. */
+        Script inputDetails(String json) {
+            details = ",\"prompt_tokens_details\":" + json;
+            return this;
+        }
+
         /** Sends this text as a chunk before the pieces, as it is. */
         Script raw(String chunk) {
             rawChunk = chunk;
@@ -273,7 +280,7 @@ final class FakeOpenAi implements AutoCloseable {
             if (usage != null) {
                 event(out, "{\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-test\","
                         + "\"choices\":[],\"usage\":{\"prompt_tokens\":" + usage[0] + ",\"completion_tokens\":" + usage[1]
-                        + ",\"total_tokens\":" + (usage[0] + usage[1]) + "}}");
+                        + ",\"total_tokens\":" + (usage[0] + usage[1]) + details + "}}");
             }
             event(out, "[DONE]");
             end(out);

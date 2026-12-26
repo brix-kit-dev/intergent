@@ -828,8 +828,8 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     /** What a call used, with what that costs by its model's price. */
     private Metering.Use use(Caller caller, Request request, String model, ModelPort.Usage usage, Metering.Payer paidBy) {
         return new Metering.Use(requestId(), caller.tenantId(), caller.applicationId(), request.messageId(), request.task(), model,
-                usage.inputTokens(), usage.outputTokens(),
-                models.get(model).price().cost(usage.inputTokens(), usage.outputTokens()), paidBy);
+                usage.inputTokens(), usage.outputTokens(), models.get(model).price().cost(usage.inputTokens(),
+                        usage.outputTokens(), usage.cacheRead(), usage.cacheWritten()), paidBy);
     }
 
     /**

@@ -23,6 +23,7 @@ import com.openai.models.chat.completions.ChatCompletionChunk;
 import com.openai.models.chat.completions.ChatCompletionCreateParams;
 import com.openai.models.chat.completions.ChatCompletionStreamOptions;
 import com.openai.models.completions.CompletionUsage;
+import com.openai.models.completions.CompletionUsage.PromptTokensDetails;
 import com.openai.models.models.ModelListParams;
 import java.io.InterruptedIOException;
 import java.net.ConnectException;
@@ -596,7 +597,7 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
         private int pieces;
         /** The tokens of the output read, handed on or not, as {@link TokenCount} counts them (point 106). */
         private long tokensRead;
-        private CompletionUsage usage;
+        private Usage counted;
         private ChatCompletionChunk.Choice.FinishReason finish;
 
         Call(Request request, Output output) {
@@ -662,7 +663,7 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
             Iterator<ChatCompletionChunk> chunks = answer.stream().iterator();
             while (chunks.hasNext()) {
                 ChatCompletionChunk chunk = chunks.next();
-                chunk.usage().ifPresent(counted -> usage = counted);
+                chunk.usage().ifPresent(told -> counted = counts(told));
                 for (ChatCompletionChunk.Choice choice : chunk.choices()) {
                     if (choice.index() != 0) {
                         continue;
@@ -754,10 +755,29 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
 
         /** What the call used: as counted, or an estimate. A request that never reached the model used no input. */
         private Usage spent(boolean reached) {
-            if (usage != null) {
-                return new Usage(usage.promptTokens(), usage.completionTokens());
+            return counted != null ? counted
+                    : new Usage(reached ? estimatedInput(request.instructions(), request.turns()) : 0, tokensRead);
+        }
+    }
+
+    /**
+     * What the service counted, or null when one of its counts is below zero or is no number. Of the input it tells apart
+     * what it read from its cache and what it wrote there (point 137), which is held to the input here. So a call has a
+     * price whatever a service tells.
+     */
+    private static Usage counts(CompletionUsage told) {
+        try {
+            long input = told.promptTokens();
+            long output = told.completionTokens();
+            if (input < 0 || output < 0) {
+                return null;
             }
-            return new Usage(reached ? estimatedInput(request.instructions(), request.turns()) : 0, tokensRead);
+            Optional<PromptTokensDetails> details = told.promptTokensDetails();
+            long read = Math.clamp(details.flatMap(PromptTokensDetails::cachedTokens).orElse(0L), 0, input);
+            long written = Math.clamp(details.flatMap(PromptTokensDetails::cacheWriteTokens).orElse(0L), 0, input - read);
+            return new Usage(input, output, read, written);
+        } catch (OpenAIInvalidDataException unreadable) {
+            return null;
         }
     }
 

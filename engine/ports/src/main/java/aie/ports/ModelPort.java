@@ -20,7 +20,8 @@ public interface ModelPort {
     /**
      * How many tokens a call's input comes to, as an estimate made before the model is asked: the call counts with it until
      * the model's own count is known, and for good when that never comes (point 120). It would rather be high than low, as
-     * this one is, which takes each character for a token. An adapter that knows how its model counts comes closer.
+     * this one is, which takes each character for a token. An adapter that knows how its model counts comes closer. What
+     * of it a cache will hold nobody knows yet, so all of it costs what plain input does (point 137).
      *
      * @param instructions the task's prompt, as {@link Request} holds it
      * @param turns the conversation so far, as {@link Request} holds it
@@ -117,8 +118,19 @@ public interface ModelPort {
         boolean requested();
     }
 
-    /** What the answer used, counted the way the model counts. */
-    record Usage(long inputTokens, long outputTokens) {
+    /**
+     * What the answer used, counted the way the model counts.
+     *
+     * @param inputTokens all the tokens the model was sent, with the next two among them
+     * @param cacheRead the tokens of the input that the service had in its cache from a call before (point 137)
+     * @param cacheWritten the tokens of the input that the service put into its cache for calls to come (point 137)
+     */
+    record Usage(long inputTokens, long outputTokens, long cacheRead, long cacheWritten) {
+
+        /** An input of which the service told of no cache. */
+        public Usage(long inputTokens, long outputTokens) {
+            this(inputTokens, outputTokens, 0, 0);
+        }
     }
 
     /** How the answer ended. Each result carries the usage up to that point. */

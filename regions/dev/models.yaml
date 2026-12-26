@@ -35,7 +35,8 @@ models:
     training: no
     max_data_class: internal
     capabilities: [text]
-    price: { input: 0.10, output: 0.50, above: { input_tokens: 272000, input: 0.20, output: 0.75 } }
+    price: { input: 0.10, cache_read: 0.01, cache_write: 0.125, output: 0.50,
+             above: { input_tokens: 272000, input: 0.20, cache_read: 0.02, cache_write: 0.25, output: 0.75 } }
     options: { reasoning_effort: none, max_completion_tokens: 1024 }
   - id: anthropic/claude-haiku-5-5
     adapter: anthropic
@@ -67,5 +68,6 @@ models:
     training: no
     max_data_class: internal
     capabilities: [text]
-    price: { input: 0.20, output: 1.20, above: { input_tokens: 272000, input: 0.40, output: 1.80 } }
+    price: { input: 0.20, cache_read: 0.02, cache_write: 0.25, output: 1.20,
+             above: { input_tokens: 272000, input: 0.40, cache_read: 0.04, cache_write: 0.50, output: 1.80 } }
     options: { reasoning_effort: none, max_completion_tokens: 1024 }

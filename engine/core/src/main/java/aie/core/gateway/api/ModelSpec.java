@@ -137,9 +137,11 @@ public record ModelSpec(String id, String adapter, String family, String process
      *
      * @param input a million tokens sent to the model
      * @param output a million tokens the model writes
+     * @param cacheRead a million of the tokens sent that the provider had in its cache (point 137)
+     * @param cacheWrite a million of the tokens sent that the provider put into its cache (point 137)
      * @param above what a call with a long input costs instead (point 121), or null for a price that is the same for all
      */
-    public record Price(BigDecimal input, BigDecimal output, Above above) {
+    public record Price(BigDecimal input, BigDecimal output, BigDecimal cacheRead, BigDecimal cacheWrite, Above above) {
 
         /** Nothing for any number of tokens, as the engine's own stand-in model costs. */
         public static final Price FREE = new Price(BigDecimal.ZERO, BigDecimal.ZERO);
@@ -150,28 +152,41 @@ public record ModelSpec(String id, String adapter, String family, String process
                 throw new IllegalArgumentException("A price is a cost per million tokens in and out, zero or more, not "
                         + input + " and " + output);
             }
+            if (cacheRead == null || cacheWrite == null || cacheRead.signum() < 0 || cacheWrite.signum() < 0) {
+                throw new IllegalArgumentException("A price is a cost per million tokens read from a cache and written to it,"
+                        + " zero or more, not " + cacheRead + " and " + cacheWrite);
+            }
         }
 
-        /** The same price for every call, however long its input. */
+        /** The same price for all of a call's input, and for every call, however long its input. */
         public Price(BigDecimal input, BigDecimal output) {
-            this(input, output, null);
+            this(input, output, input, input, null);
         }
 
         /**
          * What a call that used these tokens cost, in US dollars, exactly: no rounding, so that the sum of many calls is
          * the sum of their costs (M3-6-1).
          *
-         * @throws IllegalArgumentException for a count of tokens below 0
+         * @param inputTokens all the tokens the model was sent
+         * @param readTokens those of them that the provider had in its cache
+         * @param writtenTokens those of them that the provider put into its cache
+         * @throws IllegalArgumentException for a count of tokens below 0, or more cached tokens than the input has
          */
-        public BigDecimal cost(long inputTokens, long outputTokens) {
+        public BigDecimal cost(long inputTokens, long outputTokens, long readTokens, long writtenTokens) {
             if (inputTokens < 0 || outputTokens < 0) {
                 throw new IllegalArgumentException("A call uses 0 tokens or more, not " + inputTokens + " and " + outputTokens);
             }
-            if (above != null && inputTokens > above.inputTokens()) {
-                return above.price().cost(inputTokens, outputTokens);
+            long otherTokens = inputTokens - readTokens - writtenTokens;
+            if (readTokens < 0 || writtenTokens < 0 || otherTokens < 0) {
+                throw new IllegalArgumentException("A call's input is " + inputTokens + " tokens, so it cannot have read " + readTokens
+                        + " of them from a cache and written " + writtenTokens);
             }
-            return input.multiply(BigDecimal.valueOf(inputTokens)).add(output.multiply(BigDecimal.valueOf(outputTokens)))
-                    .movePointLeft(6);
+            if (above != null && inputTokens > above.inputTokens()) {
+                return above.price().cost(inputTokens, outputTokens, readTokens, writtenTokens);
+            }
+            return input.multiply(BigDecimal.valueOf(otherTokens)).add(cacheRead.multiply(BigDecimal.valueOf(readTokens)))
+                    .add(cacheWrite.multiply(BigDecimal.valueOf(writtenTokens)))
+                    .add(output.multiply(BigDecimal.valueOf(outputTokens))).movePointLeft(6);
         }
 
         /**

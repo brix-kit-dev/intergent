@@ -875,12 +875,13 @@ class AnthropicModelTest {
         });
     }
 
+    /** Point 137: and tells both apart, as they have prices of their own. */
     @Test
     void theInputCountsWhatTheModelWroteToItsCacheAndReadFromIt() {
         api.then(Script.stream("1").startUsage("{\"input_tokens\":5,\"cache_creation_input_tokens\":100,"
                 + "\"cache_read_input_tokens\":1000,\"output_tokens\":1}"));
 
-        assertThat(model.generate(ask("Hi"), piece -> { })).isEqualTo(new Completed(new Usage(1105, 1)));
+        assertThat(model.generate(ask("Hi"), piece -> { })).isEqualTo(new Completed(new Usage(1105, 1, 1000, 100)));
     }
 
     /** The end's counts are the call's totals, so each one it gives replaces the start's, and the others stand. */
@@ -891,7 +892,7 @@ class AnthropicModelTest {
                         + "\"output_tokens\":1}")
                 .deltaUsage("{\"input_tokens\":7,\"cache_read_input_tokens\":2000,\"output_tokens\":9}"));
 
-        assertThat(model.generate(ask("Hi"), piece -> { })).isEqualTo(new Completed(new Usage(7 + 100 + 2000, 9)));
+        assertThat(model.generate(ask("Hi"), piece -> { })).isEqualTo(new Completed(new Usage(7 + 100 + 2000, 9, 2000, 100)));
     }
 
     /** Point 122: twice the 7, 6 and 8 that OpenAI's cookbook prints, the 4 of each message and the 3 of the reply. */

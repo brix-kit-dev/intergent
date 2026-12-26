@@ -147,16 +147,16 @@ class ModelSpecTest {
     void aCallCostsItsTokensAtTheirPriceExactly() {
         Price price = new Price(new BigDecimal("3"), new BigDecimal("15"));
 
-        assertThat(price.cost(1234, 567)).isEqualByComparingTo("0.012207");
-        assertThat(price.cost(1, 0)).isEqualByComparingTo("0.000003");
-        assertThat(new Price(new BigDecimal("0.075"), new BigDecimal("0.3")).cost(1, 1)).isEqualByComparingTo("0.000000375");
-        assertThat(price.cost(0, 0)).isEqualByComparingTo("0");
-        assertThat(price.cost(Long.MAX_VALUE, Long.MAX_VALUE)).isEqualByComparingTo(
+        assertThat(price.cost(1234, 567, 0, 0)).isEqualByComparingTo("0.012207");
+        assertThat(price.cost(1, 0, 0, 0)).isEqualByComparingTo("0.000003");
+        assertThat(new Price(new BigDecimal("0.075"), new BigDecimal("0.3")).cost(1, 1, 0, 0)).isEqualByComparingTo("0.000000375");
+        assertThat(price.cost(0, 0, 0, 0)).isEqualByComparingTo("0");
+        assertThat(price.cost(Long.MAX_VALUE, Long.MAX_VALUE, 0, 0)).isEqualByComparingTo(
                 new BigDecimal(Long.MAX_VALUE).multiply(new BigDecimal("18")).movePointLeft(6));
-        assertThat(Price.FREE.cost(1_000_000, 1_000_000)).isEqualByComparingTo("0");
-        assertThatThrownBy(() -> price.cost(-1, 0)).isInstanceOf(IllegalArgumentException.class)
+        assertThat(Price.FREE.cost(1_000_000, 1_000_000, 0, 0)).isEqualByComparingTo("0");
+        assertThatThrownBy(() -> price.cost(-1, 0, 0, 0)).isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("A call uses 0 tokens or more, not -1 and 0");
-        assertThatThrownBy(() -> price.cost(0, -1)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> price.cost(0, -1, 0, 0)).isInstanceOf(IllegalArgumentException.class);
     }
 
     /**
@@ -165,15 +165,44 @@ class ModelSpecTest {
      */
     @Test
     void aLongInputCostsTheHigherPriceForTheWholeCall() {
-        Price price = new Price(new BigDecimal("0.10"), new BigDecimal("0.50"),
+        Price price = new Price(new BigDecimal("0.10"), new BigDecimal("0.50"), new BigDecimal("0.10"), new BigDecimal("0.10"),
                 new Price.Above(100_000, new Price(new BigDecimal("0.50"), new BigDecimal("2.50"))));
 
-        assertThat(price.cost(100_000, 1000)).as("the longest at the usual price").isEqualByComparingTo("0.0105");
-        assertThat(price.cost(100_001, 1000)).as("one token more").isEqualByComparingTo("0.0525005");
-        assertThat(price.cost(1000, 100_001)).as("a long answer to a short input").isEqualByComparingTo("0.0501005");
-        assertThatThrownBy(() -> price.cost(-1, 0)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(price.cost(100_000, 1000, 0, 0)).as("the longest at the usual price").isEqualByComparingTo("0.0105");
+        assertThat(price.cost(100_001, 1000, 0, 0)).as("one token more").isEqualByComparingTo("0.0525005");
+        assertThat(price.cost(1000, 100_001, 0, 0)).as("a long answer to a short input").isEqualByComparingTo("0.0501005");
+        assertThatThrownBy(() -> price.cost(-1, 0, 0, 0)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new Price.Above(0, Price.FREE)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new Price.Above(1, null)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /**
+     * Point 137: the input that the provider read from its cache, or wrote to it, costs its own price in place of the
+     * usual one, above the price's limit too, which the whole input counts for, as OpenAI charges it.
+     */
+    @Test
+    void inputReadFromACacheOrWrittenToItCostsItsOwnPrice() {
+        Price price = new Price(new BigDecimal("0.10"), new BigDecimal("0.50"), new BigDecimal("0.01"), new BigDecimal("0.125"),
+                new Price.Above(272_000, new Price(new BigDecimal("0.20"), new BigDecimal("0.75"), new BigDecimal("0.02"),
+                        new BigDecimal("0.25"), null)));
+
+        assertThat(price.cost(12_000, 100, 4000, 7000)).as("1000 of 12,000 tokens at the usual price")
+                .isEqualByComparingTo("0.001065");
+        assertThat(price.cost(4000, 0, 4000, 0)).as("all of it read").isEqualByComparingTo("0.00004");
+        assertThat(price.cost(4000, 0, 0, 4000)).as("all of it written").isEqualByComparingTo("0.0005");
+        assertThat(price.cost(272_001, 100, 272_000, 1)).as("a long input").isEqualByComparingTo("0.00551525");
+        assertThatThrownBy(() -> price.cost(9, 0, 5, 5)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("A call's input is 9 tokens, so it cannot have read 5 of them from a cache and written 5");
+        assertThatThrownBy(() -> price.cost(9, 0, -1, 0)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> price.cost(9, 0, 0, -1)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Price(BigDecimal.ONE, BigDecimal.ONE, new BigDecimal("-1"), BigDecimal.ONE, null))
+                .hasMessage("A price is a cost per million tokens read from a cache and written to it, zero or more, not -1 and 1");
+        assertThatThrownBy(() -> new Price(BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE, new BigDecimal("-1"), null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Price(BigDecimal.ONE, BigDecimal.ONE, null, BigDecimal.ONE, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Price(BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE, null, null))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     /** The classes compare by how sensitive they are, which routing needs (M3-3). */

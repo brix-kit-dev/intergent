@@ -1467,7 +1467,9 @@ components:
         input_tokens:
           type: integer
           format: int64
-          description: The tokens the models were sent, as they count them, or an estimate where there is no count.
+          description: |
+            The tokens the models were sent, as they count them, or an estimate where there is no count. Those that a
+            provider read from its cache, or wrote to it, are among them, though it charges other prices for them.
         output_tokens:
           type: integer
           format: int64

@@ -556,7 +556,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
   429 里说钱用完了的，照 OpenAI 的错误代码表：错误代码是 `insufficient_quota`（老的余额用完）、`credit_balance_exhausted`（预付余额用完）、`organization_spend_limit_exceeded`、`project_spend_limit_exceeded`、`api_key_spend_limit_exceeded`（组织、项目、这把密钥自己的每月花费上限）、`organization_usage_limit_exceeded`（OpenAI 给组织定的用量上限），或者错误类型是 `insufficient_quota`。OpenAI 说这些重试都没用，要先加钱或改上限。
 
   原因只写状态码、错误代码、类型、参数名和异常的类名，不写服务回来的消息，因为 401 的消息会带出一部分密钥。服务给的代码、类型和参数名只留字母、数字和 `_.-`，别的字符换成 `?`，最长 64 个字符，所以断不了日志的行。
-- **用量：** 正常结束时，用服务数的；停下以后读到了结尾的，也用服务数的。取消、超时、半路出错，又没读到结尾的，没有服务数的用量，就估算：
+- **用量：** 正常结束时，用服务数的；停下以后读到了结尾的，也用服务数的。输入里有多少是从 OpenAI 的缓存读的、多少写进了缓存，照它报的 `cached_tokens` 和 `cache_write_tokens` 分开报，因为价钱不同（第 137 点），见“计量”。报的数是负的，或者不是数字的，当作没报。取消、超时、半路出错，又没读到结尾的，没有服务数的用量，就估算：
   - **怎么估（第 122 点）：** 照 OpenAI 公开的词表 `o200k_base` 在本地数。输出数收到的文字，停下以后读到的也算（第 106 点）；输入数提示词和对话，每条消息再加 4 个，回答再加 3 个。词表和读它的代码来自现成的 [JTokkit](https://github.com/knuddelsgmbh/jtokkit)（MIT 许可），包在 `engine/adapters/model-tokens` 的 `TokenCount` 里。OpenAI 的[说明](https://developers.openai.com/api/docs/guides/token-counting)也说，纯文字可以用本地的分词器数。
   - **为什么不按字符估：** 以前 ASCII 字符四个算一个词元，别的一个算一个。数字、代码、base64 和生僻字这样只估到实际的 25% 到 70%，访客挑这样的文字再取消，预算就少算。
   - **对过：** 2026-12-27 拿 12 段短文字（英、日、中、韩文，数字、日期和价格、JSON、base64、大写字母、标点、生僻字、表情）问 OpenAI 自己的计数接口，gpt-6-luna 和 gpt-5.6-luna 的数都和它一个不差。一轮评测 60 次调用的输入，估算 4,840，OpenAI 收 4,718。
@@ -615,7 +615,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 
   结束原因是 `max_tokens` 或 `model_context_window_exceeded`（到了型号的上下文上限）时，回答算完成，和 OpenAI 的 `length` 一样。原因只写状态码、错误类型和错误代码、异常的类名；拒答只写类别，不写模型的说明。服务回的消息不写，因为它可能引用请求的内容。类型和代码的截法和 OpenAI 的一样。
 - **用量：**
-  - 输入用回答开头 `message_start` 里服务数的。它在文字之前就到，所以取消、超时、半路出错时，输入也是准的。写入和读取缓存的词元也算输入。
+  - 输入用回答开头 `message_start` 里服务数的。它在文字之前就到，所以取消、超时、半路出错时，输入也是准的。写入和读取缓存的词元也算输入，并且分开报（第 137 点）。Anthropic 的缓存要在请求里写明才开，引擎没有开，所以这两个数现在都是 0；要开，先在注册表给它的模型写上缓存的价钱。
   - 输出用最后 `message_delta` 里的。没到最后时估算收到的文字，停下以后读到的也算，和开头数的输出取大的。
   - 最后的数是整个调用的总数，给了哪个就替换开头的哪个。
   - 回答还没开始就停了的，输入也估算。服务用状态码拒绝的、根本没连上的，输入记 0。
@@ -775,7 +775,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 **区域包（M3-1）：** 两张表和一份策略写在仓库根目录的 `regions/<区域>/` 里，`DEPLOY_REGION` 选用哪个（蓝图 12.2）。现在有两个：
 
 - **jp（M3-11-2）：** jp 单元上线的样子。`customer_chat` 先路由到 `openai/gpt-6-luna`（M3-11 第 3 项），它失败时换到第一备用 `anthropic/claude-haiku-5-5`（M3-9-3），再失败换到第二备用 `openai/gpt-5.6-luna`（M3-12-1）：
-  - OpenAI 自己的接口，`processing_region: global`，不保证在日本处理；`retention: 30d`，防滥用的记录最多留 30 天；不拿去训练；最高收 `internal`；能力只写 `text`；每百万词元输入 0.10、输出 0.50 美元，长的输入更贵，见“计量”的两档价钱。
+  - OpenAI 自己的接口，`processing_region: global`，不保证在日本处理；`retention: 30d`，防滥用的记录最多留 30 天；不拿去训练；最高收 `internal`；能力只写 `text`；每百万词元输入 0.10、输出 0.50 美元，长的输入更贵，缓存过的输入另有价钱，见“计量”的两档价钱和缓存的价钱。
   - `options`：`reasoning_effort: none`，不先想再答；`max_completion_tokens: 1024`，一次回答最多 1024 个词元，最多花 0.0512 美分。
   - 提示词是 `customer_chat/gpt/v1`。
   - **第一备用 `anthropic/claude-haiku-5-5`（M3-9-3）：** Anthropic 自己的接口，换一家做备用，OpenAI 整个出问题时 Claude 接着答。
@@ -791,7 +791,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 - **dev（M3-11-2）：** 给测试和开发环境用。和 jp 一样，只是多登记两个模拟模型 `fake` 和 `fake/backup`，路由先到 `fake`，再到备用 `fake/backup`（M3-12-1），所以不用模型密钥，也不花钱。`RegionPacksTest` 查着两边一致：模型和合同、`options`、策略、路由的任务、时限、检查方式和应用能选的型号都和 jp 一样，只有路由到的模型和提示词不同。jp 改了，dev 要跟着改。
 
 - **文件：**
-  - `models.yaml` 是注册表。每个模型可以写 `paid_by`（第 53 点）：谁的密钥能调它，`platform` 是平台的，`tenant` 是应用自己放的，可以两个都写；不写就只收平台的。每个模型写明 `id`（部署/模型）、`adapter`、`family`（取哪套提示词，M3-2 用）、`processing_region`（在哪里处理数据）、`retention`（厂商保留多久：`none` 或天数如 `30d`）、`training`（厂商能不能拿来训练）、`max_data_class`（最高收哪一级数据）、`capabilities`、`price`（每百万词元多少美元，进和出，M3-6 计量用；长的输入更贵的，再写 `above`，第 121 点），还可以写 `options`（适配器每次请求带上的参数，M3-11-2）。
+  - `models.yaml` 是注册表。每个模型可以写 `paid_by`（第 53 点）：谁的密钥能调它，`platform` 是平台的，`tenant` 是应用自己放的，可以两个都写；不写就只收平台的。每个模型写明 `id`（部署/模型）、`adapter`、`family`（取哪套提示词，M3-2 用）、`processing_region`（在哪里处理数据）、`retention`（厂商保留多久：`none` 或天数如 `30d`）、`training`（厂商能不能拿来训练）、`max_data_class`（最高收哪一级数据）、`capabilities`、`price`（每百万词元多少美元，进和出，M3-6 计量用；长的输入更贵的，再写 `above`，第 121 点；厂商自己缓存输入的，再写 `cache_read` 和 `cache_write`，第 137 点），还可以写 `options`（适配器每次请求带上的参数，M3-11-2）。
   - `routes.yaml` 是路由表。每个任务写明 `models`（第一个是首选，后面的按顺序是备用，M3-12-1；同一个模型只写一次）、`choices`（放了自己密钥的应用能选哪些型号，第 53-7-1 点；可以不写，不写就没得选）、`timeout_seconds`（一个回答最长多久，换备用也算在里面，`A-9`）、`silence_seconds`（一个模型最多连续多久不出字，见“网关”的不出字就换，第 84 点）、`checks`（`sentence` 按句、`full` 全文、`input` 只查输入，见“信任层”的输出检查）和 `prompts`（见下面的“提示词”）。
   - `policy.yaml` 是这个区域的策略（M3-4-4）：`tasks` 列出它开放的任务，`ai_disclosure` 写回答要不要标明是 AI 写的（`required` 或 `not_required`），见“信任层”的地区门禁；`time_zone` 是这个区域的时区，每月的预算从这里的每月 1 日 0 点重新算（M3-6-2），见“计量”里的预算。jp 写 `Asia/Tokyo`。
 - **打进 jar：** 构建时把 `regions/` 整个复制进 `engine.jar`，`DEPLOY_REGION` 只能从里面选一个，不能改里面的内容。范围由区域包定（`R-2`，ADR-0002）：租户和运维以后设的任何东西都加不了模型、调不高合同属性；租户只能给 `paid_by` 写了 `tenant` 的模型放自己的密钥。区域名只能是小写字母、数字和 `-`，所以指不到包外面的文件。
@@ -962,6 +962,8 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 - **什么时候记（M3-6-1）：** 网关在调用结束时记，不管怎么结束：完成、被调用方叫停、失败或超时、被输出检查拦下，都记，因为模型都收了钱。一个回答重试或换了备用时，每次调用各记一行，失败的那次照样记，模型没收到请求或者服务用状态码拒绝时用量是 0（M3-12-1、M3-12-2）。在模型之前就被拒绝的（输入被拦、等级超限、事务里调用、回执不对）不记。写回答失败时，模型停下，它用掉的照样记（第 106 点）。代码自己在中途抛异常、模型的用量没有回来的，比如输出检查出错，和进程崩溃一样，留着开始时的估算（第 120 点）。
 - **费用怎么算：** 模型报的输入、输出词元数，乘注册表里每百万词元的价格，单位是美元（M3-6 第 1 项）。用 `BigDecimal` 精确地算，不舍入；表里的 `cost_usd` 是不限小数位的 `numeric`，所以把很多次调用加起来，就是它们实际的花费，不会有舍入误差。dev 的模拟模型价格是 0，所以开发环境和测试里费用都是 0；jp 的 `openai/gpt-6-luna` 按每百万词元输入 0.10、输出 0.50 美元算（M3-11-2），第一备用 `anthropic/claude-haiku-5-5` 也按 0.10、0.50 美元算（M3-9-3），第二备用 `openai/gpt-5.6-luna` 按 0.20、1.20 美元算（M3-12-1）。
 - **两档价钱（第 121 点）：** 有的模型对长的输入收得更贵，而且整次调用的词元都按高价算，不只是多出来的那些。注册表的 `price` 用 `above` 写：输入超过它的 `input_tokens` 时，换成它的 `input` 和 `output`。[Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) 对 claude-haiku-5-5，超过 10 万词元时每百万 0.50、2.50 美元；[OpenAI](https://developers.openai.com/api/docs/pricing) 超过 27.2 万时，gpt-6-luna 是 0.20、0.75 美元，gpt-5.6-luna 是 0.40、1.80 美元；claude-sonnet-5-5 不分档。历史截断以后（第 59 点），一次调用带的历史和问题最多 128 KiB，一般的文字不到 4.4 万个词元，到不了后一档；几乎全是生僻字、表情或者随机字符的，会超过 Haiku 的 10 万。
+- **缓存的价钱（第 137 点）：** OpenAI 对 gpt-5.6 以后的模型[默认就缓存输入](https://developers.openai.com/api/docs/guides/prompt-caching)：满 1,024 个词元的，它留下来 30 分钟以上，之后开头一样的调用直接用，比如同一个对话接着问。写进缓存的词元按输入价的 1.25 倍收，从缓存读的按一折收。以前都按原价记：2 万词元的提问，第一次少记两成，接着问时记成 9 倍。注册表的 `price` 和 `above` 现在用 `cache_read`、`cache_write` 写这两个价钱，不写就按 `input` 算，但 `above` 里写的要和外面的一样，漏了一个就不启动；费用按读缓存、写缓存、其余的输入和输出四部分加起来，记下的输入词元数还是全部：OpenAI 的 `prompt_tokens` 已经包含前两部分（2026-12-27 问真的接口核对过）。[LiteLLM 的公开价目](https://docs.litellm.ai/docs/provider_registration/add_model_pricing)也给它们另记价钱。没有收到用量的调用不知道缓存了多少，按普通的输入价估算。
+- **按处理地点加价，引擎不知道：** 注册表写的是全球处理的价钱。Anthropic 的工作区把默认处理地点改成美国以后，[每次调用贵一成](https://platform.claude.com/docs/en/manage-claude/data-residency)；OpenAI 用地区专用的地址，[也贵一成](https://developers.openai.com/api/docs/pricing)。引擎照样按注册表记。所以平台的 Anthropic 工作区要保持 `global`（现在就是，V-4 查过），OpenAI 的地址要用 `api.openai.com`；要改，先改注册表的价钱。
 - **结束时记不下：** 和审计的结束记录一样，网关记一行 ERROR，带上这条用量的全部字段，回答照旧。这次调用按开始时的估算算（第 120 点）。
 - **只追加：** `engine_app` 对 `metering_usage` 只有读和新增的权限，改、删、清空、加锁读都没有权限。`metering_open_calls` 还能删，不能改。`DatabaseMeteringTest` 逐项试过。
 - **按小时的累计（第 55-1 点）：** 表 `metering_usage_hours` 记每个小时的用量加起来是多少：每个租户、应用、付钱方、模型在每个 UTC 整点小时里的输入、输出词元数和费用，精确到最后一位。预算和 `GET /v1/usage`（第 55-2 点）都读它，不用每次把那段时间的调用全部加一遍。
