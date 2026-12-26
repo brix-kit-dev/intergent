@@ -139,10 +139,16 @@ public final class FakeModel implements ModelPort, ModelPort.KeyChecker {
         return new KeyTaken();
     }
 
+    /** Exactly what it counts at the call's end: the characters of the turns, without the prompt's. */
+    @Override
+    public long estimatedInput(String instructions, List<Turn> turns) {
+        return turns.stream().mapToLong(turn -> characters(turn.text())).sum();
+    }
+
     @Override
     public Result generate(Request request, Output output) {
         String said = lastUserTurn(request);
-        long input = request.turns().stream().mapToLong(turn -> characters(turn.text())).sum();
+        long input = estimatedInput(request.instructions(), request.turns());
         Settings settings;
         try {
             settings = Settings.read(said, delay);

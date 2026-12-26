@@ -441,7 +441,8 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
      * The input of a request as an estimate that would rather be high than low: each character that is not ASCII as a
      * token, every four that are as one, and {@link #MESSAGE_TOKENS} for each message and {@link #REPLY_TOKENS} more.
      */
-    static long estimatedInput(String instructions, List<Turn> turns) {
+    @Override
+    public long estimatedInput(String instructions, List<Turn> turns) {
         List<String> texts = new ArrayList<>();
         texts.add(instructions);
         turns.forEach(turn -> texts.add(turn.text()));

@@ -149,17 +149,20 @@ class RedoneTransactionsTest {
         assertThat(keys.claim(key, "a request")).isEqualTo(new Claim.InUse());
     }
 
-    /** The use is written before its hour's sum, which meets the lock. */
+    /** The open call is taken away and its use written before the sum of the use's hour, which meets the lock. */
     @Test
     void aUseIsMeteredOnce() throws Exception {
         Metering.Use use = new Metering.Use("req_1", caller.tenantId(), caller.applicationId(), "msg_a", "customer_chat", "fake",
                 12, 34, new BigDecimal("0.5"), Metering.Payer.PLATFORM);
 
+        Metering.Open call = new DatabaseMetering(database).begin(use);
+
         redone(locked("metering_usage_hours"), () -> {
-            new DatabaseMetering(database).record(use);
+            call.end(use);
             return null;
         });
 
+        assertThat(ofTheTenant("use_id", "metering_open_calls")).isEmpty();
         assertThat(ofTheTenant("input_tokens || ' ' || output_tokens || ' ' || cost_usd", "metering_usage"))
                 .isEqualTo(ofTheTenant("input_tokens || ' ' || output_tokens || ' ' || cost_usd", "metering_usage_hours"))
                 .containsExactly("12 34 0.5");

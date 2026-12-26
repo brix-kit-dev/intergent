@@ -76,6 +76,7 @@ class FakeModelTest {
         assertThat(pieces).hasSize(FakeModel.PIECES).startsWith("Piece 1 of 8. ").endsWith("Piece 8 of 8. ");
         assertThat(String.join("", pieces)).isEqualTo(numbered(8));
         assertThat(result).isEqualTo(new Completed(new Usage(5, numbered(8).length())));
+        assertThat(model.estimatedInput(INSTRUCTIONS, List.of(new Turn(Role.USER, "Hello")))).as("as it counts itself").isEqualTo(5);
     }
 
     @Test

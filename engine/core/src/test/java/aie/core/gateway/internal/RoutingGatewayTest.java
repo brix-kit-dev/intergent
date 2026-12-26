@@ -117,10 +117,15 @@ class RoutingGatewayTest {
     private final List<Audit.Entry> audited = new CopyOnWriteArrayList<>();
     /** The content each entry came with, in the same order. */
     private final List<Audit.Content> contents = new CopyOnWriteArrayList<>();
-    /** What metering recorded, in order. */
+    /** The estimates the calls began with, in order (point 120). */
+    private final List<Metering.Use> begun = new CopyOnWriteArrayList<>();
+    /** What metering recorded at the calls' ends, in order. */
     private final List<Metering.Use> metered = new CopyOnWriteArrayList<>();
-    /** Metering, which keeps each use it gets. */
-    private final Metering metering = metered::add;
+    /** Metering, which keeps each estimate and each use it gets. */
+    private final Metering metering = estimate -> {
+        begun.add(estimate);
+        return metered::add;
+    };
     /** The tenants whose budget the gateway asked of, in order (M3-6-2). */
     private final List<String> budgetsAsked = new CopyOnWriteArrayList<>();
     /** Where every tenant stands with its budget: within it, until a test spends it. */
@@ -1214,7 +1219,7 @@ class RoutingGatewayTest {
      */
     @Test
     void theHeldEndOfACompletedAnswerGoesOutAsItsLastPieceOnceTheUseIsMetered() {
-        Metering noting = use -> {
+        Metering noting = estimate -> use -> {
             events.add("metered " + use.inputTokens() + " " + use.outputTokens());
             metered.add(use);
         };
@@ -1241,7 +1246,7 @@ class RoutingGatewayTest {
     /** Point 106: the call's time in the metrics is the model's, not the metering's that follows it. */
     @Test
     void theCallsTimeIsTheModelsNotTheMeteringsAfterIt() {
-        Metering slow = use -> {
+        Metering slow = estimate -> use -> {
             try {
                 Thread.sleep(300);
             } catch (InterruptedException e) {
@@ -1301,7 +1306,7 @@ class RoutingGatewayTest {
                 throw new IllegalStateException("the check broke");
             }
         };
-        Metering slow = use -> {
+        Metering slow = estimate -> use -> {
             try {
                 Thread.sleep(300);
             } catch (InterruptedException e) {
@@ -1807,12 +1812,59 @@ class RoutingGatewayTest {
     }
 
     /**
-     * M3-6-1: what reached no model is not metered: a blocked text, a call from inside a transaction, one above the
-     * ceiling or without this gateway's receipt; and a call that goes wrong on its way, as a crash does, since its usage
-     * never came back.
+     * Point 120: a call counts from before its model is asked, with an estimate of its input at the model's price, for
+     * whoever pays, so that it counts even if its end is never recorded. Each further call of an answer has one of its own.
      */
     @Test
-    void whatReachedNoModelOrWentWrongOnItsWayIsNotMetered() {
+    void aCallBeginsWithAnEstimateOfItsInputBeforeItsModelIsAsked() {
+        Metering noting = estimate -> {
+            events.add("begun " + estimate.model());
+            return metering.begin(estimate);
+        };
+        Gateway gateway = new RoutingGateway(Map.of(
+                        "first", model("first", new ModelPort.Failed(ModelPort.Failed.Kind.REJECTED, "no", 0, new ModelPort.Usage(0, 0))),
+                        "second", model("second", DONE)),
+                Map.of("chat", route("first", "second")), PASSING, audit, noting, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+
+        answer(gateway, ask(gateway, "chat", "Hello"));
+
+        assertThat(events).containsExactly("begun first", "model first", "begun second", "model second");
+        // Each of the prompt's 16 characters and the question's 5 as a token, at 3 dollars a million.
+        assertThat(begun).containsExactly(
+                new Metering.Use(null, "ten_a", "app_a", MESSAGE, "chat", "first", 21, 0, new BigDecimal("0.000063"),
+                        Metering.Payer.PLATFORM),
+                new Metering.Use(null, "ten_a", "app_a", MESSAGE, "chat", "second", 21, 0, new BigDecimal("0.000063"),
+                        Metering.Payer.PLATFORM));
+        assertThat(metered).extracting(Metering.Use::model, Metering.Use::inputTokens).containsExactly(tuple("first", 0L), tuple("second", 5L));
+    }
+
+    /**
+     * Point 120: a call that metering cannot begin is not made, as one that the audit cannot note is not (M3-5 decision 2),
+     * so no model is called that nobody would count.
+     */
+    @Test
+    void aCallThatMeteringCannotBeginIsNotMade() {
+        Metering outOfReach = estimate -> {
+            throw new IllegalStateException("The test's metering is out of reach");
+        };
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), PASSING, audit,
+                outOfReach, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+        Request hello = ask(gateway, "chat", "Hello");
+
+        assertThatThrownBy(() -> answer(gateway, hello)).hasMessage("The test's metering is out of reach");
+
+        assertThat(events).isEmpty();
+        assertThat(telemetry.spans).isEmpty();
+        assertThat(audited).extracting(Audit.Entry::event).containsExactly(Audit.Event.MODEL_CALLED);
+    }
+
+    /**
+     * M3-6-1: what reached no model is not metered: a blocked text, a call from inside a transaction, one above the
+     * ceiling or without this gateway's receipt. A call that goes wrong on its way, as a crash does, counts with its
+     * estimate, since its usage never came back (point 120).
+     */
+    @Test
+    void whatReachedNoModelIsNotMeteredAndWhatWentWrongOnItsWayCountsWithItsEstimate() {
         AtomicBoolean inside = new AtomicBoolean();
         Gateway gateway = new RoutingGateway(Map.of("m", model("m", DataClass.INTERNAL, DONE, "a")), Map.of("chat", route("m")),
                 blocking("secret"), audit, metering, budgets, telemetry, TENANT_CALLS, inside::get);
@@ -1824,12 +1876,15 @@ class RoutingGatewayTest {
         inside.set(true);
         assertThatThrownBy(() -> answer(gateway, hello)).isInstanceOf(IllegalStateException.class);
         inside.set(false);
+        assertThat(begun).isEmpty();
         assertThatThrownBy(() -> gateway.answer(hello, piece -> {
             throw new IllegalStateException("The caller went wrong");
         })).hasMessage("The caller went wrong");
 
+        assertThat(begun).hasSize(1);
         assertThat(metered).isEmpty();
         assertThat(answer(gateway, hello)).isInstanceOf(Completed.class);
+        assertThat(begun).hasSize(2);
         assertThat(metered).hasSize(1);
     }
 
@@ -1840,7 +1895,7 @@ class RoutingGatewayTest {
     @Test
     @ExtendWith(OutputCaptureExtension.class)
     void aUseThatCannotBeRecordedGoesToTheLog(CapturedOutput log) {
-        Metering outOfReach = use -> {
+        Metering outOfReach = estimate -> use -> {
             throw new IllegalStateException("The test's metering is out of reach");
         };
         Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE, "a")), Map.of("chat", route("m")), PASSING, audit,
@@ -1850,7 +1905,7 @@ class RoutingGatewayTest {
 
         assertThat(errorLines(log)).containsExactly("Metering could not record Use[requestId=null, tenantId=ten_a, applicationId=app_a,"
                 + " messageId=msg_a, task=chat, model=m, inputTokens=5, outputTokens=2, cost=0.000045, paidBy=PLATFORM], so this line"
-                + " keeps it");
+                + " keeps it, and the call counts with its estimate");
         assertThat(audited).extracting(Audit.Entry::event).containsExactly(Audit.Event.MODEL_CALLED, Audit.Event.COMPLETED);
     }
 

@@ -18,6 +18,18 @@ public interface ModelPort {
     Result generate(Request request, Output output);
 
     /**
+     * How many tokens a call's input comes to, as an estimate made before the model is asked: the call counts with it until
+     * the model's own count is known, and for good when that never comes (point 120). It would rather be high than low, as
+     * this one is, which takes each character for a token. An adapter that knows how its model counts comes closer.
+     *
+     * @param instructions the task's prompt, as {@link Request} holds it
+     * @param turns the conversation so far, as {@link Request} holds it
+     */
+    default long estimatedInput(String instructions, List<Turn> turns) {
+        return instructions.length() + turns.stream().mapToLong(turn -> turn.text().length()).sum();
+    }
+
+    /**
      * What to generate.
      *
      * @param model the model's ID in the gateway's registry

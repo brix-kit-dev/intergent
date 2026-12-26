@@ -70,8 +70,8 @@ class DatabaseBudgetsTest {
 
     @BeforeEach
     void startEmpty() throws SQLException {
-        TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.metering_usage, engine.metering_usage_hours, engine.metering_budgets,"
-                + " engine.metering_own_key_budgets");
+        TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.metering_usage, engine.metering_usage_hours, engine.metering_open_calls,"
+                + " engine.metering_budgets, engine.metering_own_key_budgets");
     }
 
     /** Budgets of this time zone, at this moment. */
@@ -97,6 +97,15 @@ class DatabaseBudgetsTest {
                 """.formatted(tenant, application, paidBy, time.replaceAll("[^0-9]", ""), tenant, application, cost, time, paidBy));
     }
 
+    /** Adds a call of the tenant's application that began at this time and whose end was never recorded (point 120). */
+    private static void beganAt(String tenant, String application, String time, String cost, String paidBy) throws SQLException {
+        TestDatabase.asAdmin(DATABASE, """
+                INSERT INTO engine.metering_open_calls (use_id, tenant_id, application_id, message_id, task, model, input_tokens,
+                    output_tokens, cost_usd, opened_at, paid_by)
+                VALUES ('use_%s', '%s', '%s', 'msg_a', 'customer_chat', 'fake', 1, 0, %s, '%s', '%s')
+                """.formatted(time.replaceAll("[^0-9]", ""), tenant, application, cost, time, paidBy));
+    }
+
     /** M3-6 decision 4: a tenant without a limit of its own has the cell's default, and a tenant without uses spent 0. */
     @Test
     void aTenantWithoutALimitOfItsOwnHasTheDefault() {
@@ -107,6 +116,27 @@ class DatabaseBudgetsTest {
         assertThat(standing.own()).isFalse();
         assertThat(standing.spent()).isEqualByComparingTo(BigDecimal.ZERO);
         assertThat(standing.allowsACall()).isTrue();
+    }
+
+    /**
+     * Point 120: a call whose end was never recorded counts with its estimate, in the month in which it began: against its
+     * tenant's budget when the platform pays for it, and against its application's own limit when that does.
+     */
+    @Test
+    void aCallWhoseEndWasNeverRecordedCountsWithItsEstimate() throws SQLException {
+        usedAt("ten_a", "2026-11-15T00:00:00Z", "0.012207");
+        beganAt("ten_a", "app_a", "2026-10-31T14:59:59.999999Z", "1", "platform");
+        beganAt("ten_a", "app_a", "2026-10-31T15:00:00Z", "0.000002", "platform");
+        beganAt("ten_a", "app_a", "2026-11-30T14:59:59.999999Z", "0.0004", "platform");
+        beganAt("ten_a", "app_a", "2026-11-30T15:00:00Z", "10", "platform");
+        beganAt("ten_a", "app_b", "2026-11-20T00:00:00Z", "0.3", "tenant");
+        beganAt("ten_b", "app_a", "2026-11-15T00:00:00Z", "7", "platform");
+        Budgets november = budgets(TOKYO, "2026-11-20T00:00:00Z");
+
+        assertThat(november.standing("ten_a").spent().toPlainString()).isEqualTo("0.012609");
+        assertThat(november.ownKeys("ten_a", "app_a").spent()).isEqualByComparingTo("0");
+        assertThat(november.ownKeys("ten_a", "app_b").spent()).isEqualByComparingTo("0.3");
+        assertThat(november.ownKeysByApplication("ten_a")).containsOnlyKeys("app_b");
     }
 
     /**

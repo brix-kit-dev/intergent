@@ -515,10 +515,14 @@ paths:
       description: |
         Every model call of the application the request runs as, however it ended: the tokens the models
         counted and what they cost by the prices of the cell's region, in all and for each model. The window
-        holds the calls from `from` on and before `to`. Without `from` it starts with this month, and without
-        `to` it ends with this month, both in the time zone of the cell's region. Amounts are exact decimals
-        in strings, never rounded. The tenant's budget is not here: it belongs to the whole tenant, and a key
-        to one application.
+        holds the calls that began from `from` on and before `to`. Without `from` it starts with this month, and
+        without `to` it ends with this month, both in the time zone of the cell's region. Amounts are exact
+        decimals in strings, never rounded. A call counts from its beginning, with an estimate of its input, and
+        its end puts in the estimate's place what the model counted, or a better estimate when the model gave no
+        count, as for an answer that was cancelled. So the sums of a window may change until the calls that began
+        in it have ended, a few minutes after `to` at the latest. A call whose end is never recorded, as when an
+        instance is lost, keeps the estimate.
+        The tenant's budget is not here: it belongs to the whole tenant, and a key to one application.
       tags: [usage]
       x-callers: [server]
       parameters:
@@ -1463,11 +1467,11 @@ components:
         input_tokens:
           type: integer
           format: int64
-          description: The tokens the models were sent, as they count them.
+          description: The tokens the models were sent, as they count them, or an estimate where there is no count.
         output_tokens:
           type: integer
           format: int64
-          description: The tokens the models wrote.
+          description: The tokens the models wrote, counted or estimated likewise.
         cost:
           $ref: "#/components/schemas/Money"
         by_model:

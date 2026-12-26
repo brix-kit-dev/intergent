@@ -60,7 +60,7 @@ class DatabaseUsageReportsTest {
 
     @BeforeEach
     void startEmpty() throws SQLException {
-        TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.metering_usage, engine.metering_usage_hours");
+        TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.metering_usage, engine.metering_usage_hours, engine.metering_open_calls");
     }
 
     /** Reports of this time zone, at this moment. */
@@ -89,6 +89,13 @@ class DatabaseUsageReportsTest {
                     output_tokens, cost_usd, created_at, paid_by)
                 VALUES ('use_%d', '%s', '%s', 'msg_a', 'customer_chat', '%s', %d, %d, %s, '%s', '%s')
                 """.formatted(++uses, tenant, application, model, in, out, cost, time, paidBy);
+    }
+
+    /** Adds a call that began at this time and whose end was never recorded, with the estimate of its input (point 120). */
+    private static void began(String tenant, String application, String model, String time, long in, String cost, String paidBy)
+            throws SQLException {
+        TestDatabase.asAdmin(DATABASE, use(tenant, application, model, time, in, 0, cost, paidBy)
+                .replace("metering_usage", "metering_open_calls").replace("created_at", "opened_at"));
     }
 
     private static String line(UsageReports.Report report) {
@@ -124,6 +131,29 @@ class DatabaseUsageReportsTest {
         assertThat(line(report)).isEqualTo("2026-11-10T00:00:00Z 2026-11-13T00:00:00Z 1240 580 0.012225376"
                 + " | cheap 5 12 0.000000376 | dear 1235 568 0.012225"
                 + " | by PLATFORM 1238 575 0.012225001 | by TENANT 2 5 0.000000375");
+    }
+
+    /**
+     * Point 120: a call whose end was never recorded is in the windows in which it began, with its estimate, by its model and
+     * by who pays for it, whether a window is the part of an hour, whole hours or more. Another application's is not.
+     */
+    @Test
+    void aReportHoldsTheCallsWhoseEndWasNeverRecorded() throws SQLException {
+        used("ten_a", "app_a", "dear", "2026-11-10T00:10:00Z", 1234, 567, "0.012207");
+        began("ten_a", "app_a", "dear", "2026-11-10T00:20:00Z", 100, "0.0003", "platform");
+        began("ten_a", "app_a", "cheap", "2026-11-10T01:00:00Z", 7, "0.0000007", "tenant");
+        began("ten_a", "app_b", "dear", "2026-11-10T00:20:00Z", 1000, "1", "platform");
+        began("ten_b", "app_a", "dear", "2026-11-10T00:20:00Z", 1000, "1", "platform");
+        UsageReports reports = reports(TOKYO, "2026-11-20T00:00:00Z");
+        Instant midnight = Instant.parse("2026-11-10T00:00:00Z");
+
+        assertThat(line(reports.report("ten_a", "app_a", Instant.parse("2026-11-10T00:20:00Z"), Instant.parse("2026-11-10T00:30:00Z"))))
+                .endsWith(" 100 0 0.0003 | dear 100 0 0.0003 | by PLATFORM 100 0 0.0003");
+        assertThat(line(reports.report("ten_a", "app_a", midnight, Instant.parse("2026-11-10T01:00:00Z"))))
+                .endsWith(" 1334 567 0.012507 | dear 1334 567 0.012507 | by PLATFORM 1334 567 0.012507");
+        assertThat(line(reports.report("ten_a", "app_a", null, null)))
+                .endsWith(" 1341 567 0.0125077 | cheap 7 0 0.0000007 | dear 1334 567 0.012507"
+                        + " | by PLATFORM 1334 567 0.012507 | by TENANT 7 0 0.0000007");
     }
 
     /**
@@ -175,7 +205,8 @@ class DatabaseUsageReportsTest {
     /**
      * Point 55-2: a report is the same as when it summed the uses themselves, wherever its window starts and ends: on the hour,
      * within one, both within the same, or right at a use, which is in the window that it starts and not in the one it ends.
-     * The tenant's other application has a use at each of these moments too, and no report holds those.
+     * So are the calls that began at these moments and whose end was never recorded, here of 256 tokens for each of a use
+     * (point 120). The tenant's other application has a use at each of these moments too, and no report holds those.
      */
     @Test
     void everyWindowHoldsExactlyItsUses() throws SQLException {
@@ -185,6 +216,7 @@ class DatabaseUsageReportsTest {
         for (int i = 0; i < moments.size(); i++) {
             used("ten_a", "app_a", "m", moments.get(i), 1L << i, 0, "0.000001");
             used("ten_a", "app_a", "m", moments.get(i), 0, 1L << i, "0.0000001", "tenant");
+            began("ten_a", "app_a", "m", moments.get(i), 256L << i, "0.01", "platform");
             used("ten_a", "app_b", "m", moments.get(i), 1000, 1000, "1");
         }
         UsageReports tokyo = reports(TOKYO, "2026-11-20T00:00:00Z");
@@ -195,9 +227,9 @@ class DatabaseUsageReportsTest {
                         Instant.parse(moments.get(to)));
                 long uses = (1L << to) - (1L << from);
                 assertThat(line(report)).isEqualTo("%s %s %d %d %s | m %3$d %4$d %5$s | by PLATFORM %3$d 0 %s | by TENANT 0 %4$d %s"
-                        .formatted(moments.get(from), moments.get(to), uses, uses,
-                                new BigDecimal("0.0000011").multiply(BigDecimal.valueOf(to - from)).toPlainString(),
-                                new BigDecimal("0.000001").multiply(BigDecimal.valueOf(to - from)).toPlainString(),
+                        .formatted(moments.get(from), moments.get(to), 257 * uses, uses,
+                                new BigDecimal("0.0100011").multiply(BigDecimal.valueOf(to - from)).toPlainString(),
+                                new BigDecimal("0.010001").multiply(BigDecimal.valueOf(to - from)).toPlainString(),
                                 new BigDecimal("0.0000001").multiply(BigDecimal.valueOf(to - from)).toPlainString()));
             }
         }

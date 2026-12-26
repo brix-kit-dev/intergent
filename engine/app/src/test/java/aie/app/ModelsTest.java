@@ -73,7 +73,7 @@ class ModelsTest {
     private static final Audit NO_AUDIT = (entry, content) -> {
     };
     /** Metering that keeps nothing, for the tests of what the gateway is made of. */
-    private static final Metering NO_METERING = use -> {
+    private static final Metering NO_METERING = estimate -> use -> {
     };
     /** A policy that offers the conversation module's task, as a pack that routes it must (M3-4-4). */
     private static final RegionPack.Policy CHAT = new RegionPack.Policy(Set.of(Answers.TASK), RegionPack.AiDisclosure.REQUIRED, ZoneId.of("Asia/Tokyo"));
@@ -145,7 +145,7 @@ class ModelsTest {
     @Test
     void theDevPackGoesOnToTheStandInsFallback() {
         List<Metering.Use> metered = new ArrayList<>();
-        Gateway gateway = gateway(DEV, metered::add, TestApi.TELEMETRY, TestApi.TENANT_CALLS);
+        Gateway gateway = gateway(DEV, estimate -> metered::add, TestApi.TELEMETRY, TestApi.TENANT_CALLS);
         String said = "[fake down=fake pieces=2 delay=1ms] Hello";
         List<String> pieces = new ArrayList<>();
 
@@ -166,7 +166,7 @@ class ModelsTest {
     @Test
     void theDevPacksStandInIsTriedAgainWhenItFails() {
         List<Metering.Use> metered = new ArrayList<>();
-        Gateway gateway = gateway(DEV, metered::add, TestApi.TELEMETRY, TestApi.TENANT_CALLS);
+        Gateway gateway = gateway(DEV, estimate -> metered::add, TestApi.TELEMETRY, TestApi.TENANT_CALLS);
         String said = "[fake fail-first=2 pieces=2 delay=1ms] Hello";
         List<String> pieces = new ArrayList<>();
 
@@ -188,7 +188,7 @@ class ModelsTest {
     @Test
     void theDevPacksStandInIsSkippedOnceItsBreakerOpens() {
         List<Metering.Use> metered = new ArrayList<>();
-        Gateway gateway = gateway(DEV, metered::add, TestApi.TELEMETRY, TestApi.TENANT_CALLS);
+        Gateway gateway = gateway(DEV, estimate -> metered::add, TestApi.TELEMETRY, TestApi.TENANT_CALLS);
         for (int answer = 0; answer < 4; answer++) {
             assertThat(answered(gateway, "[fake down=fake pieces=2 delay=1ms] Hello")).isInstanceOf(Completed.class);
         }
@@ -201,7 +201,7 @@ class ModelsTest {
         assertThat(result).isEqualTo(new Completed(new Usage(said.length(), 28)));
         assertThat(metered).extracting(Metering.Use::model).containsExactly(FAKE_BACKUP);
         metered.clear();
-        assertThat(answered(gateway(DEV, metered::add, TestApi.TELEMETRY, TestApi.TENANT_CALLS), said))
+        assertThat(answered(gateway(DEV, estimate -> metered::add, TestApi.TELEMETRY, TestApi.TENANT_CALLS), said))
                 .isEqualTo(new Completed(new Usage(said.length(), 28)));
         assertThat(metered).extracting(Metering.Use::model).containsExactly(FakeModel.MODEL);
     }
@@ -227,7 +227,7 @@ class ModelsTest {
                 StandInAnthropic claude = new StandInAnthropic();
                 Models.Adapters adapters = adapters(jp, settings(" " + api.baseUrl() + "\n", base64(KEY + "\n"), claude.baseUrl(),
                         base64(CLAUDE_KEY)))) {
-            Gateway gateway = Models.gateway(jp, adapters, RoutingGateway.Keys.NONE, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
+            Gateway gateway = Models.gateway(jp, adapters, RoutingGateway.Keys.NONE, NO_AUDIT, estimate -> metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
                     TestApi.TENANT_CALLS, () -> false);
             List<String> pieces = new ArrayList<>();
 
@@ -285,7 +285,7 @@ class ModelsTest {
                 StandInAnthropic claude = new StandInAnthropic();
                 Models.Adapters adapters = adapters(jp, settings(api.baseUrl(), base64(KEY), " " + claude.baseUrl() + "\n",
                         base64(CLAUDE_KEY + "\n")))) {
-            Gateway gateway = Models.gateway(jp, adapters, RoutingGateway.Keys.NONE, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
+            Gateway gateway = Models.gateway(jp, adapters, RoutingGateway.Keys.NONE, NO_AUDIT, estimate -> metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
                     TestApi.TENANT_CALLS, () -> false);
             List<String> pieces = new ArrayList<>();
 
@@ -328,7 +328,7 @@ class ModelsTest {
         List<Metering.Use> metered = new ArrayList<>();
         try (StandInAnthropic claude = new StandInAnthropic();
                 Models.Adapters adapters = adapters(jp, settings(NOWHERE + "/v1", base64(KEY), claude.baseUrl(), base64(CLAUDE_KEY)))) {
-            Gateway gateway = Models.gateway(jp, adapters, RoutingGateway.Keys.NONE, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
+            Gateway gateway = Models.gateway(jp, adapters, RoutingGateway.Keys.NONE, NO_AUDIT, estimate -> metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
                     TestApi.TENANT_CALLS, () -> false);
             List<String> pieces = new ArrayList<>();
 
@@ -355,7 +355,7 @@ class ModelsTest {
         try (StandInOpenAi api = new StandInOpenAi(Set.of("gpt-6-luna"));
                 StandInAnthropic claude = new StandInAnthropic(Set.of("claude-haiku-5-5"));
                 Models.Adapters adapters = adapters(jp, settings(api.baseUrl(), base64(KEY), claude.baseUrl(), base64(CLAUDE_KEY)))) {
-            Gateway gateway = Models.gateway(jp, adapters, RoutingGateway.Keys.NONE, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
+            Gateway gateway = Models.gateway(jp, adapters, RoutingGateway.Keys.NONE, NO_AUDIT, estimate -> metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
                     TestApi.TENANT_CALLS, () -> false);
             List<String> pieces = new ArrayList<>();
 
@@ -417,7 +417,7 @@ class ModelsTest {
         try (StandInOpenAi api = new StandInOpenAi();
                 StandInAnthropic claude = new StandInAnthropic();
                 Models.Adapters adapters = adapters(jp, settings(api.baseUrl(), base64(KEY), claude.baseUrl(), base64(CLAUDE_KEY)))) {
-            Gateway gateway = Models.gateway(jp, adapters, keys, (entry, content) -> audited.add(entry), metered::add,
+            Gateway gateway = Models.gateway(jp, adapters, keys, (entry, content) -> audited.add(entry), estimate -> metered::add,
                     TestApi.WITHIN_BUDGET, TestApi.TELEMETRY, TestApi.TENANT_CALLS, () -> false);
 
             Result own = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, "Hello")), () -> false,
@@ -467,7 +467,7 @@ class ModelsTest {
                 StandInAnthropic claude = new StandInAnthropic();
                 Models.Adapters adapters = adapters(jp, settings(api.baseUrl(), base64(KEY), claude.baseUrl(),
                         base64(CLAUDE_KEY)))) {
-            Gateway gateway = Models.gateway(jp, adapters, keys, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET,
+            Gateway gateway = Models.gateway(jp, adapters, keys, NO_AUDIT, estimate -> metered::add, TestApi.WITHIN_BUDGET,
                     TestApi.TELEMETRY, TestApi.TENANT_CALLS, () -> false);
 
             Result own = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, "Hello")), () -> false,
@@ -525,7 +525,7 @@ class ModelsTest {
         try (StandInAnthropic claude = new StandInAnthropic();
                 Models.Adapters adapters = adapters(pack, Map.of("engine.model.anthropic.base.url", claude.baseUrl(),
                         "engine.model.anthropic.api.key", base64(CLAUDE_KEY)))) {
-            Gateway gateway = Models.gateway(pack, adapters, keys, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET,
+            Gateway gateway = Models.gateway(pack, adapters, keys, NO_AUDIT, estimate -> metered::add, TestApi.WITHIN_BUDGET,
                     TestApi.TELEMETRY, TestApi.TENANT_CALLS, () -> false);
 
             Result own = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, "Hello")), () -> false,
@@ -587,7 +587,7 @@ class ModelsTest {
         List<Metering.Use> metered = new ArrayList<>();
         try (StandInOpenAi api = new StandInOpenAi(Set.of(), Map.of("gpt-6-luna", 2));
                 Models.Adapters adapters = adapters(jp, settings(api.baseUrl(), base64(KEY), NOWHERE, base64(CLAUDE_KEY)))) {
-            Gateway gateway = Models.gateway(jp, adapters, RoutingGateway.Keys.NONE, NO_AUDIT, metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
+            Gateway gateway = Models.gateway(jp, adapters, RoutingGateway.Keys.NONE, NO_AUDIT, estimate -> metered::add, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
                     TestApi.TENANT_CALLS, () -> false);
             List<String> pieces = new ArrayList<>();
 
@@ -975,7 +975,7 @@ class ModelsTest {
         List<Metering.Use> metered = new ArrayList<>();
         Gateway gateway = gateway(new RegionPack("jp", Map.of(FakeModel.MODEL, priced), Map.of(), Map.of(Answers.TASK,
                 new Route(List.of(FakeModel.MODEL), Duration.ofMinutes(2), CheckMode.SENTENCE, TestApi.prompts(List.of(FakeModel.MODEL)))),
-                CHAT), metered::add, TestApi.TELEMETRY, TestApi.TENANT_CALLS);
+                CHAT), estimate -> metered::add, TestApi.TELEMETRY, TestApi.TENANT_CALLS);
 
         Result result = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, "Hello")), () -> false,
                 DataClass.PUBLIC, hello(gateway), "msg_1"), piece -> { });
@@ -1198,7 +1198,7 @@ class ModelsTest {
         try (StandInOpenAi api = new StandInOpenAi();
                 StandInAnthropic claude = new StandInAnthropic();
                 Models.Adapters adapters = adapters(jp, settings(api.baseUrl(), base64(KEY), claude.baseUrl(), base64(CLAUDE_KEY)))) {
-            Gateway gateway = Models.gateway(jp, adapters, chose, (entry, content) -> { }, metered::add, TestApi.WITHIN_BUDGET,
+            Gateway gateway = Models.gateway(jp, adapters, chose, (entry, content) -> { }, estimate -> metered::add, TestApi.WITHIN_BUDGET,
                     TestApi.TELEMETRY, TestApi.TENANT_CALLS, () -> false);
 
             Result result = gateway.answer(new Request(Answers.TASK, List.of(new Turn(Role.USER, "Hello")), () -> false,

@@ -5,21 +5,36 @@ import java.util.Locale;
 
 /**
  * Metering (blueprint 7.4, M3-6): what each model call used and cost, one record a call, added and never changed. The
- * gateway adds the records at each call's end, so no module goes around them (blueprint 9.1); budgets are counted from
- * them (M3-6-2). Costs are in US dollars, as the providers price their models (M3-6 decision 1), and exact: a sum of
- * records is the sum of what the calls cost. Each record says who pays the model's provider for its call: the platform, or
- * the tenant whose application's key the call went with (ADR-0002 decision 7, point 53-5-3-1). A record keeps no text of
- * what anyone said.
+ * gateway begins the record before each call and ends it with the call, so no module goes around it (blueprint 9.1);
+ * budgets are counted from the records (M3-6-2). A call counts with an estimate until its end is recorded, and for good
+ * when none ever is, as when its process is killed (point 120). Costs are in US dollars, as the providers price their
+ * models (M3-6 decision 1), and exact: a sum of records is the sum of what the calls cost. Each record says who pays the
+ * model's provider for its call: the platform, or the tenant whose application's key the call went with (ADR-0002
+ * decision 7, point 53-5-3-1). A record keeps no text of what anyone said.
  */
+@FunctionalInterface
 public interface Metering {
 
     /**
-     * Records one model call, in a short transaction of its own, outside any other.
+     * Records that a model call is about to be made, in a short transaction of its own, outside any other. From then on it
+     * counts with this estimate.
      *
-     * @throws RuntimeException when the record cannot be added, such as {@link aie.ports.DatabaseException}; nothing is
-     *     added then
+     * @throws RuntimeException when it cannot be recorded, such as {@link aie.ports.DatabaseException}: the call is not to
+     *     be made then
      */
-    void record(Use use);
+    Open begin(Use estimate);
+
+    /** A call that counts with its estimate, until this ends it. */
+    @FunctionalInterface
+    interface Open {
+
+        /**
+         * Records what the call used in place of its estimate, in a short transaction of its own, outside any other.
+         *
+         * @throws RuntimeException when it cannot be recorded: the call goes on counting with its estimate then
+         */
+        void end(Use use);
+    }
 
     /**
      * What one model call used and cost.

@@ -5,14 +5,15 @@ import java.time.Instant;
 import java.util.List;
 
 /**
- * What an application's model calls used and cost in a window of time (M3-6-4), as metering recorded them: every call,
- * however it ended. The interface layer reads it for {@code GET /v1/usage}; the tenant's budget is not part of it, since
- * a budget belongs to the whole tenant and a key to one application (M3-6 decision 6).
+ * What an application's model calls used and cost in a window of time (M3-6-4), as metering recorded them: every call that
+ * began in it, however it ended, and with its estimate until its end is recorded (point 120). The interface layer reads it
+ * for {@code GET /v1/usage}; the tenant's budget is not part of it, since a budget belongs to the whole tenant and a key to
+ * one application (M3-6 decision 6).
  */
 public interface UsageReports {
 
     /**
-     * The calls of the application from {@code from} on and before {@code to}, in a short transaction of its own. Without
+     * The calls of the application that began from {@code from} on and before {@code to}, in a short transaction. Without
      * {@code from}, the window starts with this month in the region's time zone; without {@code to}, it ends with this
      * month.
      *

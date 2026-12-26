@@ -1319,6 +1319,34 @@ class AnswersTest {
     }
 
     /**
+     * Point 120 on the real database and the real gateway: a call counts against its tenant's budget from before its model
+     * is asked, with an estimate of its input. So what the model of this test reads while it answers is what a process
+     * killed at that moment leaves behind. The call's end puts the model's own count in the estimate's place.
+     */
+    @Test
+    void aCallCountsFromBeforeItsModelIsAsked() throws Exception {
+        Budgets budgets = TestApi.budgets(pool);
+        List<BigDecimal> underWay = new CopyOnWriteArrayList<>();
+        ModelPort model = (request, output) -> {
+            underWay.add(budgets.standing(caller.tenantId()).spent());
+            output.text("Fine. ");
+            return new ModelPort.Completed(new ModelPort.Usage(1234, 567));
+        };
+        Gateway priced = new RoutingGateway(Map.of("priced", new RoutingGateway.Model(model, DataClass.SENSITIVE,
+                        new ModelSpec.Price(new BigDecimal("3"), new BigDecimal("15")))),
+                Map.of(Answers.TASK, new Route(List.of("priced"), Duration.ofSeconds(30), CheckMode.SENTENCE,
+                        Map.of("priced", new aie.core.gateway.internal.Prompt("customer_chat/test/v1", "Answer the test.")))),
+                Models.checks(), new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool), budgets, TestApi.TELEMETRY, TestApi.TENANT_CALLS, pool::insideTx);
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, priced)) {
+            awaitEnd(started(answers.ask(caller, conversation, "How much?", DataClass.PUBLIC)));
+        }
+
+        // 16 characters of the prompt and 9 of the question, each counted as a token, at 3 dollars a million.
+        assertThat(underWay).singleElement().satisfies(spent -> assertThat(spent).isEqualByComparingTo("0.000075"));
+        assertThat(budgets.standing(caller.tenantId()).spent()).isEqualByComparingTo("0.012207");
+    }
+
+    /**
      * M3-6-2 on the real database and the real gateway: what an answer cost counts against its tenant's budget at once.
      * Once the tenant has spent its own limit, here exactly what its first answer cost, its next question is
      * BudgetExceeded before anything is stored, however it reads: no question, no answer, no audit and no use, and no

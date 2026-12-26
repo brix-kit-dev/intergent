@@ -109,8 +109,8 @@ class AnthropicModelTest {
         return ask(said, WAIT, NEVER);
     }
 
-    private static long estimated(String said) {
-        return AnthropicModel.estimatedInput(PROMPT, List.of(new Turn(Role.USER, said)));
+    private long estimated(String said) {
+        return model.estimatedInput(PROMPT, List.of(new Turn(Role.USER, said)));
     }
 
     private static Duration since(long nanos) {
@@ -907,9 +907,9 @@ class AnthropicModelTest {
 
     @Test
     void anEstimateCountsEachCharacterThatIsNotAsciiAndEveryFourThatAreAndEachMessage() {
-        assertThat(AnthropicModel.estimatedInput("abcd", List.of(new Turn(Role.USER, "日本語"))))
+        assertThat(model.estimatedInput("abcd", List.of(new Turn(Role.USER, "日本語"))))
                 .isEqualTo(3 + 1 + 2 * AnthropicModel.MESSAGE_TOKENS + AnthropicModel.REPLY_TOKENS);
-        assertThat(AnthropicModel.estimatedInput("abcde", List.of(new Turn(Role.USER, "😀"), new Turn(Role.ASSISTANT, ""))))
+        assertThat(model.estimatedInput("abcde", List.of(new Turn(Role.USER, "😀"), new Turn(Role.ASSISTANT, ""))))
                 .as("five ASCII characters round up, and a pair of surrogates is one character")
                 .isEqualTo(2 + 1 + 3 * AnthropicModel.MESSAGE_TOKENS + AnthropicModel.REPLY_TOKENS);
     }

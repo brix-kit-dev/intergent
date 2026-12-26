@@ -518,8 +518,8 @@ public final class DatabaseMessages implements Messages {
             if (outcome.get() instanceof Expiry.Ended ended) {
                 signals.ring(messageId);
                 if (ended.ending() == EventType.MESSAGE_CANCELLED) {
-                    LOG.warn("Answer {} was cancelled after its writer's lease ran out, so what its model used is not known"
-                            + " and counts as 0", messageId);
+                    LOG.warn("Answer {} was cancelled after its writer's lease ran out, so what its model used is not known."
+                            + " It says 0, and metering counts an estimate", messageId);
                 }
             }
             return outcome.get();

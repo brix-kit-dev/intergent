@@ -121,7 +121,10 @@ class KeyChecksTest {
     /** Tracing, which keeps each model call's span and each call it counted. */
     private final RecordingTelemetry telemetry = new RecordingTelemetry();
     private final Audit audit = (entry, content) -> accounted.add(entry);
-    private final Metering metering = accounted::add;
+    private final Metering metering = estimate -> {
+        accounted.add(estimate);
+        return accounted::add;
+    };
     private final Budgets budgets = new Budgets() {
         @Override
         public Standing standing(String tenantId) {

@@ -336,8 +336,9 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * pieces it still sends are dropped, and the answer ends as blocked, whatever the model says. What is still held when
      * the model completes is checked then; what a model that failed or was cancelled leaves held never goes out. The
      * model's reason for a failure goes to the log alone, with the task, the model and the pieces sent; a stopped answer
-     * is logged by its rule. The audit's entry before the call comes once everything else is ready, right before the
-     * model is asked; the entry at its end comes once the answer has ended, before the result goes back. Once the request
+     * is logged by its rule. The audit's entry before the call comes once everything else is ready, and
+     * after it the metering of the call begins (point 120): should that fail, the model is not asked, and the entry stands
+     * without one for its end. That one comes once the answer has ended, before the result goes back. Once the request
      * is found well formed, the call takes one of its tenant's places (M3-6-3): the one the receipt kept since the check,
      * for its first call, or a free one for a later call, which is refused without one. The place goes back when the call
      * returns or throws. A request refused before that leaves the receipt's place kept, for its caller to give back. An
@@ -646,12 +647,14 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * traceparent header, so that the model's service can join the trace (M3-7-3-3). The call counts in the metrics as
      * it ends, by its tenant, task, model and who pays for it (M3-7-4-1, point 53-5-3-1); one that throws counts as
      * failed, by the class of what it threw, with no use. Either way its time there is the model's alone, up to its
-     * return, not the metering's nor the writes' after it (point 106). Metering records the model's use as soon as the
-     * model returned, before what the check held until the end goes out as the output's last piece (point 106): so a
-     * check that throws at that end leaves the use metered, though the metrics count none, and a model that throws
-     * leaves none. A call with the application's own key sends it in place of the adapter's (point 53-5-3-3): the
-     * tenant pays for it, and its entries name the key by its ID. A model that is silent for too long is stopped as a
-     * cancel stops it, and the call ends as failed for its silence (point 84); its input counts, as the model read it.
+     * return, not the metering's nor the writes' after it (point 106). The call counts with an estimate of its input from
+     * before the model is asked, and one that cannot be recorded so is not made (point 120). Metering records the model's
+     * use in the estimate's place as soon as the model returned, before what the check held until the end goes out as the
+     * output's last piece (point 106): so a check that throws at that end leaves the use metered, though the metrics
+     * count none, and a model that throws leaves the estimate. A call with the application's own key sends it in place of
+     * the adapter's (point 53-5-3-3): the tenant pays for it, and its entries name the key by its ID. A model that is
+     * silent for too long is stopped as a cancel stops it, and the call ends as failed for its silence (point 84); its
+     * input counts, as the model read it.
      *
      * @param key the application's own key the call goes with, or null for the adapter's own, the platform's
      * @param silence how long the model may send nothing
@@ -665,8 +668,11 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         Checks.Output check = checks.output(request.task(), route.checks(), prompt.text());
         AtomicReference<String> stopped = new AtomicReference<>();
         StringBuffer released = new StringBuffer();
+        ModelPort port = models.get(model).port();
         audit.add(entry(caller, request, Audit.Event.MODEL_CALLED, model, prompt, null, modelKeyId),
                 new Audit.Content(question.text, null));
+        Metering.Open counting = metering.begin(use(caller, request, model,
+                new ModelPort.Usage(port.estimatedInput(prompt.text(), shown), 0), paidBy));
         Result result;
         ModelPort.Result outcome;
         BigDecimal cost;
@@ -683,7 +689,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
             Duration took = null;
             silence.begins();
             try {
-                outcome = silence.of(request, models.get(model).port().generate(call, piece -> {
+                outcome = silence.of(request, port.generate(call, piece -> {
                     silence.breaks();
                     firstPiece.compareAndSet(NO_PIECE, System.nanoTime() - started);
                     if (stopped.get() == null) {
@@ -695,9 +701,9 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
                 took = since(started);
                 // What the model used is metered as soon as it returned, before the held end goes out: a writer that waits
                 // for that end, as a stopping instance's may, holds up no metering (point 106).
-                cost = models.get(model).price().cost(outcome.usage().inputTokens(), outcome.usage().outputTokens());
-                meter(new Metering.Use(requestId(), caller.tenantId(), caller.applicationId(), request.messageId(), request.task(),
-                        model, outcome.usage().inputTokens(), outcome.usage().outputTokens(), cost, paidBy));
+                Metering.Use used = use(caller, request, model, outcome.usage(), paidBy);
+                cost = used.cost();
+                meter(counting, used);
                 if (stopped.get() == null && outcome instanceof ModelPort.Completed) {
                     release(check.end(), output::lastText, stopped, released);
                 }
@@ -812,15 +818,23 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         }
     }
 
+    /** What a call used, with what that costs by its model's price. */
+    private Metering.Use use(Caller caller, Request request, String model, ModelPort.Usage usage, Metering.Payer paidBy) {
+        return new Metering.Use(requestId(), caller.tenantId(), caller.applicationId(), request.messageId(), request.task(), model,
+                usage.inputTokens(), usage.outputTokens(),
+                models.get(model).price().cost(usage.inputTokens(), usage.outputTokens()), paidBy);
+    }
+
     /**
      * Records what a call used, once it has ended, however it ended. One that cannot be recorded goes to the log with all
-     * of its fields, as an audit entry of what happened does, and what happened stands.
+     * of its fields, as an audit entry of what happened does, and what happened stands; the call goes on counting with its
+     * estimate (point 120).
      */
-    private void meter(Metering.Use use) {
+    private static void meter(Metering.Open counting, Metering.Use use) {
         try {
-            metering.record(use);
+            counting.end(use);
         } catch (RuntimeException e) {
-            LOG.error("Metering could not record {}, so this line keeps it", use, e);
+            LOG.error("Metering could not record {}, so this line keeps it, and the call counts with its estimate", use, e);
         }
     }
 
@@ -972,8 +986,8 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * DatabasePort#UNDER_WAY} since the first, by the gateway's clock, so that the reads take no longer together than one
      * may alone, however many there are (point 53-7-2): a key for each provider, the limit of who pays and the choice. Once
      * it is used up, a read still tries once, if a connection is free at once, and not again. A try that has begun runs its
-     * course, and the answer reads its history and writes its first audit record with times of their own, so this keeps
-     * the reads from adding up, not the answer within its lease.
+     * course, and the answer reads its history, writes its first audit record and begins its metering with times of their
+     * own, so this keeps the reads from adding up, not the answer within its lease.
      */
     private Duration readsLeft(long readsFrom) {
         return Duration.ofNanos(Math.max(0, DatabasePort.UNDER_WAY.toNanos() - (clock.getAsLong() - readsFrom)));

@@ -149,9 +149,14 @@ class OwnKeysTest {
     private volatile RuntimeException unnoted;
     private final List<Audit.Entry> audited = new CopyOnWriteArrayList<>();
     private final List<Metering.Use> metered = new CopyOnWriteArrayList<>();
+    /** The estimates with which the calls began to count (point 120), in order. */
+    private final List<Metering.Use> begun = new CopyOnWriteArrayList<>();
     private final RecordingTelemetry telemetry = new RecordingTelemetry();
     private final Audit audit = (entry, content) -> audited.add(entry);
-    private final Metering metering = metered::add;
+    private final Metering metering = estimate -> {
+        begun.add(estimate);
+        return metered::add;
+    };
     /** The budgets the gateway asked for, in order (point 53-6-1). */
     private final List<String> budgetsAsked = new CopyOnWriteArrayList<>();
     /** Where the tenant stands with the platform when a test says so, and else far below its limit. */
@@ -395,6 +400,7 @@ class OwnKeysTest {
         assertThat(reads).containsExactly("ten_a/app_a/anthropic", "ten_a/app_a/other");
         assertThat(calls).containsExactly(PLATFORMS + " with the platform's key");
         assertThat(entries()).containsExactly("model_called openai/gpt null", "completed openai/gpt null");
+        assertThat(begun).extracting(Metering.Use::paidBy).containsExactly(Metering.Payer.PLATFORM);
         assertThat(metered).extracting(Metering.Use::paidBy).containsExactly(Metering.Payer.PLATFORM);
         assertThat(telemetry.spans).singleElement().satisfies(span -> assertThat(span.attributes).containsEntry("aie.paid_by",
                 "platform"));
@@ -443,6 +449,7 @@ class OwnKeysTest {
 
         assertThat(calls).containsExactly(CLAUDE + " with its key", CLAUDE + " with its key", CLAUDE + " with its key",
                 BACKUP + " with its key");
+        assertThat(begun).extracting(Metering.Use::paidBy).containsOnly(Metering.Payer.TENANT).hasSize(4);
         assertThat(metered).extracting(Metering.Use::paidBy).containsOnly(Metering.Payer.TENANT).hasSize(4);
         assertThat(reads).as("read once, before the answer").containsExactly("ten_a/app_a/anthropic", "ten_a/app_a/other");
     }

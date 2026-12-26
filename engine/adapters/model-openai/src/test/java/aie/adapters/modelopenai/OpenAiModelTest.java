@@ -107,8 +107,8 @@ class OpenAiModelTest {
         return ask(said, WAIT, NEVER);
     }
 
-    private static long estimated(String said) {
-        return OpenAiModel.estimatedInput(PROMPT, List.of(new Turn(Role.USER, said)));
+    private long estimated(String said) {
+        return model.estimatedInput(PROMPT, List.of(new Turn(Role.USER, said)));
     }
 
     private static Duration since(long nanos) {
@@ -855,9 +855,9 @@ class OpenAiModelTest {
 
     @Test
     void anEstimateCountsEachCharacterThatIsNotAsciiAndEveryFourThatAreAndEachMessage() {
-        assertThat(OpenAiModel.estimatedInput("abcd", List.of(new Turn(Role.USER, "日本語"))))
+        assertThat(model.estimatedInput("abcd", List.of(new Turn(Role.USER, "日本語"))))
                 .isEqualTo(3 + 1 + 2 * OpenAiModel.MESSAGE_TOKENS + OpenAiModel.REPLY_TOKENS);
-        assertThat(OpenAiModel.estimatedInput("abcde", List.of(new Turn(Role.USER, "😀"), new Turn(Role.ASSISTANT, ""))))
+        assertThat(model.estimatedInput("abcde", List.of(new Turn(Role.USER, "😀"), new Turn(Role.ASSISTANT, ""))))
                 .as("five ASCII characters round up, and a pair of surrogates is one character")
                 .isEqualTo(2 + 1 + 3 * OpenAiModel.MESSAGE_TOKENS + OpenAiModel.REPLY_TOKENS);
     }

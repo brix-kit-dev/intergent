@@ -105,6 +105,12 @@ class TenantIsolationTest {
                     VALUES ('use_{tenant}', '{tenant}', 'app_{tenant}', 'msg_{tenant}', 'customer_chat', 'fake', 5, 2, 0.000045,
                         'platform')
                     """),
+            Sample.removable("metering_open_calls", """
+                    INSERT INTO metering_open_calls (use_id, tenant_id, application_id, message_id, task, model, input_tokens,
+                        output_tokens, cost_usd, paid_by)
+                    VALUES ('use_{tenant}', '{tenant}', 'app_{tenant}', 'msg_{tenant}', 'customer_chat', 'fake', 5, 0, 0.000015,
+                        'platform')
+                    """),
             Sample.withAnother("metering_usage_hours", """
                     INSERT INTO metering_usage_hours (tenant_id, hour, application_id, paid_by, model, part, input_tokens,
                         output_tokens, cost_usd)
@@ -149,6 +155,8 @@ class TenantIsolationTest {
         OWN_ROWS,
         /** Change them, its own rows only, but never delete them: the table grants engine_app UPDATE and no DELETE. */
         CHANGES_OWN_ROWS,
+        /** Delete them, its own rows only, but never change them: the table grants engine_app DELETE and no UPDATE. */
+        DELETES_OWN_ROWS,
         /** Neither: the table grants engine_app no UPDATE and no DELETE. */
         ADD_ONLY,
         /**
@@ -196,6 +204,10 @@ class TenantIsolationTest {
             return new Sample(table, insert, Writes.CHANGES_OWN_ROWS, "permission denied", "permission denied", null);
         }
 
+        static Sample removable(String table, String insert) {
+            return new Sample(table, insert, Writes.DELETES_OWN_ROWS, "permission denied", null, null);
+        }
+
         /** No UPDATE, and a DELETE that the table's own rules refuse for engine_app with this reason. */
         static Sample voidsOnly(String table, String insert, String deleteRefusal) {
             return new Sample(table, insert, Writes.VOIDS_ONLY, "permission denied", deleteRefusal, null);
@@ -214,16 +226,16 @@ class TenantIsolationTest {
         /** Whether engine_app may update tenant_id, whether or not its rules then refuse the rows it reaches. */
         boolean grantsUpdateOfTenantId() {
             return writes != Writes.ADD_ONLY && writes != Writes.VOIDS_ONLY && writes != Writes.WIPES_OWN_ROWS
-                    && writes != Writes.COMES_WITH_ANOTHER;
+                    && writes != Writes.COMES_WITH_ANOTHER && writes != Writes.DELETES_OWN_ROWS;
         }
 
         /** Whether engine_app holds DELETE on the table at all, whether or not its rules then refuse the rows it reaches. */
         boolean holdsDelete() {
-            return writes == Writes.OWN_ROWS || writes == Writes.VOIDS_ONLY;
+            return grantsDelete() || writes == Writes.VOIDS_ONLY;
         }
 
         boolean grantsDelete() {
-            return writes == Writes.OWN_ROWS;
+            return writes == Writes.OWN_ROWS || writes == Writes.DELETES_OWN_ROWS;
         }
 
         /** Whether a row is added by its insert, and not with another table's row. */
@@ -437,15 +449,17 @@ class TenantIsolationTest {
         }
     }
 
-    /** Not even its own rows: the grant is missing, or the table refuses the change itself. */
+    /**
+     * Not even its own rows: the grant is missing, or the table refuses the change itself. Whether one may be deleted, the
+     * tests above and below tell.
+     */
     @ParameterizedTest
     @MethodSource("unchangeableTables")
-    void anUnchangeableTableRefusesEveryChangeAndDelete(String table) throws SQLException {
+    void anUnchangeableTableRefusesEveryChange(String table) throws SQLException {
         Sample sample = sampleOf(table);
 
         assertRefused(() -> asTenant(TENANT_A, "UPDATE " + table + " SET tenant_id = 'ten_a'"), sample.refusal());
         assertRefused(() -> asTenant(TENANT_A, "UPDATE " + table + " SET tenant_id = 'ten_b'"), sample.refusal());
-        assertRefused(() -> asTenant(TENANT_A, "DELETE FROM " + table), sample.deleteRefusal());
 
         assertThat(rowsIn(table)).containsExactly(TENANT_A, TENANT_B);
     }
