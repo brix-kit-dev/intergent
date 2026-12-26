@@ -45,6 +45,8 @@ public final class SignedSessionTokens implements SessionTokens {
     private static final String SCOPES = "scp";
     private static final String CONTEXT = "ctx";
     private static final String LOCALE = "loc";
+    /** When a visitor's first token was issued. Only the later ones have it, as the first one's own issue time says it. */
+    private static final String SINCE = "snc";
 
     private final Clock clock;
     private final String signingKeyId;
@@ -74,6 +76,16 @@ public final class SignedSessionTokens implements SessionTokens {
 
     @Override
     public Issued issue(Session session) {
+        return issue(session, null);
+    }
+
+    @Override
+    public Issued renew(Session session, Instant since) {
+        return issue(session, since);
+    }
+
+    /** @param since when the first token of a visitor was issued, or null for a first token, which does not say */
+    private Issued issue(Session session, Instant since) {
         int claimsBytes = claimsBytes(session.scopes(), session.context());
         if (claimsBytes > MAX_CLAIMS_BYTES) {
             throw new IllegalArgumentException(
@@ -97,6 +109,9 @@ public final class SignedSessionTokens implements SessionTokens {
         if (session.locale() != null) {
             claims.claim(LOCALE, session.locale());
         }
+        if (since != null) {
+            claims.claim(SINCE, since.getEpochSecond());
+        }
         JWSHeader header = new JWSHeader.Builder(JWSAlgorithm.HS256).keyID(signingKeyId).type(JOSEObjectType.JWT).build();
         SignedJWT token = new SignedJWT(header, claims.build());
         try {
@@ -117,25 +132,31 @@ public final class SignedSessionTokens implements SessionTokens {
     @Override
     public Optional<Verified> verify(String token) {
         Instant now = clock.instant();
-        return signed(token).filter(signed -> now.isBefore(signed.expiresAt()));
+        return signed(token).filter(signed -> now.isBefore(signed.expiresAt()))
+                .map(signed -> new Verified(signed.session(), signed.expiresAt()));
     }
 
     /** A token of a host's end user is left out before its expiry is looked at, so it fails the same whenever it comes. */
     @Override
-    public Optional<Session> renewable(String token) {
+    public Optional<Renewable> renewable(String token) {
         Instant now = clock.instant();
         return signed(token)
                 .filter(signed -> signed.session().identityLevel() == IdentityLevel.ANONYMOUS)
                 .filter(signed -> now.isBefore(signed.expiresAt().plus(RENEWAL_WINDOW)))
-                .map(Verified::session);
+                .filter(signed -> signed.since() != null && now.isBefore(signed.since().plus(RENEWAL_LIMIT)))
+                .map(signed -> new Renewable(signed.session(), signed.since()));
+    }
+
+    /** @param since when the first token of its end user was issued, or null when the token does not say */
+    private record Signed(Session session, Instant expiresAt, Instant since) {
     }
 
     /**
-     * The session and expiry of a token signed with HS256 by a known key, whether or not it has expired; empty when it
-     * is malformed, changed, signed with another algorithm or an unknown key, has no expiry, or holds a claim of the
-     * wrong shape.
+     * What a token says that is signed with HS256 by a known key, whether or not it has expired; empty when it is
+     * malformed, changed, signed with another algorithm or an unknown key, has no expiry, or holds a claim of the wrong
+     * shape.
      */
-    private Optional<Verified> signed(String token) {
+    private Optional<Signed> signed(String token) {
         if (token == null) {
             return Optional.empty();
         }
@@ -151,7 +172,9 @@ public final class SignedSessionTokens implements SessionTokens {
             if (expiresAt == null) {
                 return Optional.empty();
             }
-            return session(claims).map(session -> new Verified(session, expiresAt.toInstant()));
+            Date since = claims.getClaim(SINCE) == null ? claims.getIssueTime() : claims.getDateClaim(SINCE);
+            return session(claims).map(session ->
+                    new Signed(session, expiresAt.toInstant(), since == null ? null : since.toInstant()));
         } catch (ParseException | JOSEException e) {
             return Optional.empty();
         }

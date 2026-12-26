@@ -14,7 +14,8 @@ import java.util.regex.Pattern;
  * uses it. A token names its tenant, application and end user, how far the host vouches for that user, what the token
  * may do, the identifiers the host bound to the session, and the end user's language when the host gave one. It is
  * signed, so checking it reads no table (blueprint 7.6), and it ends after {@link #LIFETIME}. An anonymous one can be
- * traded for a new token of the same end user until {@link #RENEWAL_WINDOW} after that.
+ * traded for a new token of the same end user until {@link #RENEWAL_WINDOW} after that, and until {@link #RENEWAL_LIMIT}
+ * after that visitor's first token.
  */
 public interface SessionTokens {
 
@@ -26,6 +27,12 @@ public interface SessionTokens {
      * comes back within it goes on with the same conversations (point 43). It is fixed, like {@link #LIFETIME}.
      */
     Duration RENEWAL_WINDOW = Duration.ofDays(7);
+
+    /**
+     * How long after a visitor's first token their end user can be renewed, however new the last token is (ADR-0005). So
+     * whoever gets hold of a visitor's token does not read their conversations for ever. It is fixed, like {@link #LIFETIME}.
+     */
+    Duration RENEWAL_LIMIT = Duration.ofDays(30);
 
     /**
      * The shapes of the IDs a token carries: the type prefix of blueprint 6.2, then 1 to 60 letters and digits. An ID
@@ -72,6 +79,12 @@ public interface SessionTokens {
     Issued issue(Session session);
 
     /**
+     * Like {@link #issue}, for a visitor whose earlier token {@link #renewable} read: the new token says when their first
+     * one was issued, for {@link #RENEWAL_LIMIT} to count from.
+     */
+    Issued renew(Session session, Instant since);
+
+    /**
      * How many bytes these scopes and context take in a token: the compact UTF-8 JSON that a token writes for them,
      * escapes included. Empty ones take none, because a token leaves them out.
      */
@@ -86,11 +99,12 @@ public interface SessionTokens {
     /**
      * The session in an anonymous token that a visitor may trade for a new token of the same end user (point 43): one
      * that {@link #verify} would take but for its expiry, and that has not expired, or expired less than
-     * {@link #RENEWAL_WINDOW} ago. Empty for any other token, and every failure looks the same, as for {@link #verify}.
+     * {@link #RENEWAL_WINDOW} ago, when their first token was issued less than {@link #RENEWAL_LIMIT} ago. Empty for any
+     * other token, and every failure looks the same, as for {@link #verify}.
      * A token of a host's end user is never renewable, not even while it works, because only the host vouches for that
      * user. Like {@link #verify}, it reads no table.
      */
-    Optional<Session> renewable(String token);
+    Optional<Renewable> renewable(String token);
 
     /** How far the host vouches for the end user. Anonymous tokens come from site keys, not from a server key. */
     enum IdentityLevel {
@@ -156,5 +170,9 @@ public interface SessionTokens {
 
     /** The session a valid token carries, and the moment it stops working. */
     record Verified(Session session, Instant expiresAt) {
+    }
+
+    /** The session a visitor's earlier token carries, and when that visitor's first token was issued. */
+    record Renewable(Session session, Instant since) {
     }
 }

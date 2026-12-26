@@ -142,9 +142,11 @@ class IdentityController implements IdentityApi {
         String locale = SessionRequests.locale(body.getLocale());
         String previousToken = SessionRequests.previousToken(body.getPreviousToken());
         Owner caller = caller();
-        String endUserId = renewed(caller, previousToken).orElseGet(() -> endUsers.anonymous(caller));
-        Issued issued = sessionTokens.issue(new SessionTokens.Session(caller.tenantId(), caller.applicationId(), endUserId,
-                IdentityLevel.ANONYMOUS, List.of(), Map.of(), locale));
+        SessionTokens.Renewable before = renewable(caller, previousToken).orElse(null);
+        String endUserId = before == null ? endUsers.anonymous(caller) : before.session().endUserId();
+        SessionTokens.Session visitor = new SessionTokens.Session(caller.tenantId(), caller.applicationId(), endUserId,
+                IdentityLevel.ANONYMOUS, List.of(), Map.of(), locale);
+        Issued issued = before == null ? sessionTokens.issue(visitor) : sessionTokens.renew(visitor, before.since());
         request.setAttribute(IdempotencyFilter.NOT_STORED, Set.of("token"));
         Session answer = new Session(issued.expiresAt().atOffset(ZoneOffset.UTC), endUserId, IdentityLevel.ANONYMOUS.wireName())
                 .token(issued.token())
@@ -153,16 +155,15 @@ class IdentityController implements IdentityApi {
     }
 
     /**
-     * The end user of a visitor's earlier token, when SessionTokens can renew it and it is of the caller's tenant and
-     * application (point 43). Nothing else carries over: the new token has the locale this request gives, as for any
-     * visitor.
+     * A visitor's earlier token, when SessionTokens can renew it and it is of the caller's tenant and application (point
+     * 43). Its end user carries over, and when their first token was issued. Nothing else does: the new token has the
+     * locale this request gives, as for any visitor.
      */
-    private Optional<String> renewed(Owner caller, @Nullable String previousToken) {
+    private Optional<SessionTokens.Renewable> renewable(Owner caller, @Nullable String previousToken) {
         return Optional.ofNullable(previousToken)
                 .flatMap(sessionTokens::renewable)
-                .filter(session -> session.tenantId().equals(caller.tenantId())
-                        && session.applicationId().equals(caller.applicationId()))
-                .map(SessionTokens.Session::endUserId);
+                .filter(before -> before.session().tenantId().equals(caller.tenantId())
+                        && before.session().applicationId().equals(caller.applicationId()));
     }
 
     /** ApiKeyFilter has put the caller here before any /v1 request reaches a controller. */

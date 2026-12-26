@@ -16,7 +16,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -29,6 +31,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.context.ConfigurableApplicationContext;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -225,6 +228,24 @@ class AnonymousSessionsTest {
         assertThat(TestApi.SESSION_TOKENS.verify(renewed.getToken()).orElseThrow().session()).isEqualTo(new SessionTokens.Session(
                 "ten_test", "app_test", first.getEndUserId(), IdentityLevel.ANONYMOUS, List.of(), Map.of(), "en"));
         assertThat(END_USERS.calls).as("no end user is made").isEmpty();
+    }
+
+    /** Point 126, ADR-0005: each token after the first says when the first was issued, which the limit counts from. */
+    @Test
+    void aRenewedTokenSaysWhenTheFirstWasIssued() throws Exception {
+        Instant issued = Instant.now().minus(Duration.ofDays(3)).truncatedTo(ChronoUnit.SECONDS);
+        String first = token(issued, "ten_test", "app_test", IdentityLevel.ANONYMOUS);
+
+        String second = JSON.readValue(post(SHOP, renewing(first)).body(), Session.class).getToken();
+        String third = JSON.readValue(post(SHOP, renewing(second)).body(), Session.class).getToken();
+
+        assertThat(List.of(claims(second), claims(third))).allSatisfy(claims ->
+                assertThat(claims.path("snc").asLong()).isEqualTo(issued.getEpochSecond()));
+        assertThat(claims(first).has("snc")).isFalse();
+    }
+
+    private static JsonNode claims(String token) {
+        return JSON.readTree(Base64.getUrlDecoder().decode(token.split("\\.")[1]));
     }
 
     /** A token that expired days ago still names its visitor, and the new one lives an hour from now. */

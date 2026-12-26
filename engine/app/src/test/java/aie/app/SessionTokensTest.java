@@ -9,6 +9,7 @@ import aie.core.Ids;
 import aie.core.tenancy.api.SessionTokens;
 import aie.core.tenancy.api.SessionTokens.IdentityLevel;
 import aie.core.tenancy.api.SessionTokens.Issued;
+import aie.core.tenancy.api.SessionTokens.Renewable;
 import aie.core.tenancy.api.SessionTokens.Session;
 import aie.core.tenancy.api.SessionTokens.Verified;
 import aie.core.tenancy.internal.SignedSessionTokens;
@@ -278,11 +279,41 @@ class SessionTokensTest {
         Instant windowEnds = expired.plus(Duration.ofDays(7));
 
         assertThat(SessionTokens.RENEWAL_WINDOW).isEqualTo(Duration.ofDays(7));
-        assertThat(tokens(NOW, KEY).renewable(token)).contains(VISITOR);
+        assertThat(tokens(NOW, KEY).renewable(token)).contains(new Renewable(VISITOR, NOW));
         assertThat(tokens(expired, KEY).verify(token)).isEmpty();
-        assertThat(tokens(expired, KEY).renewable(token)).contains(VISITOR);
-        assertThat(tokens(windowEnds.minusMillis(1), KEY).renewable(token)).contains(VISITOR);
+        assertThat(tokens(expired, KEY).renewable(token)).contains(new Renewable(VISITOR, NOW));
+        assertThat(tokens(windowEnds.minusMillis(1), KEY).renewable(token)).contains(new Renewable(VISITOR, NOW));
         assertThat(tokens(windowEnds, KEY).renewable(token)).isEmpty();
+    }
+
+    /**
+     * Point 126, ADR-0005: a visitor is renewed until thirty days after their first token, however new the last one is. That
+     * moment is a claim of each token after the first; the first one's own is when it was issued.
+     */
+    @Test
+    void aVisitorIsRenewedUntilThirtyDaysAfterTheirFirstToken() throws Exception {
+        String renewed = handMade(header("HS256", KEY), anonymous(",\"snc\":" + (IAT - Duration.ofDays(29).toSeconds())), KEY, "HmacSHA256");
+        Instant limit = Instant.ofEpochSecond(IAT).plus(Duration.ofDays(1));
+
+        assertThat(tokens(limit.minusMillis(1), KEY).renewable(renewed)).isPresent();
+        assertThat(tokens(limit, KEY).renewable(renewed)).isEmpty();
+        assertThat(tokens(Instant.ofEpochSecond(IAT), KEY).verify(handMade(header("HS256", KEY),
+                anonymous(",\"snc\":" + (IAT - Duration.ofDays(40).toSeconds())), KEY, "HmacSHA256"))).as("it works until it expires").isPresent();
+    }
+
+    /** The same for a visitor who comes back every few days: each token carries the moment of the first one on. */
+    @Test
+    void aVisitorWhoKeepsComingBackIsANewOneAfterThirtyDays() {
+        String token = tokens(NOW, KEY).issue(VISITOR).token();
+        for (int day = 6; day < 30; day += 6) {
+            SessionTokens then = tokens(NOW.plus(Duration.ofDays(day)), KEY);
+            assertThat(then.renewable(token)).contains(new Renewable(VISITOR, NOW));
+            token = then.renew(VISITOR, then.renewable(token).orElseThrow().since()).token();
+        }
+
+        assertThat(SessionTokens.RENEWAL_LIMIT).isEqualTo(Duration.ofDays(30));
+        assertThat(tokens(NOW.plus(Duration.ofDays(30)).minusMillis(1), KEY).renewable(token)).isPresent();
+        assertThat(tokens(NOW.plus(Duration.ofDays(30)), KEY).renewable(token)).isEmpty();
     }
 
     /** Only the host vouches for its own end users, so their tokens never renew, not even while they work. */
@@ -302,7 +333,7 @@ class SessionTokensTest {
         String token = handMade(header("HS256", KEY), anonymous(""), KEY, "HmacSHA256");
 
         assertThat(tokens(Instant.ofEpochSecond(EXP).plus(Duration.ofDays(3)), KEY).renewable(token))
-                .contains(new Session("ten_A", "app_A", "eu_A", IdentityLevel.ANONYMOUS, List.of(), Map.of(), null));
+                .contains(new Renewable(new Session("ten_A", "app_A", "eu_A", IdentityLevel.ANONYMOUS, List.of(), Map.of(), null), NOW));
     }
 
     /** What verify refuses for its signature, header or claims is not renewable either, however recently it expired. */
@@ -338,7 +369,7 @@ class SessionTokensTest {
         String before = tokens(NOW, KEY).issue(VISITOR).token();
         Instant later = NOW.plus(Duration.ofDays(2));
 
-        assertThat(tokens(later, NEXT_KEY, KEY).renewable(before)).contains(VISITOR);
+        assertThat(tokens(later, NEXT_KEY, KEY).renewable(before)).contains(new Renewable(VISITOR, NOW));
         assertThat(tokens(later, NEXT_KEY).renewable(before)).isEmpty();
     }
 
