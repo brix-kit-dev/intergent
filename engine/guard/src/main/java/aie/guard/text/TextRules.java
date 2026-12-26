@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
@@ -92,6 +93,20 @@ public final class TextRules {
     /** The adapter behind DatabasePort, which writes the tenant. A second database adapter would join it here. */
     static final String DATABASE_ADAPTER = "adapters/store-postgres/";
 
+    /**
+     * Point 91: the last script of each module from before the rule on long locks. They met small tables, and a script that
+     * has run cannot change.
+     */
+    static final Map<String, Integer> BEFORE_LONG_LOCKS = Map.of("conversation", 9, "metering", 6, "tenancy", 20, "trust", 4);
+    private static final Pattern SCRIPT_VERSION = Pattern.compile(".*/V(\\d+)__[^/]+");
+    /** What of a script says nothing of what it does: its comments and its texts, the bodies of its functions among them. */
+    private static final Pattern NOT_RUN = Pattern.compile("(?s)--[^\n]*|/\\*.*?\\*/|'[^']*'|\\$(\\w*)\\$.*?\\$\\1\\$");
+    /** A SELECT, a CALL and a block of DO may run what goes through rows, so they count too. What they run is not looked at. */
+    private static final Pattern GOES_THROUGH_ROWS = Pattern.compile("(?:UPDATE|DELETE|MERGE|WITH|SELECT|CALL|DO"
+            + "|INSERT\\b.*\\bSELECT|CREATE TABLE \\w+ AS|ALTER TABLE\\b.*\\bVALIDATE CONSTRAINT)\\b.*");
+    private static final Pattern CHECK = Pattern.compile("\\bCHECK\\b");
+    private static final Pattern IN_PARENTHESES = Pattern.compile("\\([^()]*\\)");
+
     /** An object a migration creates under a name of its own. */
     record Created(String kind, String name, int line) {
     }
@@ -110,6 +125,9 @@ public final class TextRules {
             String text = Files.readString(file);
             List<Token> tokens = path.endsWith(".sql") ? SourceText.sql(text) : SourceText.java(text);
             moduleOf(path).ifPresent(module -> problems.addAll(tableRules(path, module, modules, tokens)));
+            if (MIGRATION.matcher(path).matches()) {
+                problems.addAll(longLocks(path, text));
+            }
             for (int i = 0; i < tokens.size(); i++) {
                 Token token = tokens.get(i);
                 String where = path + ":" + token.line() + ": ";
@@ -319,6 +337,59 @@ public final class TextRules {
     /** Whether app.tenant_id starts at this token: as two names, each perhaps quoted, or as one quoted name. */
     private static boolean namesTenantSetting(List<Token> tokens, int at) {
         return isWord(tokens, at, "app") && isWord(tokens, at + 1, "tenant_id") || isWord(tokens, at, TENANT_SETTING);
+    }
+
+    /**
+     * Point 91 for one migration: it may not keep a table locked while it goes through rows, since every request that needs
+     * the table waits until the script ends. engine/verify.sh has Squawk look for most of this. Two forms Squawk 2.75.0 does
+     * not see. One is a new column with a CHECK, which PostgreSQL holds against every old row. The other is a statement that
+     * goes through rows beside one that does not, such as one that lifts FORCE ROW LEVEL SECURITY, or creates a trigger, or a
+     * table with a foreign key: what that locks stays locked until the script ends.
+     */
+    private static List<String> longLocks(String path, String script) {
+        Matcher version = SCRIPT_VERSION.matcher(path);
+        if (version.matches() && Integer.parseInt(version.group(1)) <= BEFORE_LONG_LOCKS.getOrDefault(moduleOf(path).orElse(""), 0)) {
+            return List.of();
+        }
+        List<String> problems = new ArrayList<>();
+        List<String> rows = new ArrayList<>();
+        boolean rowsAlone = true;
+        int line = 1;
+        // What does not run is blanked, but for its line ends, so that the lines still count.
+        for (String part : NOT_RUN.matcher(script).replaceAll(found -> found.group().replaceAll("[^\n]", "")).split(";")) {
+            String statement = part.strip().replaceAll("\\s+", " ").toUpperCase(Locale.ROOT);
+            String where = "Point 91: " + path + ":" + (line + lineEnds(part) - lineEnds(part.stripLeading())) + ": ";
+            if (GOES_THROUGH_ROWS.matcher(statement).matches()) {
+                rows.add(where + "goes through rows while what the script's other statements lock stays locked, so give it a script"
+                        + " of its own");
+            } else if (!statement.isEmpty()) {
+                rowsAlone = false;
+            }
+            if (statement.startsWith("ALTER TABLE ") && checksOldRows(statement)) {
+                problems.add(where + "a CHECK reads every row while the table is locked, so add it as a constraint that is NOT"
+                        + " VALID, and VALIDATE it in the next script, beside no other change");
+            }
+            line += lineEnds(part);
+        }
+        if (!rowsAlone) {
+            problems.addAll(rows);
+        }
+        return problems;
+    }
+
+    /** Whether one change of an ALTER TABLE has a CHECK without NOT VALID, or is a VALIDATE beside another change. */
+    private static boolean checksOldRows(String statement) {
+        String changes = statement;
+        for (String before = ""; !before.equals(changes); ) {
+            before = changes;
+            changes = IN_PARENTHESES.matcher(changes).replaceAll("");
+        }
+        return Stream.of(changes.split(",")).anyMatch(change -> CHECK.matcher(change).find() && !change.contains("NOT VALID"))
+                || changes.contains(",") && changes.contains("VALIDATE CONSTRAINT");
+    }
+
+    private static int lineEnds(String text) {
+        return Math.toIntExact(text.chars().filter(character -> character == '\n').count());
     }
 
     /** The module a file belongs to: its migration folder, or its package under aie.core or aie.modules. */

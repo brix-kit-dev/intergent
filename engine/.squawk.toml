@@ -1,0 +1,38 @@
+# Point 91: no migration locks a table for as long as it takes to read all its rows, because every request for that table
+# waits then. engine/verify.sh runs squawk on every script. README, 数据库迁移, says what to write instead.
+# Two forms Squawk does not see are the guard's to find (TextRules, point 91).
+pg_version = "17.0"
+# Flyway runs a script in a transaction, but for one that builds or drops an index CONCURRENTLY.
+assume_in_transaction = true
+
+excluded_rules = [
+    # The migrate role gives up on a lock after 10 seconds, whatever the script says, and may work for longer than that.
+    "require-lock-timeout",
+    "require-statement-timeout",
+    # A number's type follows its range (README, 数据库迁移).
+    "prefer-bigint-over-int",
+    # A changed check is dropped and added again, NOT VALID, in one statement.
+    "ban-drop-constraint",
+    # Flyway runs a script once. IF NOT EXISTS would keep the broken index that a failed build leaves.
+    "prefer-robust-stmts",
+]
+
+# Scripts from before this check. They met small tables, and a script that has run cannot change.
+excluded_paths = [
+    "core/src/main/resources/db/migration/metering/V2__create_budgets.sql",
+    "core/src/main/resources/db/migration/metering/V3__paid_by.sql",
+    "core/src/main/resources/db/migration/tenancy/V13__anonymous_end_users.sql",
+    "core/src/main/resources/db/migration/tenancy/V14__integer_idempotency_status.sql",
+    "core/src/main/resources/db/migration/tenancy/V15__streamed_idempotency_answers.sql",
+    "core/src/main/resources/db/migration/tenancy/V18__refused_model_keys.sql",
+    "core/src/main/resources/db/migration/tenancy/V20__unverified_end_users.sql",
+    "core/src/main/resources/db/migration/tenancy/V3__create_idempotency_keys.sql",
+    "core/src/main/resources/db/migration/trust/V2__index_audit_records_by_time.sql",
+    "core/src/main/resources/db/migration/trust/V3__tenant_keys_and_hmacs.sql",
+    "core/src/main/resources/db/migration/trust/V4__model_key_ids.sql",
+    "modules/src/main/resources/db/migration/conversation/V2__create_messages.sql",
+    "modules/src/main/resources/db/migration/conversation/V3__create_events.sql",
+    "modules/src/main/resources/db/migration/conversation/V4__end_answers.sql",
+    "modules/src/main/resources/db/migration/conversation/V8__data_classes.sql",
+    "modules/src/main/resources/db/migration/conversation/V9__blocked_answers.sql",
+]

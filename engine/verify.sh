@@ -15,6 +15,21 @@ if [[ ! "$found" =~ Apache\ Maven\ ${maven_version}([[:space:]]|$) ]]; then
   exit 2
 fi
 
+# Point 91: no migration locks a table for as long as it takes to read all its rows. .squawk.toml says what counts, and
+# ci.yml where this version comes from.
+squawk_version=2.75.0
+if [[ "$(squawk --version 2>&1)" != "squawk ${squawk_version}" ]]; then
+  echo "verify.sh needs squawk ${squawk_version}, which checks the migrations." >&2
+  exit 2
+fi
+mapfile -d '' -t migrations < <(find . -path '*/src/main/resources/db/migration/*.sql' -print0)
+# Given no script, squawk finds no fault and passes.
+if [[ ${#migrations[@]} == 0 ]]; then
+  echo "verify.sh found no migration to check." >&2
+  exit 2
+fi
+squawk "${migrations[@]}"
+
 # The api runs on Java 25, and so does this check on GitHub Actions (point 96). An older Java builds the engine too, but
 # waits for slow clients another way, so a pass on it says less.
 java=$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java\.specification\.version = //p')

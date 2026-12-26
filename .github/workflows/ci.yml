@@ -21,6 +21,8 @@ jobs:
       JDK_SHA256: 760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0 # Temurin 25.0.5.1, released 2026-11-18
       MAVEN_VERSION: 3.8.7
       MAVEN_SHA256: 628b49352130d1d25d5519b1c724f0efe58b86bad55f37a694ca8f73f11e3604 # Maven 3.8.7, released 2022-12-24
+      SQUAWK_VERSION: 2.75.0
+      SQUAWK_SHA256: 52aca7f94616f2fee276d6815ed96d34f307e74227166a20ff3f7318d56369ca # Squawk 2.75.0, released 2026-12-07
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, released 2026-07-17
@@ -47,6 +49,16 @@ jobs:
           echo "${MAVEN_SHA256}  $RUNNER_TEMP/maven.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/maven.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/apache-maven-${MAVEN_VERSION}/bin" >> "$GITHUB_PATH"
+
+      - name: Install Squawk
+        run: |
+          mkdir "$RUNNER_TEMP/squawk"
+          curl -fSL --no-progress-meter --retry 20 --retry-delay 30 --retry-max-time 600 --retry-all-errors \
+            --connect-timeout 20 --max-time 300 -o "$RUNNER_TEMP/squawk/squawk" \
+            "https://github.com/sbdchd/squawk/releases/download/v${SQUAWK_VERSION}/squawk-linux-musl-x64"
+          echo "${SQUAWK_SHA256}  $RUNNER_TEMP/squawk/squawk" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/squawk/squawk"
+          echo "$RUNNER_TEMP/squawk" >> "$GITHUB_PATH"
 
       - name: Verify
         run: engine/verify.sh

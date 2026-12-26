@@ -235,6 +235,15 @@ class PgMigrationsTest {
         }
     }
 
+    /** Point 91: how a script changes a table with many rows, and what .squawk.toml sends its author to. */
+    @Test
+    void anIndexIsBuiltAndACheckValidatedWhileTheTableIsInUse() throws SQLException {
+        assertThat(migrations("short-locks").run()).containsExactly(entry("alpha", 4));
+
+        assertThat(firstColumn("SELECT indisvalid FROM pg_index WHERE indexrelid = 'engine.alpha_items_kind_idx'::regclass")).containsExactly("t");
+        assertThat(firstColumn("SELECT convalidated FROM pg_constraint WHERE conname = 'alpha_items_kind_check'")).containsExactly("t");
+    }
+
     @Test
     void theAddressCannotChangeTheRoleOrTheSession() throws SQLException {
         String address = DATABASE.getJdbcUrl() + "&user=postgres&options=-c%20row_security%3Don";

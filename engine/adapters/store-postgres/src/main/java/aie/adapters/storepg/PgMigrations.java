@@ -104,7 +104,10 @@ public final class PgMigrations {
         return modules;
     }
 
-    /** The baseline is what lets a module start its history in a schema that already holds other modules' tables. */
+    /**
+     * The baseline is what lets a module start its history in a schema that already holds other modules' tables. Flyway's
+     * own lock is not a transaction's, because CREATE INDEX CONCURRENTLY waits for every open transaction (point 91).
+     */
     private Flyway flyway(String module) {
         return Flyway.configure()
                 .dataSource(dataSource)
@@ -115,6 +118,7 @@ public final class PgMigrations {
                 .baselineOnMigrate(true)
                 .baselineVersion("0")
                 .validateMigrationNaming(true)
+                .configuration(Map.of("flyway.postgresql.transactional.lock", "false"))
                 .load();
     }
 }

@@ -7,6 +7,7 @@ import aie.guard.text.SourceText.Token;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -338,6 +339,87 @@ class TextRulesTest {
         assertThat(TextRules.violations(engine)).containsExactly(
                 "A-4: core/src/main/java/aie/core/events/internal/Feed.java:1: reaches tenancy_tenants of module tenancy",
                 "A-4: core/src/main/java/aie/core/tenancy/internal/Notes.java:2: reaches events_outbox of module events");
+    }
+
+    private List<String> longLocks() throws IOException {
+        return TextRules.violations(engine).stream().filter(problem -> problem.startsWith("Point 91: ")).toList();
+    }
+
+    /** Point 91: PostgreSQL holds the CHECK of a new column against every old row while the table is locked. Squawk does not see it. */
+    @Test
+    void aCheckOfANewColumnIsAViolationUnlessItIsNotValid() throws IOException {
+        write(TENANCY + "V21__checked_column.sql", """
+                /* The tenant's own; */ -- one more note;
+                ALTER TABLE tenancy_tenants
+                    ADD COLUMN note text CHECK (note <> '');
+                """);
+        write(TENANCY + "V22__one_of_two.sql", """
+                ALTER TABLE tenancy_tenants ADD COLUMN mark text;
+                alter table tenancy_tenants add column size numeric(10, 2) check (size > 0),
+                    add constraint tenancy_mark check (mark <> '') not valid;
+                """);
+        write(TENANCY + "V23__validated_beside_a_change.sql",
+                "ALTER TABLE tenancy_tenants DROP CONSTRAINT tenancy_old, VALIDATE CONSTRAINT tenancy_mark;");
+        write(TENANCY + "V24__not_valid.sql", """
+                ALTER TABLE tenancy_tenants ADD COLUMN kind text,
+                    ADD CONSTRAINT tenancy_kind_check CHECK (coalesce(length(kind), 1) > 0 AND kind IN ('check', 'it''s, a note;')) NOT VALID;
+                """);
+
+        assertThat(longLocks()).satisfiesExactly(
+                problem -> assertThat(problem).startsWith("Point 91: " + TENANCY + "V21__checked_column.sql:2: a CHECK"),
+                problem -> assertThat(problem).startsWith("Point 91: " + TENANCY + "V22__one_of_two.sql:2: a CHECK"),
+                problem -> assertThat(problem).startsWith("Point 91: " + TENANCY + "V23__validated_beside_a_change.sql:1: a CHECK"));
+    }
+
+    /** Point 91: what any other statement locks stays locked until the script ends, however long the rows take. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "UPDATE tenancy_tenants SET note = 'a'",
+            "delete from tenancy_tenants",
+            "MERGE INTO tenancy_tenants t USING tenancy_notes n ON t.note = n.note WHEN MATCHED THEN DELETE",
+            "WITH old AS (DELETE FROM tenancy_notes RETURNING note) INSERT INTO tenancy_tenants SELECT note FROM old",
+            "INSERT INTO tenancy_notes\n    SELECT note FROM tenancy_tenants",
+            "SELECT tenancy_fill()",
+            "CALL tenancy_fill()",
+            "DO $$ BEGIN DELETE FROM tenancy_tenants; END $$",
+            "ALTER TABLE tenancy_tenants VALIDATE CONSTRAINT tenancy_kind_check",
+            "CREATE TABLE tenancy_copy AS SELECT note FROM tenancy_tenants"})
+    void whatGoesThroughRowsNeedsAScriptOfItsOwn(String statement) throws IOException {
+        write(TENANCY + "V21__alone.sql", "-- Rows.\n" + statement + ";\n" + statement + ";\n");
+        write(TENANCY + "V22__before_others.sql", "-- Rows.\n/* All of them. */ " + statement + ";\nALTER TABLE tenancy_tenants FORCE ROW LEVEL SECURITY;\n");
+        write(TENANCY + "V23__after_others.sql", "CREATE TABLE tenancy_more (note text REFERENCES tenancy_notes);\n\n" + statement + ";\n");
+
+        assertThat(longLocks()).satisfiesExactly(
+                problem -> assertThat(problem).startsWith("Point 91: " + TENANCY + "V22__before_others.sql:2: goes through rows"),
+                problem -> assertThat(problem).startsWith("Point 91: " + TENANCY + "V23__after_others.sql:3: goes through rows"));
+    }
+
+    @Test
+    void aMigrationMaySayInCommentsAndFunctionsWhatItDoesNotDo() throws IOException {
+        write(TENANCY + "V21__function_and_one_row.sql", """
+                ALTER TABLE tenancy_tenants FORCE ROW LEVEL SECURITY; -- then UPDATE tenancy_tenants;
+                CREATE FUNCTION tenancy_forget() RETURNS void LANGUAGE plpgsql AS $body$
+                BEGIN
+                    PERFORM 1;
+                    DELETE FROM tenancy_tenants;
+                END
+                $body$;
+                INSERT INTO tenancy_tenants (note) VALUES ('select');
+                """);
+
+        assertThat(longLocks()).isEmpty();
+    }
+
+    /** The scripts from before point 91 met small tables, and one that has run cannot change. */
+    @ParameterizedTest
+    @CsvSource({"modules, conversation, 9", "core, metering, 6", "core, tenancy, 20", "core, trust, 4", "modules, knowledge, 0"})
+    void theScriptsFromBeforeAreLeftAlone(String part, String module, int last) throws IOException {
+        String folder = part + "/src/main/resources/db/migration/" + module + "/V";
+        for (int version : List.of(last, last + 1)) {
+            write(folder + version + "__checked.sql", "ALTER TABLE " + module + "_pages ADD COLUMN page text CHECK (page <> '');");
+        }
+
+        assertThat(longLocks()).singleElement().asString().contains(folder + (last + 1) + "__checked.sql:1: ");
     }
 
     /** Code outside any module, such as the startup entry, is not a module reaching across. */

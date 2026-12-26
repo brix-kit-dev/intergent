@@ -6,6 +6,7 @@ AI 引擎。架构见[蓝图](docs/ai-engine-architecture-blueprint.md)，v1.5 �
 
 - Java 21 起能构建。`api` 要跑在 Java 25 上，原因见“启动”里的第 96 点；CI 也用 25
 - Maven 3.8.7 起，`engine/verify.sh` 要求正好是 3.8.7
+- Squawk 2.75.0，只有 `engine/verify.sh` 用，下载地址和哈希在 [ci.yml](.github/workflows/ci.yml)
 - Docker，数据库测试要用
 
 ## 构建和测试
@@ -93,6 +94,15 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_OWNER_PASSWO
 
 **新表：** 照 `V1__create_tenants.sql` 写，这是蓝图 5.6 的模板：行级安全、`FORCE`、租户策略、授权。有序列时序列也要授权给 `engine_app`；`GENERATED ALWAYS AS IDENTITY` 的列不用，比如消息表的顺序号，插入时数据库自己取号。带 `tenant_id` 的表还要加一条样例行，见[租户隔离](#租户隔离)。
 
+**改已有的表（第 91 点）：** 不能在锁里把整张表读一遍，不然表大了以后，部署时所有读写都要等它。`verify.sh` 用 [Squawk](https://squawkhq.com/docs/rules) 查每个脚本，配置在 [.squawk.toml](engine/.squawk.toml)；它看不出的两种，由守卫 `TextRules` 查。查到就让构建失败，并说明怎么改：
+
+- **加约束或改约束：** 分两个脚本。第一个加上 `NOT VALID`，只管以后写的行；要换掉旧约束，就在同一条语句里删旧的、加新的。第二个 `VALIDATE CONSTRAINT`，读旧行时不挡读写。
+- **加索引：** 用 `CREATE INDEX CONCURRENTLY`，一个脚本只放这一条，它就不在事务里跑。中途失败会留下一个坏索引和历史表里失败的一行，`migrate` 不再往下跑。用 `engine_owner` 删掉这个索引和 `flyway_history_<模块>` 里 `success` 是假的那一行，再跑一次。它要等开着的旧事务都结束，等 10 秒就失败，所以跑之前先看有没有备份这类长事务。
+- **加列时带检查：** `ADD COLUMN ... CHECK` 会在锁里读一遍全表。在同一条语句里分开写：`ADD COLUMN` 不带检查，加上带 `NOT VALID` 的 `ADD CONSTRAINT`；下一个脚本再 `VALIDATE`。守卫查。
+- **改数据、搬数据：** 单独放一个脚本，里面不放别的语句。改表、建触发器、建带外键的新表都会锁住已有的表，脚本结束才放，后面的数据搬多久就锁多久。`VALIDATE CONSTRAINT` 也要读全表，所以一样单独放。守卫查。
+- **确实不要紧的：** 比如表里只会有几行，在语句上面写 `-- squawk-ignore <规则名>`，再上面一行写原因。
+- **以前的脚本：** 跑的时候表都很小，跑过又不能改，所以不再查：Squawk 的配置里列了它们，守卫只查更新的脚本。
+
 **整数列：** 按取值范围选 `smallint`、`integer` 或 `bigint`，`Row.number` 都能读。别的类型一律报错，`numeric` 存的是整数也一样，因为下一行可能带小数；要读就在查询里转成 `bigint`。`V3__create_idempotency_keys.sql` 里“只能用 `bigint`”的注释已经过时，脚本执行过就不能改，所以留着；那一列 `response_status` 已由 `V14__integer_idempotency_status.sql` 改成 `integer`。
 
 **系统表和系统函数：** 先写进名单 [SystemObjects.java](engine/app/src/test/java/aie/app/SystemObjects.java)，再照 [V1__templates.sql](engine/adapters/store-postgres/src/test/resources/migrations/templates/sample/V1__templates.sql) 写，这是蓝图 7.6 的模板。系统函数有四个容易错的地方：
@@ -115,7 +125,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_OWNER_PASSWO
 
 测试函数自己固定的 `search_path` 时，要先给 `engine_app` 临时放开建临时表的权限。[create-roles.sql](deploy/db/create-roles.sql) 已经收回了这个权限，这是第一层防护；不放开的话，测到的只是这一层。
 
-**改租户表的数据：** 表所有者也受 `FORCE` 限制，所以 `migrate` 连接设了 `row_security = off`，忘了解除时直接报错，不会静默更新 0 行。在同一个脚本里先 `NO FORCE`，改完再 `FORCE`。
+**改租户表的数据：** 表所有者也受 `FORCE` 限制，所以 `migrate` 连接设了 `row_security = off`，忘了解除时直接报错，不会静默更新 0 行。分三个脚本：`NO FORCE`，改数据，再 `FORCE`；放在一个脚本里，改数据时整张表都锁着（第 91 点）。中间这一段，`engine_app` 照样只看得到自己租户的行：`FORCE` 只管表的所有者，它不是。
 
 ## 租户隔离
 
@@ -491,6 +501,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 | `A-5` | 正式代码里按地区判断：字符串正好是 `cn`、`jp`、`us`；`Locale` 里代表国家的常量，比如 `Locale.JAPAN`；名字或字符串里以 `region` 开头的词，比如 `getRegion`、`REGION_PACK`。地区之间的差别应当放在区域包里 |
 | `A-6` | 适配器以外的正式代码里出现宿主或行业的概念：宿主名 `brix`，以及 `cart`、`checkout`、`sku`、`invoice`、`shipment`、`booking`、`reservation`、`hotel`、`patient`、`student`、`loan` 这些只属于某个行业的词。宿主的世界只能作为数据进来，比如会话的上下文 |
 | `A-13` 租户 | 数据库适配器以外的正式代码写 `app.tenant_id`：用 `SET`、`RESET` 改它，包括函数和角色上的 `SET`；用 `set_config`，它能按运行时才知道的名字改任何设置；把这个名字当字符串用在 `current_setting` 以外的地方。租户只由适配器在事务开始时写入（蓝图 5.5），在租户事务里改它就换成了别的租户 |
+| 第 91 点 | 以后的迁移脚本锁着已有的表，又去读全表或改数据：加列时带 `CHECK`；一个脚本里既改数据、搬数据，又有别的语句。别的写法由 Squawk 查，见[数据库迁移](#数据库迁移) |
 
 - **读什么：** 引擎每个模块 `src/main/java` 下的 Java 和 `src/main/resources` 下的 SQL，只看名字和字符串。注释、测试、文档、配置文件和对外契约都不读，所以注释里可以举例。守卫自己也不读，因为名单就写在它里面。
 - **模型名怎么认：** 按常见模型家族的开头认，不分大小写：`gpt-`、`chatgpt`、`o1-`/`o3-`/`o4-`、`claude-`、`gemini-`、`gemma`、`llama`、`mistral`、`mixtral`、`codestral`、`qwen`、`deepseek`、`command-r`、`text-embedding-`。家族名必须在词首，所以 `ollama` 不算；驼峰写法的名字逐个词看，所以 `QwenClient` 也算。
@@ -1691,7 +1702,7 @@ const answer = await fetch("https://引擎地址/v1/anonymous-sessions", {
 
 ## CI 和依赖规则
 
-每次推送，GitHub Actions 运行 [ci.yml](.github/workflows/ci.yml)。它只做一件事：用固定哈希的 JDK 和 Maven 运行 `engine/verify.sh`。推送改到提示词、路由这类地方时，还运行 [eval.yml](.github/workflows/eval.yml)，用真模型跑评测题，见[评测](#评测)。
+每次推送，GitHub Actions 运行 [ci.yml](.github/workflows/ci.yml)。它只做一件事：用固定哈希的 JDK、Maven 和 Squawk 运行 `engine/verify.sh`。推送改到提示词、路由这类地方时，还运行 [eval.yml](.github/workflows/eval.yml)，用真模型跑评测题，见[评测](#评测)。
 
 `verify.sh` 从空的 Maven 仓库开始构建，再检查这次构建实际下载了什么，所以 CI 不用缓存。
 
