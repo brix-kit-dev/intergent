@@ -148,8 +148,8 @@ class RuleRedactionTest {
     }
 
     /**
-     * How many times as long as an ordinary text of its length a text may take to mask, whatever it is made of (point 100).
-     * The slowest there are take a few times as long; a plus sign and 24 digits, over and over, took 60 times as long.
+     * How many times as long as an ordinary text of its length, with numbers and addresses in it, a text may take to mask,
+     * whatever it is made of (point 100). The slowest there are take a few times as long.
      */
     private static final int MOST_TIMES = 25;
     /** The processor's time and not the clock's, so that other work on the machine does not count. */
@@ -159,7 +159,7 @@ class RuleRedactionTest {
 
     @BeforeAll
     static void maskAnOrdinaryText() {
-        ordinary = leastNanos("Where is my order 1234 from last week, please? ".repeat(800).substring(0, 32_000), 40, 0);
+        ordinary = leastNanos("Order 1234 of 12/05: call 090-1234-5678 or mail taro@example.com. ".repeat(500).substring(0, 32_000), 40, 0);
     }
 
     /** The least time that masking the text took, of so many times at most: the first at or under the limit is the last. */
@@ -181,7 +181,8 @@ class RuleRedactionTest {
      */
     @ParameterizedTest
     @ValueSource(strings = {"a.", "a@", "a.a@", "1.a@b.", ".+764094014187862103017510", " +123456789012345678901234", " +1(1)1(1)1",
-        ".+1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1", ".+12345678 0 1 2 3 4 5 6 7 8 9 0", ".+12345678 13 1 2 3 4 5 6 7 8 9 0", "0 ", "1 1-", "01-1", "13", "((0", "＋９０"})
+        ".+1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1", ".+12345678 0 1 2 3 4 5 6 7 8 9 0", ".+12345678 13 1 2 3 4 5 6 7 8 9 0", "0 ", "1 1-", "01-1", "13", "((0", "＋９０",
+        "01 02 ", "0. ", "4111 1111 1111 1111 ", " @", "é@", "1\u200b"})
     void aTextMadeToBeSlowIsMaskedInTime(String unit) {
         for (String text : List.of("a@" + unit.repeat(31_998 / unit.length()), unit.repeat(32_000 / unit.length()))) {
             assertThat(leastNanos(text, 5, MOST_TIMES * ordinary) / 1_000_000).as(unit + ", in ms")
@@ -211,10 +212,154 @@ class RuleRedactionTest {
         "+12345678|[phone]",
         "+123456789012345|[phone]",
         "+1234567890123456|+1234567890123456",
-        "a+81 90-1234-5678|a+81 90-1234-5678",
+        "TEL+81 90-1234-5678|TEL[phone]",
+        "(+81) 90-1234-5678|[phone]",
+        "+ 81 (0)90-1234-5678|[phone]",
+        "+81 090-1234-5678|[phone]",
+        "+81 (90-1234-5678)|[phone]",
+        "090-1234-5678 +81 80 1234 5678|[phone] [phone]",
+        "+1 415 555 0100 4111 1111 1111 1111|[phone] [card]",
+        "+442079460958 090-1234-5678|[phone] [phone]",
+        "+33612345678 12345|[phone] 12345",
+        "+1,415,555,0100|[phone]",
+        "+090-1234-5678|+[phone]",
+        "5+12345678 and 5 + 12345678|5+12345678 and 5 + 12345678",
+        "+10,000,000円 at 10:30:00+0900 12345|+10,000,000円 at 10:30:00+0900 12345",
     })
     void aNumberAfterAPlusSignIsTakenDigitByDigit(String text, String masked) {
         assertThat(redaction.redact(text).text()).isEqualTo(masked);
+    }
+
+    /**
+     * Point 117: a number is masked whatever digits stand beside it, such as a date, a time, a member's number, a card's
+     * expiry date or another number, and they stay as they were.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "12/05 090-1234-5678|12/05 [phone]",
+        "2026-12-05 080-1234-5678|2026-12-05 [phone]",
+        "12 05 03-1234-5678|12 05 [phone]",
+        "10:05 03-1234-5678|10:05 [phone]",
+        "10:05 090 1234 5678|10:05 [phone]",
+        "会員番号 00123 090-1234-5678|会員番号 00123 [phone]",
+        "〒060-0001 090-1234-5678|〒060-0001 [phone]",
+        "1. 03-1234-5678 02 090-1234-5678|1. [phone] 02 [phone]",
+        "1.090-1234-5678 2.03-1234-5678|1.[phone] 2.[phone]",
+        "連絡先1:03-1234-5678|連絡先1:[phone]",
+        "090-1234-5678 12345|[phone] 12345",
+        "090-1234-5678 080-1234-5678|[phone] [phone]",
+        "03-1234-5678/090-1234-5678、0120-123-456|[phone]/[phone]、[phone]",
+        "注文 5 13800138000 3 件|注文 5 [phone] 3 件",
+        "4111 1111 1111 1111 12/27|[card] 12/27",
+        "4111-1111-1111-1111 12/27 123|[card] 12/27 123",
+        "4111111111111111 1227|[card] 1227",
+        "12/27 4111 1111 1111 1111|12/27 [card]",
+        "1 4111 1111 1111 1111|1 [card]",
+        "3782 822463 10005 12/27|[card] 12/27",
+        "2026-12-05 4111 1111 1111 1111 090-1234-5678|2026-12-05 [card] [phone]",
+        "4111-1111-1111-1111 5555-5555-5555-4444|[card] [card]",
+    })
+    void aNumberIsMaskedWhateverStandsBesideIt(String text, String masked) {
+        assertThat(redaction.redact(text).text()).isEqualTo(masked);
+    }
+
+    /** Point 117: whatever people type, or an input method or a copied page leaves, between the groups of a number. */
+    @ParameterizedTest
+    @ValueSource(strings = {"-", "‐", "\u2011", "–", "—", "―", "−", "－", "ー", "ｰ", "─", "~", "～", "〜", ".", "．", "。", "・", "･",
+        "/", "／", ",", "、", "_", "=", "*", "の", " ", "\u00a0", "\u2009", "\u202f", "\u3000", "\t", "  ", " - ", " − ", "--", " / ", "\u200b",
+        "-\u200b", "\u2060-"})
+    void aNumberIsMaskedWhateverStandsBetweenItsDigits(String between) {
+        String phone = String.join(between, "090", "1234", "5678");
+        String abroad = "+" + String.join(between, "81", "90", "1234", "5678");
+        String card = String.join(between, "4111", "1111", "1111", "1111");
+
+        assertThat(redaction.redact("電話は" + phone + "、海外は" + abroad + "、カードは" + card + "です"))
+                .isEqualTo(new Redacted("電話は[phone]、海外は[phone]、カードは[card]です", Set.of(Kind.PHONE, Kind.CARD)));
+        assertThat(redaction.redact("12/05 " + phone).text()).isEqualTo("12/05 [phone]");
+    }
+
+    /** Point 117: the same numbers in other groups, digit by digit, in other digits, or with their country's code. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "0 9 0 1 2 3 4 5 6 7 8|[phone]",
+        "０ ９ ０ － １ ２ ３ ４ － ５ ６ ７ ８|[phone]",
+        "０９０-1234−５６７８|[phone]",
+        "0️⃣9️⃣0️⃣1️⃣2️⃣3️⃣4️⃣5️⃣6️⃣7️⃣8️⃣|[phone]️⃣",
+        "٠٩٠١٢٣٤٥٦٧٨|[phone]",
+        "0901-234-5678|[phone]",
+        "090-1234-56-78|[phone]",
+        "0120-12-34-56|[phone]",
+        "06 12 34 56 78|[phone]",
+        "04992-2-0001|[phone]",
+        "03（1234）5678|[phone]",
+        "（090-1234-5678）|（[phone]）",
+        "1380-0138-000|[phone]",
+        "0755-82345678|[phone]",
+        "0755-8888 8888|[phone]",
+        "(415) 555-0100|[phone]",
+        "415-555-0100|[phone]",
+        "81-90-1234-5678|[phone]",
+        "819012345678|[phone]",
+        "81 3 1234 5678|[phone]",
+        "8613800138000|[phone]",
+        "0081-90-1234-5678|[phone]",
+        "0081 090-1234-5678|0081 [phone]",
+        "010-81-90-1234-5678|010-[phone]",
+        "4111-1111 1111-1111|[card]",
+        "41 11 11 11 11 11 11 11|[card]",
+        "\u202a090-1234-5678\u202c|\u202a[phone]\u202c",
+    })
+    void aNumberIsMaskedInWhateverGroupsItIsWritten(String text, String masked) {
+        assertThat(redaction.redact(text).text()).isEqualTo(masked);
+    }
+
+    /** Point 117: what looks like a number only when it is taken apart: parcels, dates and times, amounts, addresses. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "お問い合わせ番号 4901-2345-6789",
+        "4901-2345-6789 4901-2345-6790",
+        "0312-3456-7890",
+        "05/12/2026 10:30",
+        "2026-12-05 1000-1200",
+        "25-05-2026 1030",
+        "25/05/2026 1030",
+        "2026/12/05 09:05:07",
+        "2026-12-26T01:50:09.123456789Z",
+        "at 2026-12-26 01:50:09.12345678",
+        "2026-0901-2345-67",
+        "192.168.10.200, 10.0.19045.3803",
+        "35.68123620, 139.76712480",
+        "0.0122073751 or 0.9012345678 dollars",
+        "¥1,234,567 and 0,5",
+        "05 12 23 31 38 43",
+        "1 2 3 4 5 6 7 8 9 10 11 12",
+        "22.5 23.0 23.5 24.0 24.5 25.0",
+        "146-52-67890-1",
+        "0078-5210-5876",
+        "7610-0986-6757 7671-1088-5471",
+        "250-1234567-1234567",
+        "0900-1800 1200-1300",
+        "〒060-0001 1-2-3",
+        "03-1234-567",
+    })
+    void whatOnlyLooksLikeANumberInPartsStaysAsItWas(String text) {
+        assertThat(redaction.redact(text)).isEqualTo(new Redacted(text, Set.of()));
+    }
+
+    /** Point 117: an address in full-width letters, with a full stop of another kind, with accents, or with spaces at its at sign. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "ｔａｒｏ＠ｅｘａｍｐｌｅ．ｃｏ．ｊｐ|[email]",
+        "メールはtaro@example．comです|メールは[email]です",
+        "taro@example。com|[email]",
+        "taro@example.com。Thanks|[email]。Thanks",
+        "Mail taro @ example.com, or hanako ＠example.jp|Mail [email], or [email]",
+        "josé@example.com|[email]",
+        "taro\u200b@example.com|[email]",
+        "taro@exam\u00adple.com|[email]",
+    })
+    void anAddressIsMaskedHoweverItIsWritten(String text, String masked) {
+        assertThat(redaction.redact(text)).isEqualTo(new Redacted(masked, Set.of(Kind.EMAIL)));
     }
 
     /** A long text costs no more than a pass over it, even one long run of digits or one of digits and spaces. */
