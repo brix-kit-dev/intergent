@@ -16,7 +16,7 @@ final class Addresses {
     /** What may stand inside a local part, between two of its characters: an input method's hyphens and apostrophes. */
     private static final String JOINING = "ー−‐‑–—―'’";
     /** The last labels of the domains that people here have their mail at, where a space leaves it open whether it is one. */
-    private static final Set<String> USUAL_ENDS = Set.of("com", "net", "org", "edu", "jp", "cn", "tw", "hk", "kr");
+    private static final Set<String> USUAL_ENDS = Set.of("com net org edu jp cn tw hk kr".split(" "));
 
     private Addresses() {
     }

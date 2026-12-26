@@ -7,11 +7,10 @@ package aie.adapters.redactionrules;
  */
 final class TelephoneWords {
 
-    private static final String[] WORDS = {"tel", "telephone", "phone", "cellphone", "cell", "mobile", "fax", "call", "text",
-        "contact", "電話", "携帯", "連絡先", "电话", "手机", "手機", "联系方式"};
+    private static final String[] WORDS =
+            "tel telephone phone cellphone cell mobile fax call text contact 電話 携帯 連絡先 电话 手机 手機 联系方式".split(" ");
     /** What may stand between such a word and its number, besides a few spaces and signs. */
-    private static final String[] BETWEEN = {"number", "no", "is", "at", "on", "me", "us", "番号", "号码", "號碼", "の", "は", "が", "に",
-        "是", "为", "為"};
+    private static final String[] BETWEEN = "number no is at on me us 番号 号码 號碼 の は が に 是 为 為".split(" ");
     /** How many of those may stand in a row, as in "phone number is" or 携帯の番号は. */
     private static final int MOST_BETWEEN = 3;
     /** The signs that may, and how many of them and of spaces in a row. */
