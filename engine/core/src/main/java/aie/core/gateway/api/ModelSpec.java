@@ -137,8 +137,9 @@ public record ModelSpec(String id, String adapter, String family, String process
      *
      * @param input a million tokens sent to the model
      * @param output a million tokens the model writes
+     * @param above what a call with a long input costs instead (point 121), or null for a price that is the same for all
      */
-    public record Price(BigDecimal input, BigDecimal output) {
+    public record Price(BigDecimal input, BigDecimal output, Above above) {
 
         /** Nothing for any number of tokens, as the engine's own stand-in model costs. */
         public static final Price FREE = new Price(BigDecimal.ZERO, BigDecimal.ZERO);
@@ -151,6 +152,11 @@ public record ModelSpec(String id, String adapter, String family, String process
             }
         }
 
+        /** The same price for every call, however long its input. */
+        public Price(BigDecimal input, BigDecimal output) {
+            this(input, output, null);
+        }
+
         /**
          * What a call that used these tokens cost, in US dollars, exactly: no rounding, so that the sum of many calls is
          * the sum of their costs (M3-6-1).
@@ -161,8 +167,27 @@ public record ModelSpec(String id, String adapter, String family, String process
             if (inputTokens < 0 || outputTokens < 0) {
                 throw new IllegalArgumentException("A call uses 0 tokens or more, not " + inputTokens + " and " + outputTokens);
             }
+            if (above != null && inputTokens > above.inputTokens()) {
+                return above.price().cost(inputTokens, outputTokens);
+            }
             return input.multiply(BigDecimal.valueOf(inputTokens)).add(output.multiply(BigDecimal.valueOf(outputTokens)))
                     .movePointLeft(6);
+        }
+
+        /**
+         * The price of a call whose input is longer than this, for all of its tokens, in and out.
+         *
+         * @param inputTokens the longest input that costs the usual price
+         */
+        public record Above(long inputTokens, Price price) {
+
+            /** @throws IllegalArgumentException for a length below 1 or without a price */
+            public Above {
+                if (inputTokens < 1 || price == null) {
+                    throw new IllegalArgumentException("A price for long inputs is one above 1 token or more, not " + price
+                            + " above " + inputTokens);
+                }
+            }
         }
     }
 }

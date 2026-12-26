@@ -159,6 +159,23 @@ class ModelSpecTest {
         assertThatThrownBy(() -> price.cost(0, -1)).isInstanceOf(IllegalArgumentException.class);
     }
 
+    /**
+     * Point 121: a call whose input is longer than the price's limit costs the higher price for all of its tokens, not only
+     * for those above the limit, as Anthropic and OpenAI charge it.
+     */
+    @Test
+    void aLongInputCostsTheHigherPriceForTheWholeCall() {
+        Price price = new Price(new BigDecimal("0.10"), new BigDecimal("0.50"),
+                new Price.Above(100_000, new Price(new BigDecimal("0.50"), new BigDecimal("2.50"))));
+
+        assertThat(price.cost(100_000, 1000)).as("the longest at the usual price").isEqualByComparingTo("0.0105");
+        assertThat(price.cost(100_001, 1000)).as("one token more").isEqualByComparingTo("0.0525005");
+        assertThat(price.cost(1000, 100_001)).as("a long answer to a short input").isEqualByComparingTo("0.0501005");
+        assertThatThrownBy(() -> price.cost(-1, 0)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Price.Above(0, Price.FREE)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Price.Above(1, null)).isInstanceOf(IllegalArgumentException.class);
+    }
+
     /** The classes compare by how sensitive they are, which routing needs (M3-3). */
     @Test
     void theDataClassesGoFromPublicToSensitive() {

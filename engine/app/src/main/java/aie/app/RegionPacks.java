@@ -79,6 +79,10 @@ final class RegionPacks {
     private static final String PAID_BY = "paid_by";
     private static final List<String> ALL_MODEL_FIELDS = Stream.concat(MODEL_FIELDS.stream(), Stream.of(OPTIONS, PAID_BY)).toList();
     private static final List<String> PRICE_FIELDS = List.of("input", "output");
+    /** A field a price may leave out: what a call costs instead whose input is longer than so many tokens (point 121). */
+    private static final String ABOVE = "above";
+    private static final List<String> ALL_PRICE_FIELDS = Stream.concat(PRICE_FIELDS.stream(), Stream.of(ABOVE)).toList();
+    private static final List<String> ABOVE_FIELDS = Stream.concat(Stream.of("input_tokens"), PRICE_FIELDS.stream()).toList();
     /** The shortest silence a route may allow, in seconds: V-4's models took up to 1.7 to their first piece (point 84). */
     private static final int LEAST_SILENCE = 5;
     private static final List<String> ROUTE_FIELDS = List.of("models", "timeout_seconds", "silence_seconds", "checks",
@@ -414,9 +418,20 @@ final class RegionPacks {
 
     private static ModelSpec.Price price(Object value, String what) {
         Map<String, Object> price = map(value, what + ": price");
-        fields(price, PRICE_FIELDS, PRICE_FIELDS, what + ": price");
+        fields(price, ALL_PRICE_FIELDS, PRICE_FIELDS, what + ": price");
         return new ModelSpec.Price(number(price.get("input"), what + ": price input"),
-                number(price.get("output"), what + ": price output"));
+                number(price.get("output"), what + ": price output"), price.containsKey(ABOVE) ? above(price.get(ABOVE), what) : null);
+    }
+
+    private static ModelSpec.Price.Above above(Object value, String what) {
+        String where = what + ": price above";
+        Map<String, Object> above = map(value, where);
+        fields(above, ABOVE_FIELDS, ABOVE_FIELDS, where);
+        if (!(above.get("input_tokens") instanceof Integer inputTokens) || inputTokens < 1) {
+            throw new IllegalArgumentException(where + ": input_tokens must be a whole number above zero, not " + above.get("input_tokens"));
+        }
+        return new ModelSpec.Price.Above(inputTokens, new ModelSpec.Price(number(above.get("input"), where + " input"),
+                number(above.get("output"), where + " output")));
     }
 
     /** Refuses a field that is not allowed, and one that is required but missing. */

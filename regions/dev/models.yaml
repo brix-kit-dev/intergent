@@ -35,7 +35,7 @@ models:
     training: no
     max_data_class: internal
     capabilities: [text]
-    price: { input: 0.10, output: 0.50 }
+    price: { input: 0.10, output: 0.50, above: { input_tokens: 272000, input: 0.20, output: 0.75 } }
     options: { reasoning_effort: none, max_completion_tokens: 1024 }
   - id: anthropic/claude-haiku-5-5
     adapter: anthropic
@@ -45,7 +45,7 @@ models:
     training: no
     max_data_class: internal
     capabilities: [text]
-    price: { input: 0.10, output: 0.50 }
+    price: { input: 0.10, output: 0.50, above: { input_tokens: 100000, input: 0.50, output: 2.50 } }
     options: { max_tokens: 1024, thinking: disabled }
     paid_by: [platform, tenant]
   - id: anthropic/claude-sonnet-5-5
@@ -67,5 +67,5 @@ models:
     training: no
     max_data_class: internal
     capabilities: [text]
-    price: { input: 0.20, output: 1.20 }
+    price: { input: 0.20, output: 1.20, above: { input_tokens: 272000, input: 0.40, output: 1.80 } }
     options: { reasoning_effort: none, max_completion_tokens: 1024 }

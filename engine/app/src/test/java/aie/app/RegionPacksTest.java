@@ -115,9 +115,9 @@ class RegionPacksTest {
      * Anthropic's API as its first fallback, then to gpt-5.6-luna, all three with the contract as decided: processed
      * anywhere, kept 30 days, never trained on, internal data at most; with no thinking and answers of 1024 tokens at
      * most; with the gpt prompt, and Claude with the claude prompt. Claude costs what gpt-6-luna does, 0.10 and 0.50 US
-     * dollars, and gpt-5.6-luna 0.20 and 1.20. An application with its own Anthropic key may choose Haiku, or Sonnet, which
-     * only such a key calls and which costs 2 and 10 (point 53-7-1): with the same contract and the claude prompt, and no
-     * thinking before it answers.
+     * dollars, and gpt-5.6-luna 0.20 and 1.20; each costs more for a long input (point 121). An application with its own
+     * Anthropic key may choose Haiku, or Sonnet, which only such a key calls and which costs 2 and 10 (point 53-7-1): with
+     * the same contract and the claude prompt, and no thinking before it answers.
      */
     @Test
     void theJpPackRoutesCustomerChatToOpenAisModelThenToClaudeThenToOpenAisFallback() throws IOException {
@@ -129,12 +129,12 @@ class RegionPacksTest {
         assertThat(jp.region()).isEqualTo("jp");
         assertThat(jp.models()).isEqualTo(Map.of(
                 GPT, new ModelSpec(GPT, "openai", "gpt", "global", 30, false, DataClass.INTERNAL, Set.of(ModelSpec.Capability.TEXT),
-                        new ModelSpec.Price(new BigDecimal("0.1"), new BigDecimal("0.5"))),
+                        price("0.1", "0.5", 272_000, "0.2", "0.75")),
                 CLAUDE, new ModelSpec(CLAUDE, "anthropic", "claude", "global", 30, false, DataClass.INTERNAL,
-                        Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(new BigDecimal("0.1"), new BigDecimal("0.5")),
+                        Set.of(ModelSpec.Capability.TEXT), price("0.1", "0.5", 100_000, "0.5", "2.5"),
                         Set.of(ModelSpec.Payer.PLATFORM, ModelSpec.Payer.TENANT)),
                 GPT_FALLBACK, new ModelSpec(GPT_FALLBACK, "openai", "gpt", "global", 30, false, DataClass.INTERNAL,
-                        Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(new BigDecimal("0.2"), new BigDecimal("1.2"))),
+                        Set.of(ModelSpec.Capability.TEXT), price("0.2", "1.2", 272_000, "0.4", "1.8")),
                 SONNET, new ModelSpec(SONNET, "anthropic", "claude", "global", 30, false, DataClass.INTERNAL,
                         Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(new BigDecimal("2"), new BigDecimal("10")),
                         Set.of(ModelSpec.Payer.TENANT))));
@@ -145,6 +145,11 @@ class RegionPacksTest {
                 Map.of(GPT, gpt, CLAUDE, claude, GPT_FALLBACK, gpt, SONNET, claude))));
         assertThat(jp.policy()).isEqualTo(new RegionPack.Policy(Set.of("customer_chat"), RegionPack.AiDisclosure.REQUIRED,
                 ZoneId.of("Asia/Tokyo")));
+    }
+
+    private static ModelSpec.Price price(String input, String output, long above, String higherInput, String higherOutput) {
+        return new ModelSpec.Price(new BigDecimal(input), new BigDecimal(output), new ModelSpec.Price.Above(above,
+                new ModelSpec.Price(new BigDecimal(higherInput), new BigDecimal(higherOutput))));
     }
 
     /**
@@ -503,6 +508,12 @@ class RegionPacksTest {
                         models + ": A price is a cost per million tokens in and out, zero or more, not -1 and 0"),
                 arguments(MODELS.replace("input: 0", "input: free"), ROUTES, POLICY,
                         models + ": the model fake: price input must be a number, not free"),
+                arguments(MODELS.replace("output: 0 }", "output: 0, above: { input_tokens: 9, input: 1 } }"), ROUTES, POLICY,
+                        models + ": the model fake: price above needs the field output"),
+                arguments(MODELS.replace("output: 0 }", "output: 0, above: { input_tokens: 0, input: 1, output: 1 } }"), ROUTES, POLICY,
+                        models + ": the model fake: price above: input_tokens must be a whole number above zero, not 0"),
+                arguments(MODELS.replace("output: 0 }", "output: 0, over: 9 }"), ROUTES, POLICY,
+                        models + ": the model fake: price has the unknown field over"),
                 arguments(MODELS.replace("id: fake", "id: Fake Model"), ROUTES, POLICY, models + ": A model's id is a deployment and a model"
                         + " such as bedrock-jp/sonnet, in lower-case letters, digits and . _ -, not Fake Model"),
                 arguments("models: []\n", ROUTES, POLICY, models + ": models must be a list of at least one item"),
