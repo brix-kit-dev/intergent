@@ -46,6 +46,18 @@ public final class RuleRedaction implements RedactionPort {
         };
     }
 
+    /** A full-width character of ASCII as its half-width one, and any other as it is. */
+    static char halfWidth(char c) {
+        return c >= '！' && c <= '～' ? (char) (c - '！' + '!') : c;
+    }
+
+    /** Whether a character is a letter of the Latin script, half-width or full-width, with an accent or without. */
+    static boolean isLatin(char written) {
+        char c = halfWidth(written);
+        return c < 0x80 ? c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+                : Character.isLetter(c) && Character.UnicodeScript.of(c) == Character.UnicodeScript.LATIN;
+    }
+
     /** Whether a character is a space of any width within a line. */
     static boolean isSpace(int point) {
         return point == ' ' || point == '\t' || point >= 0x80 && Character.getType(point) == Character.SPACE_SEPARATOR;

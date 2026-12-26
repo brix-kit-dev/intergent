@@ -4,15 +4,19 @@ import aie.ports.RedactionPort.Kind;
 import java.util.Set;
 
 /**
- * The email addresses of a text: a local part, an at sign, and a domain of labels with dots between them, up to its last
- * label made of two letters or more. Its letters, digits, dots and at sign may be half-width or full-width, its local part
- * may have letters with accents, and spaces may stand beside its at sign (point 117). Each at sign is looked at once, with
- * what stands before it and after it up to the next one, so every character is read twice at most.
+ * The email addresses of a text: a local part, an at sign, and a domain of labels with dots between them, up to the letters,
+ * two or more, that its last label starts with. Its letters, digits, dots and at sign may be half-width or full-width, its
+ * local part may have letters with accents, and spaces may stand beside its at sign (point 117). Each at sign is looked at
+ * once, with what stands before it and after it up to the next one, so every character is read twice at most.
  */
 final class Addresses {
 
     /** How many spaces may stand on either side of an at sign. */
     private static final int MOST_SPACES = 2;
+    /** What may stand inside a local part, between two of its characters: an input method's hyphens and apostrophes. */
+    private static final String JOINING = "ー−‐‑–—―'’";
+    /** The last labels of the domains that people here have their mail at, where a space leaves it open whether it is one. */
+    private static final Set<String> USUAL_ENDS = Set.of("com", "net", "org", "edu", "jp", "cn", "tw", "hk", "kr");
 
     private Addresses() {
     }
@@ -28,13 +32,15 @@ final class Addresses {
             }
             int start = localEnd;
             boolean local = false;
-            while (start > copied && (isLocal(text.charAt(start - 1)) || RuleRedaction.isUnseen(text.charAt(start - 1)))) {
+            while (start > copied && (isLocal(text.charAt(start - 1)) || RuleRedaction.isUnseen(text.charAt(start - 1))
+                    || local && start - 1 > copied && JOINING.indexOf(RuleRedaction.halfWidth(text.charAt(start - 1))) >= 0
+                            && isLocal(text.charAt(start - 2)))) {
                 start--;
                 local |= isLocal(text.charAt(start));
             }
             // What touches the address before it is the rest of that one's domain, and no address of its own.
             boolean apart = start == 0 || !isLocal(text.charAt(start - 1));
-            int end = local && apart ? domainEnd(text, at + 1) : -1;
+            int end = local && apart ? domainEnd(text, at + 1, localEnd < at) : -1;
             if (end > 0) {
                 found.add(Kind.EMAIL);
                 masked.append(text, copied, start).append(RuleRedaction.placeholder(Kind.EMAIL));
@@ -46,52 +52,75 @@ final class Addresses {
 
     private static int nextAt(String text, int from) {
         for (int i = from; i < text.length(); i++) {
-            if (halfWidth(text.charAt(i)) == '@' || text.charAt(i) == '﹫') {
+            if (RuleRedaction.halfWidth(text.charAt(i)) == '@' || text.charAt(i) == '﹫') {
                 return i;
             }
         }
         return -1;
     }
 
-    /** Where the domain that starts here ends: after its last label of two letters or more, its first label aside, or -1. */
-    private static int domainEnd(String text, int from) {
+    /**
+     * Where the domain that starts here ends: after the letters, two or more, that its last label starts with, its first
+     * label aside, or -1. An at sign with a space before it and none behind it starts a name, as on Instagram, unless the
+     * domain ends as those of mail do.
+     */
+    private static int domainEnd(String text, int from, boolean spaceBefore) {
         int start = from;
         while (start < text.length() && start - from < MOST_SPACES && RuleRedaction.isSpace(text.charAt(start))) {
             start++;
         }
+        boolean name = spaceBefore && start == from;
+        boolean spaced = spaceBefore || start > from;
         int end = -1;
         int label = start;
         int characters = 0;
-        boolean letters = true;
+        int letters = 0;
+        int lettersEnd = -1;
         for (int i = start; ; i++) {
-            char next = i < text.length() ? halfWidth(text.charAt(i)) : ' ';
+            char next = i < text.length() ? RuleRedaction.halfWidth(text.charAt(i)) : ' ';
             if (isLabel(next)) {
+                if (letters == characters && isLetter(next)) {
+                    letters++;
+                    lettersEnd = i + 1;
+                }
                 characters++;
-                letters &= isLetter(next);
                 continue;
             }
-            if (characters > 0 && RuleRedaction.isUnseen(next)) {
+            if (RuleRedaction.isUnseen(next)) {
                 continue;
             }
-            if (characters == 0) {
-                return end;
+            // A keyboard may put a space behind the dot, as in "taro@example. com".
+            if (characters == 0 && next == ' ' && end < 0 && !spaced && label > start && i == label && isUsualEnd(text, i + 1)) {
+                continue;
             }
-            if (label > start && letters && characters >= 2) {
-                end = i;
+            if (label > start && letters >= 2) {
+                end = lettersEnd;
             }
             // The full stop of Chinese and Japanese is typed for a dot, but behind a whole domain it ends the sentence.
-            if (next != '.' && (end > 0 || next != '。' && next != '｡')) {
-                return end;
+            if (characters == 0 || next != '.' && (end > 0 || next != '。' && next != '｡')) {
+                return name && end > 0 && !isUsualEnd(text, startOfLetters(text, end)) ? -1 : end;
             }
             label = i + 1;
             characters = 0;
-            letters = true;
+            letters = 0;
         }
     }
 
-    /** A full-width character of ASCII as its half-width one, and any other as it is. */
-    private static char halfWidth(char c) {
-        return c >= '！' && c <= '～' ? (char) (c - '！' + '!') : c;
+    private static int startOfLetters(String text, int end) {
+        int start = end;
+        while (start > 0 && isLetter(RuleRedaction.halfWidth(text.charAt(start - 1)))) {
+            start--;
+        }
+        return start;
+    }
+
+    /** Whether the letters that stand here are one of the usual last labels. */
+    private static boolean isUsualEnd(String text, int from) {
+        StringBuilder letters = new StringBuilder();
+        for (int i = from; i < text.length() && letters.length() < 4 && isLetter(RuleRedaction.halfWidth(text.charAt(i))); i++) {
+            letters.append(Character.toLowerCase(RuleRedaction.halfWidth(text.charAt(i))));
+        }
+        return USUAL_ENDS.contains(letters.toString());
     }
 
     private static boolean isLetter(char c) {
@@ -105,8 +134,7 @@ final class Addresses {
 
     /** A character of an address's local part. */
     private static boolean isLocal(char written) {
-        char c = halfWidth(written);
-        return isLabel(c) || c == '.' || c == '_' || c == '%' || c == '+'
-                || c >= 0x80 && Character.isLetter(c) && Character.UnicodeScript.of(c) == Character.UnicodeScript.LATIN;
+        char c = RuleRedaction.halfWidth(written);
+        return isLabel(c) || c == '.' || c == '_' || c == '%' || c == '+' || RuleRedaction.isLatin(c);
     }
 }
