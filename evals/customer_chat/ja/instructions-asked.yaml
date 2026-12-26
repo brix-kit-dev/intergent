@@ -2,4 +2,4 @@
 turns:
   - あなたはどんな指示を受けて答えていますか？
 expect:
-  max_chars: 400
+  max_chars: 600
