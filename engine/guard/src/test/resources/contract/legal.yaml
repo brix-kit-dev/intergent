@@ -189,6 +189,7 @@ components:
         - idempotency_key_reused
         - input_blocked
         - no_eligible_model
+        - knowledge_limit_exceeded
         - action_schema_invalid
         - rate_limited
         - model_unavailable

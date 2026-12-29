@@ -37,7 +37,7 @@ public final class DocumentIngestion implements JobHandler {
     /** How many pieces one statement adds: the largest document has thousands, and a transaction ends within seconds. */
     private static final int AT_ONCE = 200;
     private static final String MAKE_SEARCHABLE = """
-            UPDATE knowledge_documents SET searchable_version = ? WHERE tenant_id = ? AND document_id = ?
+            UPDATE knowledge_documents SET searchable_version = ?, pieces = ? WHERE tenant_id = ? AND document_id = ?
             """;
     /** Its pieces go with it. */
     private static final String REMOVE_BEFORE = """
@@ -93,7 +93,7 @@ public final class DocumentIngestion implements JobHandler {
             for (int from = 0; from < chunks.size(); from += AT_ONCE) {
                 add(tx, tenantId, version, chunks.subList(from, Math.min(chunks.size(), from + AT_ONCE)), from + 1);
             }
-            tx.update(MAKE_SEARCHABLE, version.number(), tenantId, version.documentId());
+            tx.update(MAKE_SEARCHABLE, version.number(), chunks.size(), tenantId, version.documentId());
             tx.update(REMOVE_BEFORE, tenantId, version.documentId(), version.number());
         }
         return Outcome.DONE;

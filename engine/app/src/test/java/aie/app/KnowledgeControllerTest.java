@@ -160,6 +160,18 @@ class KnowledgeControllerTest {
     }
 
     @Test
+    void aDocumentTooMuchForTheApplicationIsRefused() throws Exception {
+        TestApi.DOCUMENTS.full = true;
+
+        HttpResponse<String> response = send("PUT", FAQ, "{\"title\":\"t\",\"content\":\"c\"}");
+
+        assertThat(response.statusCode()).isEqualTo(422);
+        assertThat(JSON.readValue(response.body(), Problem.class)).returns("knowledge_limit_exceeded", Problem::getCode)
+                .returns("With this document the application would have about 10001 pieces of text, and it may have 10000, so nothing"
+                        + " was kept. Remove others first", Problem::getDetail);
+    }
+
+    @Test
     void aBadFieldIsRefusedWithItsRule() throws Exception {
         refused("{\"content\":\"c\"}", TITLE_RULE);
         refused("{\"title\":\" \",\"content\":\"c\"}", TITLE_RULE);

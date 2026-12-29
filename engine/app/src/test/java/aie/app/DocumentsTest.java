@@ -18,6 +18,7 @@ import aie.modules.knowledge.api.Documents;
 import aie.modules.knowledge.api.Documents.Content;
 import aie.modules.knowledge.api.Documents.Document;
 import aie.modules.knowledge.api.Documents.Pushed;
+import aie.modules.knowledge.internal.Chunks;
 import aie.modules.knowledge.internal.DatabaseDocuments;
 import aie.modules.knowledge.internal.DocumentIngestion;
 import aie.ports.DatabaseBusyException;
@@ -60,7 +61,7 @@ class DocumentsTest {
     private static PgDatabase database;
 
     private final List<String[]> scheduled = Collections.synchronizedList(new ArrayList<>());
-    private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId) -> scheduled.add(new String[] {tenantId, jobId}));
+    private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead) -> scheduled.add(new String[] {tenantId, jobId}));
     private final Documents documents = new DatabaseDocuments(database, jobs, new DatabaseApplications(database), DataClass.INTERNAL);
     private final DocumentIngestion ingestion = new DocumentIngestion(database, new PgSearch(database), String::length);
     private final JobRunner runner = new JobRunner(database, List.of(ingestion));
@@ -225,7 +226,7 @@ class DocumentsTest {
     void theSamePushedTwiceAtOnceIsDoneOnce() throws Exception {
         CyclicBarrier bothStarted = new CyclicBarrier(2);
         List<String> started = Collections.synchronizedList(new ArrayList<>());
-        Jobs together = new DatabaseJobs(database, (tenantId, jobId) -> {
+        Jobs together = new DatabaseJobs(database, (tenantId, jobId, ahead) -> {
             started.add(jobId);
             try {
                 bothStarted.await(20, TimeUnit.SECONDS);
@@ -344,6 +345,45 @@ class DocumentsTest {
         for (String table : List.of("knowledge_documents", "knowledge_document_versions", "knowledge_chunks", "knowledge_search_terms")) {
             assertThat(rows(table)).as(table).containsExactly("0");
         }
+    }
+
+    /** Point 147: an application that is full takes nothing more, and nothing of it is kept, until there is room again. */
+    @Test
+    void aFullApplicationTakesNoMore() throws SQLException {
+        push(CALLER, "large", content("a"));
+        runJobs();
+        TestDatabase.asAdmin(DATABASE, "UPDATE engine.knowledge_documents SET pieces = 9999");
+        push(CALLER, "last", content("fits"));
+        List<String> jobsBefore = rows("jobs_jobs");
+
+        assertThat(documents.push(CALLER, "more", content("does not"))).isEqualTo(new Pushed.OverLimit(10_001));
+        assertThat(documents.push(CALLER, "last", content("x".repeat(20_000)))).isInstanceOf(Pushed.OverLimit.class);
+        assertThat(documents.find(CALLER, "more")).isEmpty();
+        assertThat(documents.find(CALLER, "last").orElseThrow().version()).isEqualTo(1);
+        assertThat(rows("jobs_jobs")).isEqualTo(jobsBefore);
+
+        assertThat(push(CALLER, "last", content("corrected, and longer")).version()).as("in place of one with as many").isEqualTo(2);
+        assertThat(push(SAME_TENANT, "more", content("b")).version()).as("another application of the tenant").isEqualTo(1);
+        TestDatabase.asAdmin(DATABASE, "UPDATE engine.knowledge_documents SET pieces = 10500 WHERE external_id = 'large'");
+        assertThat(push(CALLER, "last", content("corrected again, and longer still")).version()).as("however full it is").isEqualTo(3);
+        assertThat(documents.push(CALLER, "last", content("x".repeat(2_100)))).as("one more").isEqualTo(new Pushed.OverLimit(10_502));
+        TestDatabase.asAdmin(DATABASE, "UPDATE engine.knowledge_documents SET pieces = 9999 WHERE external_id = 'large'");
+        documents.remove(CALLER, "last");
+        assertThat(push(CALLER, "more", content("now it fits")).version()).isEqualTo(1);
+        assertThat(push(CALLER, "large", content("shorter")).version()).isEqualTo(2);
+        assertThat(push(CALLER, "again", content("x".repeat(20_000))).version()).isEqualTo(1);
+    }
+
+    /** A push knows about how many pieces there will be, and its job how many there are. */
+    @Test
+    void thePiecesAreCountedOnceTheyAreCut() throws SQLException {
+        String text = "営業時間は10時からです。".repeat(1_000);
+        push(CALLER, ID, content(text));
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT pieces FROM engine.knowledge_documents"))
+                .containsExactly(String.valueOf(Chunks.about(text)));
+
+        runJobs();
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT pieces FROM engine.knowledge_documents")).isEqualTo(rows("knowledge_chunks"));
     }
 
     /** Point 145: nothing of a removed document is left, whether it was found, being taken in, or both. */

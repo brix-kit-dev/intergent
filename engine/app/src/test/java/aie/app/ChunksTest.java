@@ -4,6 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import aie.adapters.modeltokens.TokenCount;
 import aie.modules.knowledge.internal.Chunks;
+import java.io.IOException;
+import java.net.URISyntaxException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Random;
 import java.util.stream.IntStream;
@@ -69,6 +73,24 @@ class ChunksTest {
             assertThat(chunk).matches("(😀)+");
         });
         assertThat(chunks.stream().mapToInt(String::length).sum()).isGreaterThanOrEqualTo(text.length());
+    }
+
+    /** The number of pieces is known near enough before the text is cut (point 147). */
+    @Test
+    void aboutHowManyThereAre() throws IOException, URISyntaxException {
+        assertThat(Chunks.about("a")).isEqualTo(1);
+        assertThat(Chunks.about("a".repeat(1_048_576))).isBetween(500, 1_000);
+        for (String language : List.of("ja", "en", "zh")) {
+            StringBuilder all = new StringBuilder();
+            try (Stream<Path> pages = Files.list(Path.of(ChunksTest.class.getResource("/shop/" + language).toURI()))) {
+                for (Path page : pages.toList()) {
+                    all.append(Files.readString(page)).append('\n');
+                }
+            }
+            String text = all.toString().repeat(10);
+            int really = Chunks.of(text, TokenCount::of).size();
+            assertThat(Chunks.about(text)).as(language).isBetween(really * 3 / 4, really * 5 / 4);
+        }
     }
 
     /** The largest documents there can be, 1 MiB of them, of the kinds that take the longest to count. */

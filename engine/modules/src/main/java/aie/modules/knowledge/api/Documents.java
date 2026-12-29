@@ -17,6 +17,9 @@ public interface Documents {
     /** Whoever asks, a visitor without an account included. An acl holds nothing else yet. */
     String PUBLIC = "public";
 
+    /** How many pieces the documents of one application have at most (ADR-0006), as a search looks at every one of them. */
+    int MAX_PIECES = 10_000;
+
     /**
      * Takes a document, the whole of it each time, in place of the one the application pushed under this ID before. That one
      * is found until a worker has taken the new one in. The same as before is not taken in again, unless that failed.
@@ -56,6 +59,14 @@ public interface Documents {
 
         /** No model that answers takes a class this high, so nothing was kept. */
         record AboveCeiling(DataClass dataClass, DataClass ceiling) implements Pushed {
+        }
+
+        /**
+         * The application would have more than {@link #MAX_PIECES} with this document, so nothing was kept.
+         *
+         * @param pieces how many it would have, about
+         */
+        record OverLimit(long pieces) implements Pushed {
         }
     }
 

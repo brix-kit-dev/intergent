@@ -65,7 +65,12 @@ class KnowledgeController implements KnowledgeApi {
         return switch (documents.push(caller(), id, content)) {
             case Pushed.Taken taken -> ResponseEntity.status(taken.document().isSearchable() ? HttpStatus.OK : HttpStatus.ACCEPTED)
                     .body(shown(taken.document()));
-            case Pushed.AboveCeiling refused -> throw new AboveCeiling(refused);
+            case Pushed.AboveCeiling refused -> throw new NotTaken("no_eligible_model", "The document is "
+                    + refused.dataClass().wireName() + ", but the models that answer take data up to "
+                    + refused.ceiling().wireName() + ", so nothing was kept");
+            case Pushed.OverLimit refused -> throw new NotTaken("knowledge_limit_exceeded", "With this document the application would"
+                    + " have about " + refused.pieces() + " pieces of text, and it may have " + Documents.MAX_PIECES
+                    + ", so nothing was kept. Remove others first");
         };
     }
 
@@ -108,9 +113,9 @@ class KnowledgeController implements KnowledgeApi {
                 .locale(passage.locale());
     }
 
-    @ExceptionHandler(AboveCeiling.class)
-    ResponseEntity<Object> aboveCeiling(AboveCeiling refused) {
-        return Problems.response(HttpStatus.UNPROCESSABLE_CONTENT.value(), "no_eligible_model", refused.getMessage(),
+    @ExceptionHandler(NotTaken.class)
+    ResponseEntity<Object> notTaken(NotTaken refused) {
+        return Problems.response(HttpStatus.UNPROCESSABLE_CONTENT.value(), refused.code, refused.getMessage(),
                 HttpHeaders.EMPTY);
     }
 
@@ -193,14 +198,16 @@ class KnowledgeController implements KnowledgeApi {
         return Objects.requireNonNull((Owner) request.getAttribute(ApiKeyFilter.CALLER), "No caller on a /v1 request");
     }
 
-    /** A document of too high a class, for {@link #aboveCeiling}. It carries no stack. */
-    private static final class AboveCeiling extends RuntimeException {
+    /** A document that the engine does not take, for {@link #notTaken}. It carries no stack. */
+    private static final class NotTaken extends RuntimeException {
 
         private static final long serialVersionUID = 1L;
 
-        AboveCeiling(Pushed.AboveCeiling refused) {
-            super("The document is " + refused.dataClass().wireName() + ", but the models that answer take data up to "
-                    + refused.ceiling().wireName() + ", so nothing was kept", null, false, false);
+        private final String code;
+
+        NotTaken(String code, String detail) {
+            super(detail, null, false, false);
+            this.code = code;
         }
     }
 }

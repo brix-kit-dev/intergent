@@ -21,6 +21,11 @@ public final class DatabaseJobs implements Jobs {
                 SELECT job_id FROM jobs_jobs WHERE tenant_id = ? AND created_at < now() - make_interval(days => ?)
                 ORDER BY created_at LIMIT 10 FOR UPDATE SKIP LOCKED)
             """;
+    /** Not those of days ago: one that no worker ever heard of, as its instance died, never ends, and would count for good. */
+    private static final String UNDER_WAY = """
+            SELECT count(*) AS jobs FROM jobs_jobs
+            WHERE tenant_id = ? AND finished_at IS NULL AND created_at > now() - interval '1 day'
+            """;
     private static final String CANCEL = """
             UPDATE jobs_jobs SET status = 'canceled', finished_at = now()
             WHERE application_id = ? AND job_id = ? AND finished_at IS NULL
@@ -41,12 +46,28 @@ public final class DatabaseJobs implements Jobs {
     @Override
     public String start(Owner caller, String type) {
         String jobId = Ids.next("job");
-        database.inTenantTx(caller.tenantId(), tx -> {
+        long ahead = database.inTenantTx(caller.tenantId(), tx -> {
             tx.update(REMOVE_OLD, caller.tenantId(), KEPT_DAYS);
-            return tx.update(ADD, jobId, caller.tenantId(), caller.applicationId(), type);
+            long underWay = tx.query(UNDER_WAY, row -> row.number("jobs"), caller.tenantId()).getFirst();
+            tx.update(ADD, jobId, caller.tenantId(), caller.applicationId(), type);
+            return underWay;
         });
-        workers.schedule(caller.tenantId(), jobId);
+        try {
+            workers.schedule(caller.tenantId(), jobId, Math.toIntExact(ahead));
+        } catch (RuntimeException e) {
+            endUnheard(caller, jobId, e);
+            throw e;
+        }
         return jobId;
+    }
+
+    /** No worker may ever hear of the job, so it ends here. Should one, it finds the job ended. */
+    private void endUnheard(Owner caller, String jobId, RuntimeException why) {
+        try {
+            cancel(caller, jobId);
+        } catch (RuntimeException e) {
+            why.addSuppressed(e);
+        }
     }
 
     /** The next time a worker looks at it, it finds the job ended and forgets it. */

@@ -42,14 +42,17 @@ public final class PgScheduler implements AutoCloseable {
     private static final Duration AFTER_A_FAILURE = Duration.ofMinutes(1);
     /** How long a task under way may go on once the worker stops. Then its thread is interrupted. */
     private static final Duration STOPPING = Duration.ofSeconds(10);
+    /** Below this share of its threads at work, a worker looks for more before its time. */
+    private static final double RUNNING_LOW = 0.5;
 
     private final HikariDataSource connections;
     private final Scheduler scheduler;
     private final List<RecurringTask<Void>> tasks;
 
     /**
-     * A task that runs at once on a database that never saw it, and then each time so long after it last ended. One that
-     * fails is logged, and runs again at its next time.
+     * A task that runs at once on a database that never saw it, and then each time so long after it last ended, before all
+     * jobs that are due, as the library gives it a priority above theirs. One that fails is logged, and runs again at its
+     * next time.
      */
     public record Recurring(String name, Duration every, Runnable work) {
     }
@@ -76,6 +79,10 @@ public final class PgScheduler implements AutoCloseable {
                     .tableName(TABLE)
                     .threads(tasks.size() + jobsAtOnce)
                     .pollingInterval(LOOKING)
+                    // It takes no more than it can run at once. By default it would take three times as many, and they would
+                    // be before all that comes after, whatever its priority.
+                    .pollUsingLockAndFetch(RUNNING_LOW, 1.0)
+                    .enablePriority()
                     .heartbeatInterval(HEARTBEAT)
                     .missedHeartbeatsLimit(MISSED_HEARTBEATS)
                     .shutdownMaxWait(STOPPING)

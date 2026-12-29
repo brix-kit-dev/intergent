@@ -830,7 +830,9 @@ paths:
         succeed. When a newer version arrives before a job is done, that job ends as `canceled`. The push that reaches the
         engine last wins, so wait for the answer to one before you push the same document again.
 
-        A document of a class above what the models that answer may read is `no_eligible_model`, and nothing is kept.
+        A document of a class above what the models that answer may read is `no_eligible_model`, and nothing is kept. So it is
+        with one that is too much for the application, which is `knowledge_limit_exceeded`: its documents may have 10,000
+        pieces of some 500 characters of Japanese or 1,500 of English. One that takes the place of another with as many always fits.
       tags: [knowledge]
       x-callers: [server]
       requestBody:
@@ -1254,7 +1256,7 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
     Unprocessable:
-      description: "`idempotency_key_reused`, `input_blocked`, `no_eligible_model`"
+      description: "`idempotency_key_reused`, `input_blocked`, `no_eligible_model`, `knowledge_limit_exceeded`"
       headers:
         Request-Id:
           $ref: "#/components/headers/RequestId"
@@ -1381,6 +1383,7 @@ components:
         - idempotency_key_reused
         - input_blocked
         - no_eligible_model
+        - knowledge_limit_exceeded
         - action_schema_invalid
         - rate_limited
         - model_unavailable

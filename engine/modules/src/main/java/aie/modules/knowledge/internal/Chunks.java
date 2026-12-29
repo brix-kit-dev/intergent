@@ -50,6 +50,16 @@ public final class Chunks {
     }
 
     /**
+     * About how many pieces a text has, without counting its tokens, which takes seconds for a long one. A token is some four
+     * letters of English, and a little more than one character of Japanese or Chinese. For prose it is a quarter off at most.
+     */
+    public static int about(String text) {
+        long wide = text.chars().filter(character -> character > 0x7F).count();
+        long tokens = (wide * 85 + (text.length() - wide) * 25) / 100;
+        return tokens <= TOKENS ? 1 : Math.toIntExact(Math.ceilDiv(tokens - OVERLAP, TOKENS - OVERLAP));
+    }
+
+    /**
      * Where the piece after the one from {@code first} to before {@code next} starts: as far back as the overlap goes and
      * the next part still fits, but always further on than the one before.
      */

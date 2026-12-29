@@ -15,9 +15,11 @@ public interface JobPort {
      * Hands a tenant's job over. Once this returns, a worker will run it, whatever becomes of this instance. The same job
      * twice is one.
      *
+     * @param ahead how many jobs the tenant has under way already. The more, the later is this one's turn among those of all
+     *     tenants, so however many one tenant starts, the first of another comes next (blueprint 11.3)
      * @throws DatabaseException when it could not be handed over; it may have been all the same
      */
-    void schedule(String tenantId, String jobId);
+    void schedule(String tenantId, String jobId, int ahead);
 
     /** What a worker does with the jobs handed over. */
     @FunctionalInterface

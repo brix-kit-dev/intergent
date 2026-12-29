@@ -370,6 +370,8 @@ final class TestApi {
         volatile Content pushed;
         /** The class above which a push is refused. */
         volatile DataClass ceiling = DataClass.SENSITIVE;
+        /** Whether the application is full, so that a push is refused. */
+        volatile boolean full;
         /** What a push of a long text waits for, as for a slow database, or null. */
         volatile CountDownLatch wait;
         private final Map<String, Document> kept = new ConcurrentHashMap<>();
@@ -389,6 +391,9 @@ final class TestApi {
             DataClass dataClass = content.dataClass() == null ? DataClass.INTERNAL : content.dataClass();
             if (dataClass.compareTo(ceiling) > 0) {
                 return new Pushed.AboveCeiling(dataClass, ceiling);
+            }
+            if (full) {
+                return new Pushed.OverLimit(10_001);
             }
             Document before = kept.get(at(caller, externalId));
             Document next = new Document(externalId, content.title(), content.url(), content.locale(), dataClass, content.acl(),
@@ -420,6 +425,7 @@ final class TestApi {
             pushed = null;
             ceiling = DataClass.SENSITIVE;
             wait = null;
+            full = false;
         }
     }
 

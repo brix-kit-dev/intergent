@@ -60,7 +60,7 @@ class RetrievalTest {
     private static PgPool database;
 
     private final PgSearch index = new PgSearch(database);
-    private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId) -> { });
+    private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead) -> { });
     private final Documents documents = new DatabaseDocuments(database, jobs, new DatabaseApplications(database), DataClass.SENSITIVE);
     private final DocumentIngestion ingestion = new DocumentIngestion(database, index, TokenCount::of);
     private final Retrieval retrieval = new IndexRetrieval(database, index, DataClass.INTERNAL);

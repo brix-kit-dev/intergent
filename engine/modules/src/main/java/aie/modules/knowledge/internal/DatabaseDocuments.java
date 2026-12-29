@@ -38,9 +38,22 @@ public final class DatabaseDocuments implements Documents {
                 ON v.tenant_id = d.tenant_id AND v.document_id = d.document_id AND v.version = d.version
             WHERE d.application_id = ? AND d.external_id = ?
             """;
+    /** How many pieces the application's other documents have. */
+    private static final String PIECES = """
+            SELECT coalesce(sum(pieces), 0) AS pieces FROM knowledge_documents
+            WHERE tenant_id = ? AND application_id = ? AND external_id <> ?
+            """;
+    /** The text that was pushed last for the document. */
+    private static final String TEXT = """
+            SELECT v.content FROM knowledge_documents d
+            JOIN knowledge_document_versions v
+                ON v.tenant_id = d.tenant_id AND v.document_id = d.document_id AND v.version = d.version
+            WHERE d.tenant_id = ? AND d.application_id = ? AND d.external_id = ?
+            """;
     /** Adds a document that is not there. It waits for another push that is adding the same, and then adds none. */
     private static final String ADD_DOCUMENT = """
-            INSERT INTO knowledge_documents (document_id, tenant_id, application_id, external_id, version) VALUES (?, ?, ?, ?, 1)
+            INSERT INTO knowledge_documents (document_id, tenant_id, application_id, external_id, version, pieces)
+            VALUES (?, ?, ?, ?, 1, ?)
             ON CONFLICT (tenant_id, application_id, external_id) DO NOTHING
             """;
     /**
@@ -51,7 +64,8 @@ public final class DatabaseDocuments implements Documents {
             SELECT document_id FROM knowledge_documents WHERE application_id = ? AND external_id = ? FOR UPDATE
             """;
     private static final String NEXT_VERSION = """
-            UPDATE knowledge_documents SET version = version + 1, updated_at = now() WHERE document_id = ? RETURNING version
+            UPDATE knowledge_documents SET version = version + 1, pieces = ?, updated_at = now()
+            WHERE document_id = ? RETURNING version
             """;
     /** Takes away the version pushed before this one, unless it is the one that searches find. */
     private static final String REMOVE_OVERTAKEN = """
@@ -98,13 +112,18 @@ public final class DatabaseDocuments implements Documents {
         if (before.isPresent() && before.get().hash().equals(hash) && isTakenIn(caller, before.get().document())) {
             return new Pushed.Taken(before.get().document());
         }
+        int pieces = Chunks.about(content.text());
+        Optional<Pushed> over = overLimit(caller, externalId, pieces);
+        if (over.isPresent()) {
+            return over.get();
+        }
         int seen = before.map(found -> found.document().version()).orElse(0);
         String jobId = jobs.start(caller, DocumentIngestion.TYPE);
         Written written = database.inTenantTx(caller.tenantId(), tx -> {
             String documentId = Ids.next("doc");
             long version = 1;
             Document overtaken = null;
-            while (tx.update(ADD_DOCUMENT, documentId, caller.tenantId(), caller.applicationId(), externalId) == 0) {
+            while (tx.update(ADD_DOCUMENT, documentId, caller.tenantId(), caller.applicationId(), externalId, pieces) == 0) {
                 List<String> held = tx.query(HOLD, row -> row.string("document_id"), caller.applicationId(), externalId);
                 if (held.isEmpty()) {
                     continue; // It was removed in between, so there is one to add after all.
@@ -114,7 +133,7 @@ public final class DatabaseDocuments implements Documents {
                     return new Written(now.document(), jobId); // The same push came twice at once, and the other was first.
                 }
                 documentId = held.getFirst();
-                version = tx.query(NEXT_VERSION, row -> row.number("version"), documentId).getFirst();
+                version = tx.query(NEXT_VERSION, row -> row.number("version"), pieces, documentId).getFirst();
                 overtaken = now.document();
                 break;
             }
@@ -128,6 +147,25 @@ public final class DatabaseDocuments implements Documents {
             cancel(caller, written.needless());
         }
         return new Pushed.Taken(written.document());
+    }
+
+    /**
+     * Whether a document of about so many pieces is too much for the application. One in place of another with as many is not,
+     * so that what is wrong can always be put right. The limit keeps the application's searches fast, and is no matter of
+     * money, so it is not exact: pushes at the same moment do not see each other, and until its job has cut it, a document
+     * of nothing but codes or rare characters counts as a quarter of what it has.
+     */
+    private Optional<Pushed> overLimit(Owner caller, String externalId, int pieces) {
+        return database.inTenantTx(caller.tenantId(), tx -> {
+            long all = pieces + tx.query(PIECES, row -> row.number("pieces"), caller.tenantId(), caller.applicationId(), externalId)
+                    .getFirst();
+            if (all <= MAX_PIECES) {
+                return Optional.empty();
+            }
+            List<String> before = tx.query(TEXT, row -> row.string("content"), caller.tenantId(), caller.applicationId(), externalId);
+            boolean more = before.isEmpty() || pieces > Chunks.about(before.getFirst());
+            return more ? Optional.of(new Pushed.OverLimit(all)) : Optional.empty();
+        });
     }
 
     /** What was asked is done by now, so it fails no more: a job that is not canceled here ends by itself. */

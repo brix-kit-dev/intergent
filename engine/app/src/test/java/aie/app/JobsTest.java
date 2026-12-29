@@ -39,7 +39,7 @@ class JobsTest {
     private static PgDatabase database;
 
     private final List<String> scheduled = new ArrayList<>();
-    private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId) -> scheduled.add(tenantId + "/" + jobId));
+    private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead) -> scheduled.add(tenantId + "/" + jobId));
     private Supplier<JobHandler.Outcome> work = () -> JobHandler.Outcome.DONE;
     private int runs;
     private final JobRunner runner = new JobRunner(database, List.of(new JobHandler() {
