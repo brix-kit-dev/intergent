@@ -287,6 +287,36 @@ class DocumentVectorsTest {
     }
 
     /** The document is removed or replaced while the model works: nothing is kept, and the job ends. */
+    /** The job of its vectors starts before it is told which version it is for, and the document may go in between. */
+    @Test
+    void aDocumentThatGoesAsItsJobStartsLeavesNoneBehind() throws SQLException {
+        Jobs overtaken = new Jobs() {
+            @Override
+            public String start(Owner caller, String type) {
+                String job = jobs.start(caller, type);
+                assertThat(documents.remove(CALLER, ID)).isTrue();
+                return job;
+            }
+
+            @Override
+            public void cancel(Owner caller, String jobId) {
+                jobs.cancel(caller, jobId);
+            }
+
+            @Override
+            public Optional<Job> find(Owner caller, String jobId) {
+                return jobs.find(caller, jobId);
+            }
+        };
+        push("Open from nine.", DataClass.PUBLIC);
+        String[] ingestion = scheduled.removeFirst();
+        new JobRunner(database, List.of(new DocumentIngestion(database, new PgSearch(database), text -> 300,
+                Optional.of(new DocumentVectors(database, overtaken, embeddings, new PgVectors(database)))))).run(ingestion[0], ingestion[1]);
+
+        assertThat(statuses()).contains("document_vectors canceled");
+        assertThat(asked).isEmpty();
+    }
+
     @Test
     void vectorsOfAVersionThatIsGoneAreNotKept() throws SQLException {
         push("Open from nine.", DataClass.PUBLIC);
@@ -297,7 +327,8 @@ class DocumentVectorsTest {
             return well.apply(request);
         };
 
-        assertThat(runNext()).isPresent();
+        assertThat(runNext()).as("it looks again soon, as nothing failed").contains(Duration.ofSeconds(1));
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT failures FROM engine.jobs_jobs WHERE type = 'document_vectors'")).containsExactly("0");
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.knowledge_vectors")).containsExactly("0");
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.knowledge_vector_jobs")).containsExactly("0");
 
