@@ -1085,6 +1085,9 @@ class ApiRoleTest {
             TestDatabase.firstColumn(DATABASE, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'engine_app'");
             statuses.add(readConversation(key, id).statusCode());
         }
+        // The pool looks at a connection before it gives it out only when it was last used half a second ago, so the next test
+        // would get one that is broken still.
+        Thread.sleep(600);
 
         assertThat(statuses).as("a broken connection was given out at least once, and none is an error of the engine's")
                 .contains(503).containsOnly(200, 503);
