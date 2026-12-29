@@ -44,7 +44,7 @@ public final class ContractRules {
     private static final Pattern SNAKE_CASE = Pattern.compile("[a-z][a-z0-9]*(_[a-z0-9]+)*");
     private static final Pattern DATE_VERSION = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
     private static final Pattern ID_PATTERN = Pattern.compile("\\^[a-z]+_.*");
-    private static final String HOST_OWNED_ID = "ExternalUserId";
+    private static final Set<String> HOST_OWNED_IDS = Set.of("ExternalUserId", "ExternalDocumentId");
 
     private ContractRules() {
     }
@@ -198,7 +198,7 @@ public final class ContractRules {
     }
 
     private static void checkSchema(Contract contract, String name, Map<String, Object> schema, List<String> problems) {
-        boolean ourId = name.endsWith("Id") && !name.equals(HOST_OWNED_ID);
+        boolean ourId = name.endsWith("Id") && !HOST_OWNED_IDS.contains(name);
         if (ourId && !(schema.get("pattern") instanceof String pattern && ID_PATTERN.matcher(pattern).matches())) {
             problems.add("6.2: schema " + name + " must have a type prefix");
         }

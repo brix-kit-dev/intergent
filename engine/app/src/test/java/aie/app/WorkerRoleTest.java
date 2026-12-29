@@ -3,7 +3,19 @@ package aie.app;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import aie.adapters.modeltokens.TokenCount;
+import aie.adapters.storepg.PgJobs;
+import aie.adapters.storepg.PgPool;
+import aie.adapters.storepg.PgRuntime;
 import aie.adapters.storepg.TestDatabase;
+import aie.core.jobs.api.Jobs;
+import aie.core.jobs.internal.DatabaseJobs;
+import aie.core.tenancy.api.ApiKeyLookup.Owner;
+import aie.core.tenancy.internal.DatabaseApplications;
+import aie.core.trust.api.DataClass;
+import aie.modules.knowledge.api.Documents;
+import aie.modules.knowledge.internal.Chunks;
+import aie.modules.knowledge.internal.DatabaseDocuments;
 import java.io.IOException;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -61,6 +73,33 @@ class WorkerRoleTest {
         try (ConfigurableApplicationContext worker = WorkerRole.start(arguments())) {
             await().atMost(SOON).untilAsserted(() -> assertThat(keys()).containsExactly("new"));
             await().atMost(SOON).untilAsserted(() -> assertThat(output).contains("Removed 1 expired idempotency keys"));
+        }
+    }
+
+    /** Point 144: what an api instance pushes, the worker takes in, with the real count of tokens. */
+    @Test
+    void aWorkerTakesPushedDocumentsIn() throws SQLException {
+        TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.jobs_jobs, engine.knowledge_documents CASCADE");
+        Owner caller = new Owner("key_a", "ten_a", "app_a");
+        try (PgPool api = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, 2);
+                ConfigurableApplicationContext worker = WorkerRole.start(arguments())) {
+            Jobs jobs = new DatabaseJobs(api, new PgJobs(api));
+            Documents documents = new DatabaseDocuments(api, jobs, new DatabaseApplications(api), DataClass.INTERNAL);
+            String text = "10時から19時です。".repeat(200);
+            int pieces = Chunks.of(text, TokenCount::of).size();
+            assertThat(pieces).isGreaterThan(1);
+            for (int i = 0; i < 20; i++) {
+                documents.push(caller, "faq-" + i, new Documents.Content("営業時間", text, null, "ja", null,
+                        List.of(Documents.PUBLIC)));
+            }
+
+            await().atMost(SOON).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE, """
+                    SELECT count(*) || ' ' || min(chunks) || ' ' || max(chunks) FROM (
+                        SELECT count(*) AS chunks FROM engine.knowledge_chunks GROUP BY document_id) d
+                    """)).containsExactly("20 " + pieces + " " + pieces));
+            await().atMost(SOON).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE,
+                    "SELECT DISTINCT status FROM engine.jobs_jobs")).containsExactly("succeeded"));
+            await().atMost(SOON).untilAsserted(() -> assertThat(column("task_name")).containsExactly("remove-expired-idempotency-keys"));
         }
     }
 
@@ -135,7 +174,9 @@ class WorkerRoleTest {
             worker.close();
 
             assertThat(Duration.ofNanos(System.nanoTime() - asked)).isLessThan(Duration.ofSeconds(20));
-            assertThat(TestDatabase.firstColumn(DATABASE, "SELECT pid FROM pg_stat_activity WHERE usename = 'engine_app'")).isEmpty();
+            // The server ends a connection on its own time once the worker has closed it.
+            await().atMost(SOON).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE,
+                    "SELECT pid FROM pg_stat_activity WHERE usename = 'engine_app'")).isEmpty());
         }
     }
 

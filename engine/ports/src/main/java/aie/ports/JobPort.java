@@ -1,0 +1,29 @@
+package aie.ports;
+
+import java.time.Duration;
+import java.util.Optional;
+
+/**
+ * Hands work to the workers (blueprint 11.3): it runs soon on one of them, and again until that says it is over.
+ *
+ * <p>It takes part in no transaction, as what is behind it may one day be no database. So what a job is about is written
+ * after the job was handed over, and a job that comes before it waits for it a while.
+ */
+public interface JobPort {
+
+    /**
+     * Hands a tenant's job over. Once this returns, a worker will run it, whatever becomes of this instance. The same job
+     * twice is one.
+     *
+     * @throws DatabaseException when it could not be handed over; it may have been all the same
+     */
+    void schedule(String tenantId, String jobId);
+
+    /** What a worker does with the jobs handed over. */
+    @FunctionalInterface
+    interface Runner {
+
+        /** Runs the job once. Returns how long to wait before it runs again, or empty when it is over. */
+        Optional<Duration> run(String tenantId, String jobId);
+    }
+}

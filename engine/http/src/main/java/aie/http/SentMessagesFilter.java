@@ -24,11 +24,12 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * fill the memory, and an instance whose memory is full answers no one.
  *
  * <p>A request takes room for the messages it has read, one or a page, as soon as it has read them, before it waits for
- * anything else; and one that asks a question for the question, which it holds while its answer is written and sent. It
- * holds the room until it ends, however it ends. What it takes is what the messages take in memory, past the first
+ * anything else; one that asks a question for the question, which it holds while its answer is written and sent; and one
+ * that pushes a document for its text, which it holds while the database, slow as it may be, takes it (point 144). It holds
+ * the room until it ends, however it ends. What it takes is what the messages take in memory, past the first
  * {@link #FREE} bytes: their texts, and {@link #MESSAGE} for each message read. One that finds no room is refused at once,
- * with 429 and Retry-After, before anything is asked or sent. {@link Room} says whose room it takes: half is for servers
- * and half for visitors, with a share for each tenant's.
+ * with 429 and Retry-After, before anything is asked, kept or sent. {@link Room} says whose room it takes: half is for
+ * servers and half for visitors, with a share for each tenant's.
  *
  * <p>What else a request sends is small, and bounded by the connections ({@link TomcatConnections}): one answer of a model,
  * whose length its route limits ({@code max_tokens}), for a question, a cancel or a retry, or a batch of an answer's events
@@ -98,12 +99,12 @@ class SentMessagesFilter extends OncePerRequestFilter {
     }
 
     /**
-     * Takes room for the question the request asks, until it ends.
+     * Takes room for the question the request asks, or the text of the document it pushes, until it ends.
      *
      * @throws ErrorResponseException with 429 and Retry-After, when its share has none
      */
-    void hold(HttpServletRequest request, String question) {
-        hold(request, bytes(question));
+    void hold(HttpServletRequest request, String text) {
+        hold(request, bytes(text));
     }
 
     /** Takes or gives back room, until the request holds what so many bytes take past the first {@link #FREE}. */
@@ -120,8 +121,8 @@ class SentMessagesFilter extends OncePerRequestFilter {
             room.giveBack(held.holder, -more);
         } else if (more > 0 && !room.take(held.holder, more)) {
             ErrorResponseException busy = new ErrorResponseException(HttpStatus.TOO_MANY_REQUESTS, ProblemDetail.forStatusAndDetail(
-                    HttpStatus.TOO_MANY_REQUESTS, "This instance has no room for so much of the tenant's messages now, so try again"
-                            + " after Retry-After, or ask for fewer messages at once"), null);
+                    HttpStatus.TOO_MANY_REQUESTS, "This instance has no room for so much of the tenant's messages and documents now, so"
+                            + " try again after Retry-After, or ask for fewer at once"), null);
             busy.getHeaders().set(HttpHeaders.RETRY_AFTER, Long.toString(RETRY_AFTER.toSeconds()));
             throw busy;
         }

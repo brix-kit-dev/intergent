@@ -1,6 +1,6 @@
 # Intergent
 
-AI 引擎。架构见[蓝图](docs/ai-engine-architecture-blueprint.md)，v1.5 已冻结，改动规则见蓝图 17.3。开发顺序见[第一阶段计划](docs/phase-1-plan.md)。怎么开发见[开发规则](AGENTS.md)。
+AI 引擎。架构见[蓝图](docs/ai-engine-architecture-blueprint.md)，v1.6 已冻结，改动规则见蓝图 17.3。开发顺序见[第一阶段计划](docs/phase-1-plan.md)。怎么开发见[开发规则](AGENTS.md)。
 
 ## 环境
 
@@ -352,7 +352,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 
 ## 后台进程
 
-`worker` 按时做没有请求在等的事（第 20 点）。它不开端口，只要数据库地址和 `engine_app` 的密码：
+`worker` 做没有请求在等的事：按时清理（第 20 点），和接口收下的作业（第 144 点）。它不开端口，只要数据库地址和 `engine_app` 的密码：
 
 ```bash
 ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD=... java -jar engine.jar --role=worker
@@ -365,6 +365,9 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 | `remove-expired-idempotency-keys` | 1 小时 | 删掉过期的幂等键，一个租户一个租户地做，每个事务最多 1,000 个 |
 
 - **调度：** 用 [db-scheduler](https://github.com/kagkarlsson/db-scheduler)（Apache-2.0），每个任务下次什么时候做，记在系统表 `jobs_scheduled_tasks` 里。第一次启动马上做一遍。
+- **作业：** 每个作业在 `jobs_scheduled_tasks` 里占一行，只有租户号和作业号，做完就删；内容和状态在租户自己的表里。`worker` 每秒看一次有没有新的，一个 `worker` 同时最多做 4 个。
+- **作业失败：** 过 10 秒、1 分钟、5 分钟、15 分钟各再试一次，第 5 次还不行就算 `failed`，日志里有一条 ERROR。把 `worker` 弄垮的作业也算次数，所以不会一直重来。
+- **两个 `worker` 做同一个作业：** 只有后开始的那次能写作业的状态；先开始的那次把作业留着，过 1 分钟再看一眼，所以状态不会停在半路。
 - **开几个都行：** 每个任务同一时刻只有一个 `worker` 在做。做的那个死了，2 分钟没有心跳以后，别的接着做。它也可能只是卡住，所以任务必须经得起两个同时做。
 - **失败：** 记一条警告日志，到下一次再做。一个租户的清理失败，别的租户照做。连着失败了几次、上次成功是什么时候，看 `jobs_scheduled_tasks` 的 `consecutive_failures` 和 `last_success`。
 - **停机：** 收到 SIGTERM 不再开始新的，手上的最多再做 10 秒，然后被打断；没做完的下次接着做。
@@ -1599,6 +1602,27 @@ curl -s -X PUT http://127.0.0.1:18080/v1/model-choices/customer_chat -H "Authori
 - **怎么答：** 见[网关](#网关)里“用应用自己的密钥”的“应用选了型号”。
 - **怎么存：** 表 `tenancy_model_choices`，一个应用、一个任务一行，记下是哪把服务端密钥选的、什么时候。
 
+**推送文档（第 144 点，[ADR-0006](docs/adr/0006-knowledge-rules.md)）：** 宿主用自己的文档号，把回答要照着说的内容推进来。推进来的内容都可能出现在给任何访客的回答里，所以只推谁都能看的。现在能推、能查进度；检索和照着资料回答还没有，是第 146、151 点。
+
+```bash
+curl -s -X PUT http://127.0.0.1:18080/v1/knowledge/documents/faq:opening-hours -H "Authorization: Bearer $API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"营业时间","content":"10时到19时，周三休息。","url":"https://shop.example/hours","locale":"zh-CN","data_class":"public"}'
+```
+
+- **文档号：** 1 到 200 个字母、数字或 `. _ : -`，不能就是 `.` 或 `..`，地址里带分号也不收；按应用隔离，别的应用用同一个号是另一份文档。
+- **请求体：** `title` 最多 300 个字符，`content` 是纯文字，这两个必填。`url` 是给访客看的网页地址，只收 http 和 https；`locale` 照标准写法存；`acl` 只收 `["public"]`，不写也是它；空的列表回 400，不当成公开。连标题带正文，整个请求体最多 1 MiB。
+- **数据等级：** 不写 `data_class` 就用应用的默认等级。高过回答问题的模型能收的，回 422 `no_eligible_model`，什么都不存。
+- **回答：** 202 表示收下了，`job_id` 是入库作业，用 `GET /v1/jobs/{job_id}` 查。`version` 是引擎编的版本号，`searchable_version` 是现在查得到的版本，还没有就是 `null`。`GET` 同一个地址读到的也是这些，不含正文。
+- **再推一次：** 每次都给整份。新版本入库完成之前，查到的还是旧版本；一完成就整份换掉，不会一半新一半旧。
+- **内容没变：** 什么都不做，版本号也不变，已经查得到的回 200。所以宿主可以每晚全部推一遍。上次入库失败的，原样再推就会重做。
+- **连着推两次：** 只有后一份会入库，前一份的作业马上变成 `canceled`。引擎以最后写进来的为准，所以同一份文档要等上一次有了回答再推下一次。同一份新文档同时推两次一样的，只算一次，两边拿到同一个作业。
+- **一次推很多大文档：** 正文在写完数据库之前都占着内存，所以和对话里的消息共用一个上限：每个实例上，一个租户的服务端最多 8 MiB，按每个字符两字节算，满了回 429。8 KiB 以内的不占。
+- **入库做什么：** 按句子切成最多 512 个词元的片段，相邻两段最多重叠 128 个词元，存进 `knowledge_chunks`。1 MiB 的文档几秒以内切完。原文放在 `knowledge_document_versions`，一份文档最多留两个版本：查得到的那个，和刚推来的那个。
+- **先有作业，再存文档：** 两个模块各用各的事务。中间断了，只会多一个找不到文档的作业，10 分钟后自己变成 `canceled`；不会有存下了却没人入库的文档。作业比文档先被看到时，1 秒后再看，不算失败。
+
+**查作业（第 144 点）：** `GET /v1/jobs/{job_id}` 返回类型、状态和时间。状态有 `queued`、`running`、`succeeded`、`failed`、`canceled`，失败的带 `error_code`；要重试的在等的时候是 `queued`。作业从开始算起能查 30 天，之后回 404；同一个租户再开新作业时，顺手删掉旧的。
+
 **换会话令牌：** 宿主后端用 `POST /v1/sessions` 给自己的一个用户换短期令牌，再交给浏览器。请求只有 `external_user_id` 是必填的。成功返回 201，回答里有令牌、过期时间、终端用户号、身份等级和权限范围。
 
 ```bash
@@ -1729,7 +1753,7 @@ const answer = await fetch("https://引擎地址/v1/anonymous-sessions", {
 
 **ID：** `aie.core.Ids` 生成蓝图 6.2 的 ID：类型前缀、时间、随机数。时间在前，所以后生成的排在后面；随机部分让人猜不到相邻的 ID。
 
-**路径里的号（第 36 点）：** 契约里路径上的号，也就是密钥号、会话号和消息号，都是类型前缀加英文字母或数字，总长不超过 64：
+**路径里的号（第 36 点）：** 契约里路径上的号，也就是密钥号、会话号、消息号和作业号，都是类型前缀加英文字母或数字，总长不超过 64。只有文档号是宿主自己的，规则见“推送文档”：
 - **格式不对：** 一律返回 400 `invalid_request`，`detail` 写明规则，比如 `key_id must be key_ followed by 1 to 60 letters or digits`。什么都不查。
 - **先后：** 认证、`On-Behalf-Of` 和会话令牌的检查在过滤器里，排在这一步前面。
 - **测试：** `PathIdsTest` 从契约读出每个带号的接口，逐个用格式不对的号去调。以后新加的接口不用改这个测试，也会被检查到。路径参数要是不是这种号，这个测试直接失败，要先给它定规则。

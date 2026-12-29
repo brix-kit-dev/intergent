@@ -58,7 +58,7 @@ class RequestTextTest {
     private static final Pattern PATH_PARAMETER = Pattern.compile("\\{([^}]+)}");
     /** A well-formed value for each path parameter of the contract. */
     private static final Map<String, String> PATH_VALUES = Map.of("conversation_id", "conv_1", "message_id", "msg_1", "key_id", "key_1",
-            "provider", "anthropic", "task", "customer_chat");
+            "provider", "anthropic", "task", "customer_chat", "external_id", "faq-1");
     /** A page the stand-in site key lists, for the operation that takes no credential but a site key. */
     private static final String PAGE = "https://shop.example.com";
     /** A body for each operation that passes every check and holds every value of the operation's schema. */
@@ -73,7 +73,9 @@ class RequestTextTest {
             "createMessage", "{\"text\":\"Hi\",\"locale\":\"ja-JP\",\"data_class\":\"internal\"}",
             "putModelKey", "{\"api_key\":\"" + FakeModelKeys.anthropic(37) + "\",\"attestation_version\":\""
                     + ModelKeysControllerTest.ATTESTATION_VERSION + "\"}",
-            "putModelChoice", "{\"models\":[\"anthropic/claude-haiku-5-5\"]}");
+            "putModelChoice", "{\"models\":[\"anthropic/claude-haiku-5-5\"]}",
+            "putDocument", "{\"title\":\"FAQ\",\"content\":\"Open\",\"url\":\"https://shop.example/faq\",\"locale\":\"ja-JP\","
+                    + "\"data_class\":\"internal\",\"acl\":[\"public\"]}");
     /** The strings that are credentials, as operation and path. Wrong in any way, a credential reads as unknown. */
     private static final Set<String> CREDENTIALS = Set.of("createAnonymousSession: site_key");
     /** Stands in a path for every value of a map, such as each value of a session's context. */
@@ -198,6 +200,7 @@ class RequestTextTest {
         ANSWERS.calls.clear();
         TestApi.MODEL_KEYS.reset();
         TestApi.MODEL_CHOICES.reset();
+        TestApi.DOCUMENTS.reset();
         ANSWERS.outcome = TestApi.StandInAnswers.Outcome.COMPLETED;
     }
 
@@ -375,6 +378,7 @@ class RequestTextTest {
         assertThat(ANSWERS.calls).as("nothing is asked").isEmpty();
         assertThat(TestApi.MODEL_KEYS.calls).as("no model key is placed").isEmpty();
         assertThat(TestApi.MODEL_CHOICES.calls).as("no model is chosen").isEmpty();
+        assertThat(TestApi.DOCUMENTS.calls).as("no document is kept").isEmpty();
     }
 
     /** So that a contract this test cannot read fails here, rather than leaving the tests below with nothing to call. */

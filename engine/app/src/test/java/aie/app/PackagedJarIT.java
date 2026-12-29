@@ -182,11 +182,11 @@ class PackagedJarIT {
     }
 
     /**
-     * Point 20: the worker role removes an idempotency key that has expired, with no request that asks for it, keeps the
-     * others, and stops on SIGTERM.
+     * Point 20: the worker role removes an idempotency key that has expired, with no request that asks for it, and keeps the
+     * others. Point 144: it takes in a document that was pushed. It stops on SIGTERM.
      */
     @Test
-    void theJarRemovesExpiredKeysAsAWorkerAndStopsOnSigterm() throws IOException, InterruptedException, SQLException {
+    void theJarWorksAsAWorkerAndStopsOnSigterm() throws IOException, InterruptedException, SQLException {
         TestDatabase.asAdmin(DATABASE, """
                 INSERT INTO engine.tenancy_tenants (tenant_id, cell_id) VALUES ('ten_worker', 'ci');
                 INSERT INTO engine.tenancy_applications (application_id, tenant_id, environment, api_version, default_data_class)
@@ -194,12 +194,24 @@ class PackagedJarIT {
                 INSERT INTO engine.tenancy_idempotency_keys (tenant_id, application_id, idempotency_key, fingerprint, expires_at)
                 VALUES ('ten_worker', 'app_worker', 'old', 'f', now() - interval '1 second'),
                        ('ten_worker', 'app_worker', 'new', 'f', now() + interval '1 hour');
+                INSERT INTO engine.jobs_jobs (job_id, tenant_id, application_id, type)
+                VALUES ('job_1', 'ten_worker', 'app_worker', 'document_ingestion');
+                INSERT INTO engine.jobs_scheduled_tasks (task_name, task_instance, execution_time, picked, version)
+                VALUES ('job', 'ten_worker/job_1', now(), false, 1);
+                INSERT INTO engine.knowledge_documents (document_id, tenant_id, application_id, external_id, version)
+                VALUES ('doc_1', 'ten_worker', 'app_worker', 'faq', 1);
+                INSERT INTO engine.knowledge_document_versions
+                    (tenant_id, document_id, version, job_id, title, data_class, acl, content, content_hash)
+                VALUES ('ten_worker', 'doc_1', 1, 'job_1', 'FAQ', 'public', '{public}', '10時から19時です。', repeat('a', 64));
                 """);
         Started worker = start(Map.of("ENGINE_APP_PASSWORD", TestDatabase.APP_PASSWORD), "--role=worker");
         try {
             await().atMost(API_START_TIMEOUT).failFast("the worker ended", () -> !worker.process().isAlive()).untilAsserted(() ->
                     assertThat(TestDatabase.firstColumn(DATABASE, "SELECT idempotency_key FROM engine.tenancy_idempotency_keys"))
                             .containsExactly("new"));
+            await().atMost(API_START_TIMEOUT).failFast("the worker ended", () -> !worker.process().isAlive()).untilAsserted(() ->
+                    assertThat(TestDatabase.firstColumn(DATABASE, "SELECT status FROM engine.jobs_jobs")).containsExactly("succeeded"));
+            assertThat(TestDatabase.firstColumn(DATABASE, "SELECT content FROM engine.knowledge_chunks")).containsExactly("10時から19時です。");
         } finally {
             worker.process().destroy();
         }

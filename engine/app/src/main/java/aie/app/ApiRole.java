@@ -1,10 +1,13 @@
 package aie.app;
 
 import aie.adapters.secretsenv.EnvironmentSecrets;
+import aie.adapters.storepg.PgJobs;
 import aie.adapters.storepg.PgPool;
 import aie.adapters.storepg.PgRuntime;
 import aie.adapters.telemetryotel.OtelTelemetry;
 import aie.core.gateway.internal.RoutingGateway;
+import aie.core.jobs.api.Jobs;
+import aie.core.jobs.internal.DatabaseJobs;
 import aie.core.metering.internal.DatabaseBudgets;
 import aie.core.metering.api.UsageReports;
 import aie.core.metering.internal.DatabaseMetering;
@@ -43,6 +46,8 @@ import aie.modules.conversation.internal.DatabaseConversations;
 import aie.modules.conversation.internal.DatabaseMessages;
 import aie.modules.conversation.internal.GeneratingAnswers;
 import aie.modules.conversation.internal.LocalEventSignals;
+import aie.modules.knowledge.api.Documents;
+import aie.modules.knowledge.internal.DatabaseDocuments;
 import aie.ports.DatabaseException;
 import aie.ports.SecretPort;
 import aie.ports.TelemetryPort;
@@ -173,7 +178,8 @@ class ApiRole {
                 context.registerBean(IdempotencyKeys.class, () -> new DatabaseIdempotencyKeys(database));
                 context.registerBean(LowerTenants.class, () -> new DatabaseLowerTenants(database));
                 context.registerBean(EndUsers.class, () -> new DatabaseEndUsers(database));
-                context.registerBean(Applications.class, () -> new DatabaseApplications(database));
+                Applications applications = new DatabaseApplications(database);
+                context.registerBean(Applications.class, () -> applications);
                 context.registerBean(SiteKeyLookup.class, () -> new DatabaseSiteKeyLookup(database));
                 context.registerBean(SessionTokens.class, () -> sessionTokens);
                 context.registerBean(StreamLimit.class, () -> streamLimit);
@@ -188,6 +194,11 @@ class ApiRole {
                         Clock.systemUTC()));
                 Conversations conversations = new DatabaseConversations(database);
                 context.registerBean(Conversations.class, () -> conversations);
+                Jobs jobs = new DatabaseJobs(database, new PgJobs(database));
+                context.registerBean(Jobs.class, () -> jobs);
+                // A document that no model which answers may read could never be used, so it is refused as it comes.
+                context.registerBean(Documents.class, () -> new DatabaseDocuments(database, jobs, applications,
+                        gateway.ceiling(Answers.TASK)));
                 EventSignals signals = new LocalEventSignals();
                 Messages messages = new DatabaseMessages(database, signals);
                 context.registerBean(EventSignals.class, () -> signals);

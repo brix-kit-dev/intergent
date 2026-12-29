@@ -1,10 +1,13 @@
 package aie.app;
 
+import aie.adapters.modeltokens.TokenCount;
 import aie.adapters.storepg.PgPool;
 import aie.adapters.storepg.PgRuntime;
 import aie.adapters.storepg.PgScheduler;
 import aie.adapters.storepg.PgScheduler.Recurring;
+import aie.core.jobs.internal.JobRunner;
 import aie.core.tenancy.internal.DatabaseIdempotencyKeys;
+import aie.modules.knowledge.internal.DocumentIngestion;
 import aie.ports.DatabaseException;
 import java.time.Duration;
 import java.util.List;
@@ -25,7 +28,8 @@ class WorkerRole {
 
     private static final Logger LOG = LoggerFactory.getLogger(WorkerRole.class);
 
-    private static final int POOL_SIZE = 4;
+    /** How many jobs run at once. Each works with one connection at a time, and so do the worker's own tasks. */
+    private static final int JOBS_AT_ONCE = 4;
     /** An expired key counts no longer, so nobody waits for it to go; what is left of an hour is little. */
     private static final Duration KEYS_EVERY = Duration.ofHours(1);
 
@@ -47,12 +51,14 @@ class WorkerRole {
         RoleSettings settings = RoleSettings.read(args);
         String address = settings.required(RoleSettings.DATABASE_URL);
         String password = settings.required(RoleSettings.APP_PASSWORD);
-        PgPool database = PgRuntime.pool(address, password, POOL_SIZE);
+        PgPool database = PgRuntime.pool(address, password, JOBS_AT_ONCE + 1);
         PgScheduler scheduler;
         try {
             DatabaseIdempotencyKeys keys = new DatabaseIdempotencyKeys(database);
+            JobRunner jobs = new JobRunner(database, List.of(new DocumentIngestion(database, TokenCount::of)));
             scheduler = PgScheduler.of(address, password, List.of(
-                    new Recurring("remove-expired-idempotency-keys", KEYS_EVERY, () -> removed(keys.removeExpired()))));
+                    new Recurring("remove-expired-idempotency-keys", KEYS_EVERY, () -> removed(keys.removeExpired()))),
+                    JOBS_AT_ONCE, jobs);
         } catch (RuntimeException e) {
             database.close();
             throw e;

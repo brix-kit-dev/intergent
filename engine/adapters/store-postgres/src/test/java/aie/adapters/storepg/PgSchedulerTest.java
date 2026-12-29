@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -49,7 +50,7 @@ class PgSchedulerTest {
                     } catch (InterruptedException e) {
                         interrupted.complete(true);
                     }
-                })));
+                })), 1, (tenantId, jobId) -> Optional.empty());
         scheduler.start();
         assertThat(under.await(15, TimeUnit.SECONDS)).isTrue();
 

@@ -1,7 +1,11 @@
 package aie.adapters.storepg;
 
 import aie.ports.DatabaseException;
+import aie.ports.JobPort;
 import com.github.kagkarlsson.scheduler.Scheduler;
+import com.github.kagkarlsson.scheduler.task.CompletionHandler;
+import com.github.kagkarlsson.scheduler.task.FailureHandler;
+import com.github.kagkarlsson.scheduler.task.helper.CustomTask;
 import com.github.kagkarlsson.scheduler.task.helper.RecurringTask;
 import com.github.kagkarlsson.scheduler.task.helper.Tasks;
 import com.github.kagkarlsson.scheduler.task.schedule.FixedDelay;
@@ -10,10 +14,12 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 
 /**
- * What the worker runs again and again (point 20). db-scheduler keeps in the database when each task runs next, so of
+ * What the worker runs: its own tasks again and again (point 20), and the jobs that {@link PgJobs} hands over (point 144).
+ * db-scheduler keeps in the database when each task runs next, so of
  * several workers one runs it, and another takes over from one that died.
  *
  * <p>A worker that went silent may still be at work when another takes over, so a task must bear being run twice at once.
@@ -21,12 +27,19 @@ import java.util.List;
 public final class PgScheduler implements AutoCloseable {
 
     static final String TABLE = "jobs_scheduled_tasks";
+    /** The one task whose instances are the jobs, each named after its tenant and itself. */
+    static final String JOB = "job";
+    static final char AFTER_TENANT = '/';
 
     /** The scheduler's own statements are few and short: it looks for what is due, and says that it is alive. */
     private static final int CONNECTIONS = 2;
     /** How often a worker says that it is alive, and how many times it may miss that before another takes its task over. */
     private static final Duration HEARTBEAT = Duration.ofSeconds(30);
     private static final int MISSED_HEARTBEATS = 4;
+    /** How often a worker looks for what is due, so how long a new job waits for it at the most. */
+    private static final Duration LOOKING = Duration.ofSeconds(1);
+    /** When a job runs again whose run could not even note how it went, as while the database is down. */
+    private static final Duration AFTER_A_FAILURE = Duration.ofMinutes(1);
     /** How long a task under way may go on once the worker stops. Then its thread is interrupted. */
     private static final Duration STOPPING = Duration.ofSeconds(10);
 
@@ -47,16 +60,22 @@ public final class PgScheduler implements AutoCloseable {
         this.tasks = tasks;
     }
 
-    /** For these tasks, as engine_app, once it has passed the self-check of blueprint 7.6 and found the scheduler's table. */
-    public static PgScheduler of(String url, String appPassword, List<Recurring> recurring) {
+    /**
+     * For these tasks and the jobs, as engine_app, once it has passed the self-check of blueprint 7.6 and found the
+     * scheduler's table.
+     *
+     * @param jobsAtOnce how many jobs run at once here
+     */
+    public static PgScheduler of(String url, String appPassword, List<Recurring> recurring, int jobsAtOnce, JobPort.Runner jobs) {
         List<RecurringTask<Void>> tasks = recurring.stream().map(PgScheduler::task).toList();
         HikariDataSource connections = PgRuntime.connections(url, appPassword, CONNECTIONS, "scheduler", PgTimes.RUNTIME);
         try {
             check(connections);
-            return new PgScheduler(connections, Scheduler.create(connections)
+            return new PgScheduler(connections, Scheduler.create(connections, job(jobs))
                     .startTasks(tasks)
                     .tableName(TABLE)
-                    .threads(tasks.size())
+                    .threads(tasks.size() + jobsAtOnce)
+                    .pollingInterval(LOOKING)
                     .heartbeatInterval(HEARTBEAT)
                     .missedHeartbeatsLimit(MISSED_HEARTBEATS)
                     .shutdownMaxWait(STOPPING)
@@ -90,6 +109,19 @@ public final class PgScheduler implements AutoCloseable {
 
     private static RecurringTask<Void> task(Recurring task) {
         return Tasks.recurring(task.name(), FixedDelay.of(task.every())).execute((instance, context) -> task.work().run());
+    }
+
+    private static CustomTask<Void> job(JobPort.Runner jobs) {
+        return Tasks.custom(JOB, Void.class)
+                .onFailure(new FailureHandler.OnFailureRetryLater<>(AFTER_A_FAILURE))
+                .onDeadExecutionRevive()
+                .execute((instance, context) -> {
+                    String id = instance.getId();
+                    int tenantEnds = id.indexOf(AFTER_TENANT);
+                    return jobs.run(id.substring(0, tenantEnds), id.substring(tenantEnds + 1))
+                            .<CompletionHandler<Void>>map(wait -> (done, operations) -> operations.reschedule(done, Instant.now().plus(wait)))
+                            .orElseGet(CompletionHandler.OnCompleteRemove::new);
+                });
     }
 
     private static void check(HikariDataSource connections) {

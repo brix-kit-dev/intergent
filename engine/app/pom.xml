@@ -48,6 +48,10 @@
         </dependency>
         <dependency>
             <groupId>aie</groupId>
+            <artifactId>engine-adapter-model-tokens</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>aie</groupId>
             <artifactId>engine-adapter-moderation-rules</artifactId>
         </dependency>
         <dependency>

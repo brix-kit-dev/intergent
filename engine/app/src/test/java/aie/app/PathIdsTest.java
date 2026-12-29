@@ -51,12 +51,14 @@ class PathIdsTest {
     /** The schema of a name in a path, such as a provider's: a lower-case letter, then up to so many more and -. */
     private static final Pattern NAME_SCHEMA = Pattern.compile("\\^\\[a-z\\]\\[a-z0-9-\\]\\{0,([1-9][0-9]*)}\\$");
     /** The schema of a task's name in a path, such as customer_chat: a lower-case letter, then up to so many more and _. */
+    private static final String HOST_SCHEMA = "^[0-9A-Za-z._:-]+$";
     private static final Pattern TASK_SCHEMA = Pattern.compile("\\^\\[a-z\\]\\[a-z0-9_\\]\\{0,([1-9][0-9]*)}\\$");
     /** A body each operation takes, so that its checks pass; any other gets an empty object. */
     private static final Map<String, String> BODIES = Map.of("createMessage", "{\"text\":\"Hi\"}",
             "putModelKey", "{\"api_key\":\"" + FakeModelKeys.anthropic(36) + "\",\"attestation_version\":\""
                     + ModelKeysControllerTest.ATTESTATION_VERSION + "\"}",
-            "putModelChoice", "{\"models\":[\"anthropic/claude-haiku-5-5\"]}");
+            "putModelChoice", "{\"models\":[\"anthropic/claude-haiku-5-5\"]}",
+            "putDocument", "{\"title\":\"t\",\"content\":\"c\"}");
 
     private static final TestApi.StandInKeys KEYS = new TestApi.StandInKeys();
     private static final TestApi.StandInEndUsers END_USERS = new TestApi.StandInEndUsers();
@@ -67,7 +69,7 @@ class PathIdsTest {
     private static int port;
 
     /** A value in a path of the contract, of a shape a rule here knows. */
-    sealed interface PathValue permits PathId, PathName, PathTask {
+    sealed interface PathValue permits PathId, PathName, PathTask, PathOfTheHost {
 
         /** The parameter's name. */
         String name();
@@ -175,6 +177,31 @@ class PathIdsTest {
         }
     }
 
+    /** An ID that the host makes up, such as a document's (point 144): letters, digits and . _ : - in any order. */
+    record PathOfTheHost(String name, int maxLength) implements PathValue {
+
+        @Override
+        public String rule() {
+            return name + " must be 1 to " + maxLength + " letters, digits or . _ : -, and neither . nor ..";
+        }
+
+        @Override
+        public String wellFormed() {
+            return "a";
+        }
+
+        @Override
+        public String longest() {
+            return "faq.1_A:b-" + "x".repeat(maxLength - 10);
+        }
+
+        /** A space, a letter outside ASCII, other signs, a line break at the end, and one character more than the longest. */
+        @Override
+        public List<String> malformed() {
+            return List.of("a%20b", "%C3%A4", "a+b", "a%0A", "a;b", "a%3Bb", longest() + "x");
+        }
+    }
+
     /** An operation of the contract with IDs in its path. */
     record Operation(String method, String path, String operationId, List<PathValue> ids) {
 
@@ -217,6 +244,8 @@ class PathIdsTest {
         ANSWERS.calls.clear();
         TestApi.MODEL_KEYS.reset();
         TestApi.MODEL_CHOICES.reset();
+        TestApi.DOCUMENTS.reset();
+        TestApi.JOBS.reset();
         ANSWERS.outcome = TestApi.StandInAnswers.Outcome.MISSING;
         messages.leaseLooks.clear();
         messages.pageReads.clear();
@@ -261,6 +290,9 @@ class PathIdsTest {
                     }
                     if (named.matches() && Integer.parseInt(named.group(1)) + 1 == max) {
                         return new PathName(name, max);
+                    }
+                    if (HOST_SCHEMA.equals(pattern)) {
+                        return new PathOfTheHost(name, max);
                     }
                     if (task.matches() && Integer.parseInt(task.group(1)) + 1 == max) {
                         return new PathTask(name, max);
@@ -341,7 +373,8 @@ class PathIdsTest {
                 "deleteModelKey", "getModelChoice", "putModelChoice");
         assertThat(operations).flatExtracting(Operation::ids).contains(new PathId("key_id", "key_", 64),
                 new PathId("conversation_id", "conv_", 64), new PathId("message_id", "msg_", 64),
-                new PathName("provider", 32), new PathTask("task", 64));
+                new PathName("provider", 32), new PathTask("task", 64), new PathOfTheHost("external_id", 200),
+                new PathId("job_id", "job_", 64));
     }
 
     @ParameterizedTest
@@ -362,14 +395,23 @@ class PathIdsTest {
         assertThat(messages.pageReads).isEmpty();
         assertThat(TestApi.MODEL_KEYS.calls).isEmpty();
         assertThat(TestApi.MODEL_CHOICES.calls).isEmpty();
+        assertThat(TestApi.DOCUMENTS.calls).isEmpty();
+        assertThat(TestApi.JOBS.calls).isEmpty();
     }
 
-    /** The longest ID or name the schema allows passes the rule and is looked up; none of these exists, so each is missing. */
+    /**
+     * The longest ID or name the schema allows passes the rule and is looked up; none of these exists, so each is missing,
+     * but for a document that is pushed under one.
+     */
     @ParameterizedTest
     @MethodSource("longestIds")
     void theLongestIdIsLookedUp(Call call) throws Exception {
         HttpResponse<String> response = send(call);
 
+        if (call.operation().operationId().equals("putDocument")) {
+            assertThat(response.statusCode()).isEqualTo(202);
+            return;
+        }
         assertThat(response.statusCode()).isEqualTo(404);
         assertThat(JSON.readValue(response.body(), Problem.class).getCode()).isEqualTo("not_found");
     }

@@ -39,6 +39,10 @@ tags:
     description: An application's own API keys at the model providers.
   - name: model-choices
     description: Which models answer an application that brings its own keys.
+  - name: knowledge
+    description: The documents that answers draw on.
+  - name: jobs
+    description: Work that goes on after a request has been answered.
 security:
   - apiKey: []
 
@@ -808,6 +812,124 @@ paths:
         "429":
           $ref: "#/components/responses/RateLimited"
 
+  /v1/knowledge/documents/{external_id}:
+    parameters:
+      - $ref: "#/components/parameters/EngineVersion"
+      - $ref: "#/components/parameters/Traceparent"
+      - $ref: "#/components/parameters/OnBehalfOf"
+      - $ref: "#/components/parameters/ExternalDocumentId"
+    put:
+      operationId: putDocument
+      summary: Push a document for answers to draw on, or push it again in place of the one before.
+      description: |
+        Any part of a document may appear in an answer to any visitor, so push only what everyone may read. `data_class`
+        says which models may read it, and keeps nothing from visitors.
+
+        Send the whole document each time. The engine numbers its versions and takes each in with a job: until that has
+        `succeeded`, searches find the version before. Pushing the same again does nothing, unless the last job did not
+        succeed. When a newer version arrives before a job is done, that job ends as `canceled`. The push that reaches the
+        engine last wins, so wait for the answer to one before you push the same document again.
+
+        A document of a class above what the models that answer may read is `no_eligible_model`, and nothing is kept.
+      tags: [knowledge]
+      x-callers: [server]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutDocumentRequest"
+      responses:
+        "200":
+          description: The document is as it was, and searches find it.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Document"
+        "202":
+          description: The document is kept, and its job is taking it in.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Document"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/Unprocessable"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+    get:
+      operationId: getDocument
+      summary: Read what the engine keeps of a document, without its text.
+      tags: [knowledge]
+      x-callers: [server]
+      responses:
+        "200":
+          description: The document as it was pushed last.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Document"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /v1/jobs/{job_id}:
+    get:
+      operationId: getJob
+      summary: Read how a job stands.
+      description: |
+        A job can be read for 30 days after it was started, and is `not_found` after that.
+      tags: [jobs]
+      x-callers: [server]
+      parameters:
+        - $ref: "#/components/parameters/EngineVersion"
+        - $ref: "#/components/parameters/Traceparent"
+        - $ref: "#/components/parameters/OnBehalfOf"
+        - $ref: "#/components/parameters/JobId"
+      responses:
+        "200":
+          description: The job.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
 # Every SSE event by name. The SSE `event` field holds the name and `data` holds the JSON payload.
 # Each event has an increasing SSE `id`, and every message ends with exactly one ending event.
 x-stream-events:
@@ -967,6 +1089,19 @@ components:
       required: true
       schema:
         $ref: "#/components/schemas/Task"
+
+    ExternalDocumentId:
+      name: external_id
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/ExternalDocumentId"
+    JobId:
+      name: job_id
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/JobId"
 
   headers:
     RequestId:
@@ -1128,6 +1263,19 @@ components:
       type: string
       pattern: "^msg_[0-9A-Za-z]+$"
       maxLength: 64
+    JobId:
+      type: string
+      pattern: "^job_[0-9A-Za-z]+$"
+      maxLength: 64
+    ExternalDocumentId:
+      type: string
+      description: |
+        The host's own identifier for the document, compared exactly as sent. An address cannot hold `.` or `..` in this
+        place, so neither can name a document.
+      pattern: "^[0-9A-Za-z._:-]+$"
+      minLength: 1
+      maxLength: 200
+      example: faq-opening-hours
     Locale:
       type: string
       description: A BCP 47 language tag, such as `ja-JP`.
@@ -1751,3 +1899,101 @@ components:
         next_cursor:
           type: [string, "null"]
           description: Pass it as `cursor` for the next page. `null` on the last page.
+
+    PutDocumentRequest:
+      type: object
+      required: [title, content]
+      properties:
+        title:
+          type: string
+          description: What people know the document by. A citation shows it.
+          minLength: 1
+          maxLength: 300
+        content:
+          type: string
+          description: The document's whole text, as plain text. The request may be at most 1 MiB.
+          minLength: 1
+        url:
+          type: string
+          description: Where people can read the document, as an http or https address. A citation links to it.
+          maxLength: 2048
+        locale:
+          $ref: "#/components/schemas/Locale"
+        data_class:
+          type: string
+          description: Which models may read the document. Without it, the application's default class applies.
+          enum: [public, internal, personal, sensitive]
+        acl:
+          type: array
+          description: Who may see the document. For now it holds `public` alone, and so it does without this field.
+          minItems: 1
+          maxItems: 1
+          items:
+            type: string
+            enum: [public]
+
+    Document:
+      type: object
+      description: A document as it was pushed last.
+      required: [external_id, title, data_class, acl, version, searchable_version, job_id, created_at, updated_at]
+      properties:
+        external_id:
+          $ref: "#/components/schemas/ExternalDocumentId"
+        title:
+          type: string
+        url:
+          type: string
+          format: uri
+        locale:
+          $ref: "#/components/schemas/Locale"
+        data_class:
+          type: string
+          x-extensible-enum: [public, internal, personal, sensitive]
+        acl:
+          type: array
+          items:
+            type: string
+        version:
+          type: integer
+          description: Counts what was pushed under this identifier, from 1.
+          minimum: 1
+        searchable_version:
+          type: [integer, "null"]
+          description: |
+            The version that searches find: `version` once its job has succeeded, the one before until then, and `null`
+            before the first has.
+        job_id:
+          $ref: "#/components/schemas/JobId"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+          description: When the latest version was pushed.
+
+    Job:
+      type: object
+      required: [job_id, type, status, created_at]
+      properties:
+        job_id:
+          $ref: "#/components/schemas/JobId"
+        type:
+          type: string
+          description: What the job does.
+          x-extensible-enum: [document_ingestion]
+        status:
+          type: string
+          description: |
+            `queued` and `running` jobs are still to end; a job that fails is tried again a few times before it is
+            `failed`. A job is `canceled` when what it was about is gone or was replaced.
+          x-extensible-enum: [queued, running, succeeded, failed, canceled]
+        created_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+          description: When it ended. Only a job that has ended has it.
+        error_code:
+          $ref: "#/components/schemas/ErrorCode"

@@ -1,0 +1,163 @@
+package aie.http;
+
+import aie.core.tenancy.api.ApiKeyLookup.Owner;
+import aie.core.trust.api.DataClass;
+import aie.http.api.KnowledgeApi;
+import aie.http.api.model.PutDocumentRequest;
+import aie.modules.knowledge.api.Documents;
+import aie.modules.knowledge.api.Documents.Content;
+import aie.modules.knowledge.api.Documents.Document;
+import aie.modules.knowledge.api.Documents.Pushed;
+import jakarta.servlet.http.HttpServletRequest;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Objects;
+import org.jspecify.annotations.Nullable;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
+
+/**
+ * The knowledge operations of the contract (point 144, ADR-0006): a host pushes the documents that answers draw on, by its
+ * own IDs. Server keys only, as the contract's x-callers say (S-10); with On-Behalf-Of, the documents are those of the
+ * lower tenant's application the key acts as.
+ */
+@RestController
+class KnowledgeController implements KnowledgeApi {
+
+    private static final String EXTERNAL_ID_RULE = "external_id must be 1 to 200 letters, digits or . _ : -, and neither . nor ..";
+    private static final String URL_RULE = "url must be an http or https address of at most " + Documents.MAX_URL + " characters";
+
+    private final Documents documents;
+    private final SentMessagesFilter sent;
+    private final HttpServletRequest request;
+
+    KnowledgeController(Documents documents, SentMessagesFilter sent, HttpServletRequest request) {
+        this.documents = documents;
+        this.sent = sent;
+        this.request = request;
+    }
+
+    /** The document as it is kept: 202 while a job is to take it in, and 200 when it was pushed like this before and is found. */
+    @Override
+    public ResponseEntity<aie.http.api.model.Document> putDocument(String externalId, PutDocumentRequest body,
+            @Nullable String engineVersion, @Nullable String traceparent, @Nullable String onBehalfOf) {
+        String id = externalId(externalId);
+        Content content = new Content(title(body.getTitle()), text(body.getContent()), url(body.getUrl()),
+                SessionRequests.locale(body.getLocale()), dataClass(body.getDataClass()), acl(body.getAcl()));
+        sent.hold(request, content.text());
+        return switch (documents.push(caller(), id, content)) {
+            case Pushed.Taken taken -> ResponseEntity.status(taken.document().isSearchable() ? HttpStatus.OK : HttpStatus.ACCEPTED)
+                    .body(shown(taken.document()));
+            case Pushed.AboveCeiling refused -> throw new AboveCeiling(refused);
+        };
+    }
+
+    @Override
+    public ResponseEntity<aie.http.api.model.Document> getDocument(String externalId, @Nullable String engineVersion,
+            @Nullable String traceparent, @Nullable String onBehalfOf) {
+        return documents.find(caller(), externalId(externalId)).map(document -> ResponseEntity.ok(shown(document)))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    @ExceptionHandler(AboveCeiling.class)
+    ResponseEntity<Object> aboveCeiling(AboveCeiling refused) {
+        return Problems.response(HttpStatus.UNPROCESSABLE_CONTENT.value(), "no_eligible_model", refused.getMessage(),
+                HttpHeaders.EMPTY);
+    }
+
+    private static aie.http.api.model.Document shown(Document document) {
+        return new aie.http.api.model.Document(document.externalId(), document.title(), document.dataClass().wireName(),
+                document.acl(), document.version(), document.searchableVersion(), document.jobId(),
+                document.createdAt().atOffset(ZoneOffset.UTC), document.updatedAt().atOffset(ZoneOffset.UTC))
+                .url(document.url() == null ? null : URI.create(document.url()))
+                .locale(document.locale());
+    }
+
+    /**
+     * The ID of the path, as the contract's ExternalDocumentId allows it, checked before anything is looked up. Spring takes
+     * what follows a semicolon for a parameter of the path and drops it, so {@code price;jp} would name the same document as
+     * {@code price;cn}: the address as it came tells.
+     */
+    private String externalId(String externalId) {
+        if (!Documents.EXTERNAL_ID.matcher(externalId).matches() || request.getRequestURI().indexOf(';') >= 0) {
+            throw refused(EXTERNAL_ID_RULE);
+        }
+        return externalId;
+    }
+
+    private static String title(@Nullable String title) {
+        if (title == null || title.isBlank() || title.codePointCount(0, title.length()) > Documents.MAX_TITLE) {
+            throw refused("title must have 1 to " + Documents.MAX_TITLE + " characters, and not spaces alone");
+        }
+        return withoutNul("title", title);
+    }
+
+    private static String text(@Nullable String content) {
+        if (content == null || content.isBlank()) {
+            throw refused("content must have at least 1 character, and not spaces alone");
+        }
+        return withoutNul("content", content);
+    }
+
+    private static String withoutNul(String field, String value) {
+        if (value.indexOf('\0') >= 0) {
+            throw refused(field + " cannot hold a NUL character");
+        }
+        return value;
+    }
+
+    /** A visitor's browser will follow it, so it can be no javascript: or data: address. */
+    private static @Nullable String url(@Nullable String url) {
+        if (url == null) {
+            return null;
+        }
+        try {
+            URI address = new URI(url);
+            boolean web = "https".equalsIgnoreCase(address.getScheme()) || "http".equalsIgnoreCase(address.getScheme());
+            if (web && address.getRawAuthority() != null && url.length() <= Documents.MAX_URL) {
+                return url;
+            }
+        } catch (URISyntaxException notAnAddress) {
+            // Refused below, with the rule.
+        }
+        throw refused(URL_RULE);
+    }
+
+    private static @Nullable DataClass dataClass(PutDocumentRequest.@Nullable DataClassEnum named) {
+        return named == null ? null : DataClass.fromWireName(named.getValue()).orElseThrow();
+    }
+
+    /** The contract's acl is public alone, so a list that is there holds it once. An empty one would be for nobody. */
+    private static List<String> acl(@Nullable List<PutDocumentRequest.@Nullable AclEnum> acl) {
+        if (acl != null && !acl.equals(List.of(PutDocumentRequest.AclEnum.PUBLIC))) {
+            throw refused("acl must be [\"" + Documents.PUBLIC + "\"]");
+        }
+        return List.of(Documents.PUBLIC);
+    }
+
+    private static ResponseStatusException refused(String rule) {
+        return new ResponseStatusException(HttpStatus.BAD_REQUEST, rule);
+    }
+
+    /** ApiKeyFilter has put the caller here before any /v1 request reaches a controller. */
+    private Owner caller() {
+        return Objects.requireNonNull((Owner) request.getAttribute(ApiKeyFilter.CALLER), "No caller on a /v1 request");
+    }
+
+    /** A document of too high a class, for {@link #aboveCeiling}. It carries no stack. */
+    private static final class AboveCeiling extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+
+        AboveCeiling(Pushed.AboveCeiling refused) {
+            super("The document is " + refused.dataClass().wireName() + ", but the models that answer take data up to "
+                    + refused.ceiling().wireName() + ", so nothing was kept", null, false, false);
+        }
+    }
+}

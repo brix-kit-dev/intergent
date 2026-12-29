@@ -4,6 +4,7 @@ import aie.adapters.telemetryotel.OtelTelemetry;
 import aie.core.gateway.api.Gateway;
 import aie.core.gateway.api.ModelKeyChecks;
 import aie.core.gateway.internal.Prompt;
+import aie.core.jobs.api.Jobs;
 import aie.core.metering.api.Budgets;
 import aie.core.metering.api.UsageReports;
 import aie.core.metering.internal.DatabaseBudgets;
@@ -36,6 +37,7 @@ import aie.modules.conversation.api.Answers;
 import aie.modules.conversation.api.Conversations;
 import aie.modules.conversation.api.EventSignals;
 import aie.modules.conversation.api.Messages;
+import aie.modules.knowledge.api.Documents;
 import aie.ports.DatabaseBusyException;
 import aie.ports.DatabasePort;
 import aie.ports.SecretPort;
@@ -68,6 +70,7 @@ import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
@@ -333,6 +336,95 @@ final class TestApi {
         }
     }
 
+    /** The documents and jobs of the web layer without a database (point 144). */
+    static final StandInDocuments DOCUMENTS = new StandInDocuments();
+    static final StandInJobs JOBS = new StandInJobs();
+
+    /** Keeps the documents pushed in memory, by application and ID, takes none in, and remembers every call. */
+    static final class StandInDocuments implements Documents {
+
+        static final Instant PUSHED_AT = Instant.parse("2026-12-29T00:00:00Z");
+
+        final List<String> calls = new CopyOnWriteArrayList<>();
+        /** What was pushed last, as it came. */
+        volatile Content pushed;
+        /** The class above which a push is refused. */
+        volatile DataClass ceiling = DataClass.SENSITIVE;
+        /** What a push of a long text waits for, as for a slow database, or null. */
+        volatile CountDownLatch wait;
+        private final Map<String, Document> kept = new ConcurrentHashMap<>();
+
+        @Override
+        public Pushed push(Owner caller, String externalId, Content content) {
+            calls.add("push " + at(caller, externalId));
+            pushed = content;
+            CountDownLatch database = wait;
+            if (database != null && content.text().length() > 100_000) {
+                try {
+                    database.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+            DataClass dataClass = content.dataClass() == null ? DataClass.INTERNAL : content.dataClass();
+            if (dataClass.compareTo(ceiling) > 0) {
+                return new Pushed.AboveCeiling(dataClass, ceiling);
+            }
+            Document before = kept.get(at(caller, externalId));
+            Document next = new Document(externalId, content.title(), content.url(), content.locale(), dataClass, content.acl(),
+                    before == null ? 1 : before.version() + 1, before == null ? null : before.searchableVersion(), "job_1", PUSHED_AT,
+                    PUSHED_AT);
+            kept.put(at(caller, externalId), next);
+            return new Pushed.Taken(next);
+        }
+
+        @Override
+        public Optional<Document> find(Owner caller, String externalId) {
+            calls.add("find " + at(caller, externalId));
+            return Optional.ofNullable(kept.get(at(caller, externalId)));
+        }
+
+        private static String at(Owner caller, String externalId) {
+            return caller.tenantId() + "/" + caller.applicationId() + " " + externalId;
+        }
+
+        void reset() {
+            calls.clear();
+            kept.clear();
+            pushed = null;
+            ceiling = DataClass.SENSITIVE;
+            wait = null;
+        }
+    }
+
+    /** Has the jobs a test gives it, whoever asks, and remembers every call. */
+    static final class StandInJobs implements Jobs {
+
+        final List<String> calls = new CopyOnWriteArrayList<>();
+        final Map<String, Job> jobs = new ConcurrentHashMap<>();
+
+        @Override
+        public String start(Owner caller, String type) {
+            throw new UnsupportedOperationException("No controller starts a job itself");
+        }
+
+        @Override
+        public void cancel(Owner caller, String jobId) {
+            throw new UnsupportedOperationException("No controller cancels a job itself");
+        }
+
+        @Override
+        public Optional<Job> find(Owner caller, String jobId) {
+            calls.add("find " + caller.tenantId() + "/" + caller.applicationId() + " " + jobId);
+            return Optional.ofNullable(jobs.get(jobId));
+        }
+
+        void reset() {
+            calls.clear();
+            jobs.clear();
+        }
+    }
+
     /**
      * Answers every check of a key as a test told it to, or that the provider took the key, and remembers every check by
      * its tenant and provider. The keys it was asked about are kept apart, to be compared, so that no failure prints one.
@@ -595,6 +687,8 @@ final class TestApi {
             context.registerBean(ModelKeyChecks.class, () -> KEY_CHECKS);
             context.registerBean(ModelChoices.class, () -> MODEL_CHOICES);
             context.registerBean(ModelOffers.class, () -> MODEL_OFFERS);
+            context.registerBean(Documents.class, () -> DOCUMENTS);
+            context.registerBean(Jobs.class, () -> JOBS);
             context.registerBean(StreamLimit.class, () -> streams);
             context.registerBean(BodyLimits.class, () -> bodies);
             context.registerBean(ApiKeyLookup.class, () -> keys);

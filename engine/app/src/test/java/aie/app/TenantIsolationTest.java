@@ -11,6 +11,8 @@ import java.io.IOException;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -98,6 +100,23 @@ class TenantIsolationTest {
             Sample.keptAndChanged("conversation_answer_leases", """
                     INSERT INTO conversation_answer_leases (tenant_id, message_id, expires_at)
                     VALUES ('{tenant}', 'msg_{tenant}', now() + interval '30 seconds')
+                    """),
+            new Sample("jobs_jobs", """
+                    INSERT INTO jobs_jobs (job_id, tenant_id, application_id, type)
+                    VALUES ('job_{tenant}', '{tenant}', 'app_{tenant}', 'document_ingestion')
+                    """),
+            new Sample("knowledge_documents", """
+                    INSERT INTO knowledge_documents (document_id, tenant_id, application_id, external_id, version)
+                    VALUES ('doc_{tenant}', '{tenant}', 'app_{tenant}', 'faq', 1)
+                    """),
+            new Sample("knowledge_document_versions", """
+                    INSERT INTO knowledge_document_versions (tenant_id, document_id, version, job_id, title, data_class, acl,
+                        content, content_hash)
+                    VALUES ('{tenant}', 'doc_{tenant}', 1, 'job_{tenant}', 'FAQ', 'public', '{public}', 'Open', repeat('a', 64))
+                    """),
+            new Sample("knowledge_chunks", """
+                    INSERT INTO knowledge_chunks (tenant_id, document_id, version, position, content)
+                    VALUES ('{tenant}', 'doc_{tenant}', 1, 1, 'Open')
                     """),
             Sample.appendOnly("metering_usage", """
                     INSERT INTO metering_usage (use_id, tenant_id, application_id, message_id, task, model, input_tokens,
@@ -269,18 +288,18 @@ class TenantIsolationTest {
      */
     @BeforeEach
     void giveBothTenantsARowInEveryTable() throws SQLException {
-        for (String table : tenantTables()) {
-            TestDatabase.asAdmin(DATABASE, "TRUNCATE engine." + table + " CASCADE");
-        }
+        List<String> tables = tenantTables();
+        TestDatabase.asAdmin(DATABASE, "TRUNCATE " + tables.stream().map(table -> "engine." + table).collect(Collectors.joining(", "))
+                + " CASCADE");
         for (String tenant : List.of(TENANT_A, TENANT_B)) {
             for (Sample sample : SAMPLES.stream().filter(Sample::isAddedItself).toList()) {
                 asTenant(tenant, sample.insertFor(tenant));
             }
         }
-        for (String table : tenantTables()) {
-            assertThat(rowsIn(table)).as("Rows in %s. A new tenant table needs an entry in SAMPLES", table)
-                    .containsExactly(TENANT_A, TENANT_B);
-        }
+        List<String> rows = TestDatabase.firstColumn(DATABASE, tables.stream()
+                .map(table -> "SELECT '" + table + " ' || tenant_id FROM engine." + table).collect(Collectors.joining(" UNION ALL ")));
+        assertThat(rows).as("The rows of every tenant table. A new one needs an entry in SAMPLES").containsExactlyInAnyOrderElementsOf(
+                tables.stream().flatMap(table -> Stream.of(table + " " + TENANT_A, table + " " + TENANT_B)).toList());
     }
 
     static List<String> tenantTables() throws SQLException {

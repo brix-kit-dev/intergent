@@ -1,0 +1,104 @@
+package aie.modules.knowledge.internal;
+
+import aie.core.jobs.api.JobHandler;
+import aie.ports.DatabasePort;
+import aie.ports.Row;
+import aie.ports.Tx;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.function.ToLongFunction;
+
+/**
+ * Takes a pushed version of a document in (blueprint 11.1): cuts it into pieces, and then lets searches find those instead
+ * of the ones before, all in one transaction, so that a search finds one version whole and never two or none.
+ */
+public final class DocumentIngestion implements JobHandler {
+
+    public static final String TYPE = "document_ingestion";
+
+    private static final String READ = """
+            SELECT document_id, version, content FROM knowledge_document_versions WHERE tenant_id = ? AND job_id = ?
+            """;
+    /** Holds the document until the transaction ends, as a push does, so neither comes between the other's statements. */
+    private static final String HOLD = """
+            SELECT version, searchable_version IS NOT DISTINCT FROM version AS searchable
+            FROM knowledge_documents WHERE tenant_id = ? AND document_id = ? FOR UPDATE
+            """;
+    private static final String ADD_CHUNKS = """
+            INSERT INTO knowledge_chunks (tenant_id, document_id, version, position, content) VALUES
+            """;
+    /** How many pieces one statement adds: the largest document has thousands, and a transaction ends within seconds. */
+    private static final int AT_ONCE = 200;
+    private static final String MAKE_SEARCHABLE = """
+            UPDATE knowledge_documents SET searchable_version = ? WHERE tenant_id = ? AND document_id = ?
+            """;
+    /** Its pieces go with it. */
+    private static final String REMOVE_BEFORE = """
+            DELETE FROM knowledge_document_versions WHERE tenant_id = ? AND document_id = ? AND version < ?
+            """;
+
+    private final DatabasePort database;
+    private final ToLongFunction<String> tokens;
+
+    /** @param tokens counts the tokens of a text */
+    public DocumentIngestion(DatabasePort database, ToLongFunction<String> tokens) {
+        this.database = database;
+        this.tokens = tokens;
+    }
+
+    @Override
+    public String type() {
+        return TYPE;
+    }
+
+    @Override
+    public Outcome run(String tenantId, String jobId) {
+        List<Version> pushed = database.inTenantTx(tenantId, tx -> tx.query(READ, Version::of, tenantId, jobId));
+        if (pushed.isEmpty()) {
+            return Outcome.MISSING;
+        }
+        Version version = pushed.getFirst();
+        List<String> chunks = Chunks.of(version.text(), tokens);
+        return database.inTenantTx(tenantId, tx -> publish(tx, tenantId, version, chunks));
+    }
+
+    /** Nothing changes when the document was removed or pushed again meanwhile, or when another run was first. */
+    private static Outcome publish(Tx tx, String tenantId, Version version, List<String> chunks) {
+        List<Held> held = tx.query(HOLD, Held::of, tenantId, version.documentId());
+        if (held.isEmpty() || held.getFirst().version() != version.number()) {
+            return Outcome.MISSING;
+        }
+        if (!held.getFirst().searchable()) {
+            for (int from = 0; from < chunks.size(); from += AT_ONCE) {
+                add(tx, tenantId, version, chunks.subList(from, Math.min(chunks.size(), from + AT_ONCE)), from + 1);
+            }
+            tx.update(MAKE_SEARCHABLE, version.number(), tenantId, version.documentId());
+            tx.update(REMOVE_BEFORE, tenantId, version.documentId(), version.number());
+        }
+        return Outcome.DONE;
+    }
+
+    /** @param first the position of the first of these pieces */
+    private static void add(Tx tx, String tenantId, Version version, List<String> chunks, int first) {
+        List<Object> values = new ArrayList<>();
+        for (int i = 0; i < chunks.size(); i++) {
+            values.addAll(List.of(tenantId, version.documentId(), version.number(), first + i, chunks.get(i)));
+        }
+        tx.update(ADD_CHUNKS + String.join(", ", Collections.nCopies(chunks.size(), "(?, ?, ?, ?, ?)")), values.toArray());
+    }
+
+    private record Version(String documentId, long number, String text) {
+
+        static Version of(Row row) {
+            return new Version(row.string("document_id"), row.number("version"), row.string("content"));
+        }
+    }
+
+    private record Held(long version, boolean searchable) {
+
+        static Held of(Row row) {
+            return new Held(row.number("version"), row.flag("searchable"));
+        }
+    }
+}

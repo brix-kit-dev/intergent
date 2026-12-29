@@ -67,6 +67,8 @@
                                 <hideGenerationTimestamp>true</hideGenerationTimestamp>
                                 <generateJsonIncludeAnnotations>true</generateJsonIncludeAnnotations>
                                 <generateJsonSetterNullsAnnotations>false</generateJsonSetterNullsAnnotations>
+                                <!-- Else a list left out reads like an empty one, and an empty acl like none (point 144). -->
+                                <containerDefaultToNull>true</containerDefaultToNull>
                             </configOptions>
                         </configuration>
                     </execution>

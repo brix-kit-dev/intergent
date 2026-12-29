@@ -1,0 +1,70 @@
+package aie.modules.knowledge.api;
+
+import aie.core.tenancy.api.ApiKeyLookup.Owner;
+import aie.core.trust.api.DataClass;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.regex.Pattern;
+
+/** The documents that hosts push for answers to draw on, by the host's own IDs (ADR-0006). */
+public interface Documents {
+
+    /** The host's ID of a document. It stands in the address, so it holds no slash, and is no . or .., which mean another path. */
+    Pattern EXTERNAL_ID = Pattern.compile("(?!\\.{1,2}$)[A-Za-z0-9._:-]{1,200}");
+    int MAX_TITLE = 300;
+    int MAX_URL = 2048;
+    /** Whoever asks, a visitor without an account included. An acl holds nothing else yet. */
+    String PUBLIC = "public";
+
+    /**
+     * Takes a document, the whole of it each time, in place of the one the application pushed under this ID before. That one
+     * is found until a worker has taken the new one in. The same as before is not taken in again, unless that failed.
+     */
+    Pushed push(Owner caller, String externalId, Content content);
+
+    /** The caller's application's document as it was pushed last, without its text, or empty. */
+    Optional<Document> find(Owner caller, String externalId);
+
+    /**
+     * What a host pushes.
+     *
+     * @param url where people read it, or null
+     * @param locale its language as a tag in standard form, or null
+     * @param dataClass which models may read it (blueprint 7.3), or null for the application's default
+     * @param acl who may see it, now {@link #PUBLIC} alone
+     */
+    record Content(String title, String text, String url, String locale, DataClass dataClass, List<String> acl) {
+
+        public Content {
+            acl = List.copyOf(acl);
+        }
+    }
+
+    sealed interface Pushed {
+
+        record Taken(Document document) implements Pushed {
+        }
+
+        /** No model that answers takes a class this high, so nothing was kept. */
+        record AboveCeiling(DataClass dataClass, DataClass ceiling) implements Pushed {
+        }
+    }
+
+    /**
+     * A document as it stands.
+     *
+     * @param version counts what was pushed under this ID, from 1
+     * @param searchableVersion the version that searches find, or null before the first was taken in
+     * @param jobId the job that takes the latest version in
+     * @param updatedAt when the latest version was pushed
+     */
+    record Document(String externalId, String title, String url, String locale, DataClass dataClass, List<String> acl, int version,
+            Integer searchableVersion, String jobId, Instant createdAt, Instant updatedAt) {
+
+        /** Whether searches find what was pushed last. */
+        public boolean isSearchable() {
+            return searchableVersion != null && searchableVersion == version;
+        }
+    }
+}
