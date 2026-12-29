@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 
 import aie.ports.TelemetryPort;
+import aie.ports.TelemetryPort.Operation;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.Span;
@@ -149,7 +150,7 @@ class OtelTelemetryTest {
             }
             AtomicReference<String> currentWhileOpen = new AtomicReference<>();
             Thread answering = Thread.ofVirtual().start(() -> {
-                try (TelemetryPort.Span call = telemetry.modelCall("fake", parent)) {
+                try (TelemetryPort.Span call = telemetry.modelCall(Operation.CHAT, "fake", parent)) {
                     call.set("aie.task", "customer_chat");
                     call.set("gen_ai.usage.input_tokens", 5);
                     currentWhileOpen.set(Span.current().getSpanContext().getTraceId());
@@ -183,13 +184,34 @@ class OtelTelemetryTest {
         InMemorySpanExporter spans = InMemorySpanExporter.create();
         try (OtelTelemetry telemetry = OtelTelemetry.exportingTo(spans)) {
             String given;
-            try (TelemetryPort.Span call = telemetry.modelCall("fake", "00-" + TRACE + "-" + CALLERS_SPAN + "-01")) {
+            try (TelemetryPort.Span call = telemetry.modelCall(Operation.CHAT, "fake", "00-" + TRACE + "-" + CALLERS_SPAN + "-01")) {
                 given = call.traceparent();
             }
             assertThat(given).isEqualTo("00-" + TRACE + "-" + spans.getFinishedSpanItems().getFirst().getSpanId() + "-01");
-            try (TelemetryPort.Span call = telemetry.modelCall("fake", "00-" + TRACE + "-" + CALLERS_SPAN + "-00")) {
+            try (TelemetryPort.Span call = telemetry.modelCall(Operation.CHAT, "fake", "00-" + TRACE + "-" + CALLERS_SPAN + "-00")) {
                 assertThat(call.traceparent()).startsWith("00-" + TRACE + "-").endsWith("-00").doesNotContain(CALLERS_SPAN);
             }
+        }
+    }
+
+    /** Point 148: a call that makes vectors is told from one that answers, in its span and in its metrics. */
+    @Test
+    void aCallThatMakesVectorsHasItsOwnOperation() {
+        InMemorySpanExporter spans = InMemorySpanExporter.create();
+        InMemoryMetricReader reader = InMemoryMetricReader.create();
+        try (OtelTelemetry telemetry = OtelTelemetry.exportingTo(spans, reader)) {
+            telemetry.modelCall(Operation.EMBEDDINGS, "fake/embedding", null).close();
+            telemetry.modelCallEnded(new TelemetryPort.ModelCall("ten_a", "text_embedding", Operation.EMBEDDINGS, "fake/embedding",
+                    "platform", "completed", null, Duration.ofMillis(100), null, 12, 0, BigDecimal.ZERO));
+
+            AttributeKey<String> operation = AttributeKey.stringKey("gen_ai.operation.name");
+            assertThat(spans.getFinishedSpanItems()).singleElement().satisfies(span -> {
+                assertThat(span.getName()).isEqualTo("embeddings fake/embedding");
+                assertThat(span.getAttributes().get(operation)).isEqualTo("embeddings");
+            });
+            assertThat(reader.collectAllMetrics()).filteredOn(metric -> metric.getName().equals("aie.model.calls")).singleElement()
+                    .satisfies(metric -> assertThat(metric.getLongSumData().getPoints()).singleElement()
+                            .satisfies(point -> assertThat(point.getAttributes().get(operation)).isEqualTo("embeddings")));
         }
     }
 
@@ -202,9 +224,9 @@ class OtelTelemetryTest {
     void aModelCallCountsInItsMetrics() {
         InMemoryMetricReader reader = InMemoryMetricReader.create();
         try (OtelTelemetry telemetry = OtelTelemetry.exportingTo(InMemorySpanExporter.create(), reader)) {
-            telemetry.modelCallEnded(new TelemetryPort.ModelCall("ten_a", "customer_chat", "fake", "platform", "completed", null,
+            telemetry.modelCallEnded(new TelemetryPort.ModelCall("ten_a", "customer_chat", Operation.CHAT, "fake", "platform", "completed", null,
                     Duration.ofMillis(1500), Duration.ofMillis(200), 52, 28, new BigDecimal("0.000123")));
-            telemetry.modelCallEnded(new TelemetryPort.ModelCall("ten_a", "customer_chat", "fake", "tenant", "failed", "timed_out",
+            telemetry.modelCallEnded(new TelemetryPort.ModelCall("ten_a", "customer_chat", Operation.CHAT, "fake", "tenant", "failed", "timed_out",
                     Duration.ofSeconds(120), null, 40, 0, BigDecimal.ZERO));
 
             Map<String, MetricData> metrics = reader.collectAllMetrics().stream()
@@ -285,7 +307,7 @@ class OtelTelemetryTest {
         };
         OtelTelemetry telemetry = OtelTelemetry.exportingTo(InMemorySpanExporter.create(),
                 PeriodicMetricReader.builder(exporter).setInterval(Duration.ofHours(1)).build());
-        telemetry.modelCallEnded(new TelemetryPort.ModelCall("ten_a", "customer_chat", "fake", "platform", "completed", null,
+        telemetry.modelCallEnded(new TelemetryPort.ModelCall("ten_a", "customer_chat", Operation.CHAT, "fake", "platform", "completed", null,
                 Duration.ofMillis(10), null, 1, 1, BigDecimal.ZERO));
         assertThat(sent).isEmpty();
 
@@ -332,7 +354,7 @@ class OtelTelemetryTest {
     void aModelCallWithoutAParentStartsATraceOfItsOwn() {
         InMemorySpanExporter spans = InMemorySpanExporter.create();
         try (OtelTelemetry telemetry = OtelTelemetry.exportingTo(spans)) {
-            telemetry.modelCall("fake", null).close();
+            telemetry.modelCall(Operation.CHAT, "fake", null).close();
 
             assertThat(spans.getFinishedSpanItems()).singleElement().satisfies(call -> {
                 assertThat(call.getParentSpanContext().isValid()).isFalse();
@@ -351,7 +373,7 @@ class OtelTelemetryTest {
                 assertThat(request.traceId()).isEqualTo(TRACE);
                 parent = telemetry.traceparent();
             }
-            try (TelemetryPort.Span call = telemetry.modelCall("fake", parent)) {
+            try (TelemetryPort.Span call = telemetry.modelCall(Operation.CHAT, "fake", parent)) {
                 assertThat(call.traceId()).isEqualTo(TRACE);
             }
 

@@ -44,18 +44,19 @@ final class RecordingTelemetry implements TelemetryPort {
     }
 
     @Override
-    public Span modelCall(String model, String parent) {
-        Recorded span = new Recorded(model, parent, Thread.currentThread().getName(), "%016x".formatted(next.getAndIncrement()));
+    public Span modelCall(Operation operation, String model, String parent) {
+        Recorded span = new Recorded(operation, model, parent, Thread.currentThread().getName(), "%016x".formatted(next.getAndIncrement()));
         spans.add(span);
         return span;
     }
 
     /**
-     * A model call's span: the model and the parent it started with, the thread it started on, its own ID, and its
+     * A model call's span: what the call does, the model and the parent it started with, the thread it started on, its own ID, and its
      * metadata. Metadata set after it ended, or an end twice, is a mistake, so it throws.
      */
     static final class Recorded implements Span {
 
+        final Operation operation;
         final String model;
         final String parent;
         final String thread;
@@ -63,7 +64,8 @@ final class RecordingTelemetry implements TelemetryPort {
         final Map<String, Object> attributes = new ConcurrentHashMap<>();
         volatile boolean ended;
 
-        private Recorded(String model, String parent, String thread, String id) {
+        private Recorded(Operation operation, String model, String parent, String thread, String id) {
+            this.operation = operation;
             this.model = model;
             this.parent = parent;
             this.thread = thread;

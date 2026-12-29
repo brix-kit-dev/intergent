@@ -21,7 +21,7 @@ class MeteringTest {
 
     /**
      * M3-6-1: a use names what was called, for which tenant, and who pays for it (point 53-5-3-1); a call no request made
-     * has no request ID.
+     * has no request ID, and one that wrote no message names none (point 148).
      */
     @Test
     void aUseNamesWhatWasCalledAndWhoPays() {
@@ -29,17 +29,17 @@ class MeteringTest {
                 Metering.Payer.TENANT);
 
         assertThat(use.requestId()).isNull();
+        assertThat(use("ten_a", "app_a", null, "vectors", "m", 5, 0, BigDecimal.ZERO).messageId()).isNull();
         assertThat(use.cost()).isEqualByComparingTo("0.000045");
         assertThat(use.paidBy()).isEqualTo(Metering.Payer.TENANT);
         for (Runnable missing : List.<Runnable>of(() -> use(null, "app_a", "msg_a", "chat", "m", 0, 0, BigDecimal.ZERO),
                 () -> use("ten_a", null, "msg_a", "chat", "m", 0, 0, BigDecimal.ZERO),
-                () -> use("ten_a", "app_a", null, "chat", "m", 0, 0, BigDecimal.ZERO),
                 () -> use("ten_a", "app_a", "msg_a", null, "m", 0, 0, BigDecimal.ZERO),
                 () -> use("ten_a", "app_a", "msg_a", "chat", null, 0, 0, BigDecimal.ZERO),
                 () -> use("ten_a", "app_a", "msg_a", "chat", "m", 0, 0, null),
                 () -> use("ten_a", "app_a", "msg_a", "chat", "m", 0, 0, BigDecimal.ZERO, null))) {
             assertThatThrownBy(missing::run).isInstanceOf(IllegalArgumentException.class)
-                    .hasMessage("A use names its tenant, application, message, task and model, its cost and who pays");
+                    .hasMessage("A use names its tenant, application, task and model, its cost and who pays");
         }
     }
 

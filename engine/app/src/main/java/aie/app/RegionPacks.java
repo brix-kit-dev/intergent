@@ -2,6 +2,7 @@ package aie.app;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
+import aie.core.gateway.api.Embeddings;
 import aie.core.gateway.api.ModelSpec;
 import aie.core.gateway.internal.Prompt;
 import aie.core.gateway.internal.Route;
@@ -22,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -46,6 +48,8 @@ import org.yaml.snakeyaml.error.YAMLException;
  *   <li>every route names models of the pack, a time limit and its checks (A-15), and may name models that an application
  *       with its own key may choose, which a tenant may pay for (ADR-0002);
  *   <li>every route names one prompt version for each family of its models, and the jar has its text (M3-2);
+ *   <li>the task of making vectors names one model that makes them, its time limit and its checks, which are those of the
+ *       input (point 148); no other route names such a model;
  *   <li>the policy offers only tasks the engine has, and the routes are those of the tasks it offers, no more and no
  *       fewer (M3-4-4); ai_disclosure is required or not_required; time_zone is a time zone, such as Asia/Tokyo (M3-6-2).
  * </ul>
@@ -96,6 +100,8 @@ final class RegionPacks {
     /** A field a route may leave out: the models that an application with its own key may choose (ADR-0002, point 53-7-1). */
     private static final String CHOICES = "choices";
     private static final List<String> ALL_ROUTE_FIELDS = Stream.concat(ROUTE_FIELDS.stream(), Stream.of(CHOICES)).toList();
+    /** Those of the task of making vectors (point 148): its model writes nothing, so it has no prompt and is never silent. */
+    private static final List<String> VECTOR_FIELDS = List.of("models", "timeout_seconds", "checks");
     /** A prompt's fields. Only the version so far; a canary goes next to it when one comes (blueprint 8.7). */
     private static final List<String> PROMPT_FIELDS = List.of("version");
     private static final List<String> POLICY_FIELDS = List.of("tasks", "ai_disclosure", "time_zone");
@@ -141,20 +147,25 @@ final class RegionPacks {
     static RegionPack parse(String region, String modelsYaml, String routesYaml, String policyYaml) {
         Map<String, Map<String, Object>> options = new HashMap<>();
         Map<String, ModelSpec> models = models(region, top(region, MODELS, modelsYaml, "models"), options);
-        Map<String, Route> routes = routes(region, top(region, ROUTES, routesYaml, "routes"), models);
+        Map<String, Object> tasks = new LinkedHashMap<>(map(top(region, ROUTES, routesYaml, "routes"), file(region, ROUTES) + ": routes"));
+        Optional<RegionPack.Vectors> vectors = tasks.containsKey(Embeddings.TASK)
+                ? Optional.of(vectors(region, tasks.remove(Embeddings.TASK), models)) : Optional.empty();
+        Map<String, Route> routes = routes(region, tasks, models);
         RegionPack.Policy policy = policy(region, top(region, POLICY, policyYaml, "policy"));
-        for (String task : routes.keySet()) {
+        Set<String> routed = new LinkedHashSet<>(routes.keySet());
+        vectors.ifPresent(any -> routed.add(Embeddings.TASK));
+        for (String task : routed) {
             if (!policy.tasks().contains(task)) {
                 throw new IllegalArgumentException(
                         file(region, ROUTES) + " has a route for " + task + ", which " + POLICY + " does not offer");
             }
         }
         for (String task : policy.tasks()) {
-            if (!routes.containsKey(task)) {
+            if (!routed.contains(task)) {
                 throw new IllegalArgumentException(file(region, ROUTES) + " has no route for " + task + ", which " + POLICY + " offers");
             }
         }
-        return new RegionPack(region, models, options, routes, policy);
+        return new RegionPack(region, models, options, routes, vectors, policy);
     }
 
     /**
@@ -224,9 +235,15 @@ final class RegionPacks {
             String what = where + ": the model " + id;
             fields(model, ALL_MODEL_FIELDS, MODEL_FIELDS, what);
             String adapter = text(model.get("adapter"), what + ": adapter");
-            Models.Adapter calls = Models.ADAPTERS.get(adapter);
-            if (calls == null) {
-                throw new IllegalArgumentException(what + " needs the adapter " + adapter + ", which this engine does not have");
+            Set<ModelSpec.Capability> capabilities = capabilities(model.get("capabilities"), what);
+            boolean makesVectors = capabilities.contains(ModelSpec.Capability.EMBEDDING);
+            if (makesVectors && capabilities.size() > 1) {
+                throw new IllegalArgumentException(what + ": a model that makes vectors does nothing else, so embedding is its only"
+                        + " capability");
+            }
+            if (!(makesVectors ? Models.VECTOR_ADAPTERS : Models.ADAPTERS).containsKey(adapter)) {
+                throw new IllegalArgumentException(what + " needs the adapter " + adapter + (makesVectors ? " for vectors" : "")
+                        + ", which this engine does not have");
             }
             ModelSpec spec;
             try {
@@ -235,13 +252,21 @@ final class RegionPacks {
                         retentionDays(model.get("retention"), what), bool(model.get("training"), what + ": training"),
                         DataClass.fromWireName(text(model.get("max_data_class"), what + ": max_data_class")).orElseThrow(
                                 () -> new IllegalArgumentException(what + ": max_data_class must be public, internal, personal or sensitive")),
-                        capabilities(model.get("capabilities"), what), price(model.get("price"), what), paidBy(model, what));
+                        capabilities, price(model.get("price"), what), paidBy(model, what));
             } catch (IllegalArgumentException e) {
                 throw e.getMessage().startsWith(where) ? e : new IllegalArgumentException(where + ": " + e.getMessage(), e);
             }
+            if (makesVectors && spec.maxDataClass() == DataClass.SENSITIVE) {
+                throw new IllegalArgumentException(what + ": a model that makes vectors takes personal data at the most, as the"
+                        + " audit keeps no HMAC of the texts it is shown, not sensitive");
+            }
             Map<String, Object> set = model.containsKey(OPTIONS) ? map(model.get(OPTIONS), what + ": " + OPTIONS) : Map.of();
             try {
-                calls.check(id, set);
+                if (makesVectors) {
+                    Models.VECTOR_ADAPTERS.get(adapter).check(id, set);
+                } else {
+                    Models.ADAPTERS.get(adapter).check(id, set);
+                }
             } catch (IllegalArgumentException e) {
                 throw new IllegalArgumentException(what + ": " + e.getMessage(), e);
             }
@@ -267,9 +292,43 @@ final class RegionPacks {
         return models;
     }
 
-    private static Map<String, Route> routes(String region, Object node, Map<String, ModelSpec> models) {
+    /** What the pack says of the task of making vectors (point 148). */
+    private static RegionPack.Vectors vectors(String region, Object node, Map<String, ModelSpec> models) {
+        String what = file(region, ROUTES) + ": the route of " + Embeddings.TASK;
+        Map<String, Object> route = map(node, what);
+        fields(route, VECTOR_FIELDS, VECTOR_FIELDS, what);
+        List<Object> names = list(route.get("models"), what + ": models");
+        if (names.size() != 1) {
+            throw new IllegalArgumentException(what + " names one model, as the vectors of another cannot stand in for its own, not "
+                    + names);
+        }
+        String name = text(names.getFirst(), what + ": the model");
+        ModelSpec model = models.get(name);
+        if (model == null) {
+            throw new IllegalArgumentException(what + " names the model " + name + ", which " + MODELS + " does not have");
+        }
+        if (!model.capabilities().contains(ModelSpec.Capability.EMBEDDING)) {
+            throw new IllegalArgumentException(what + " names the model " + name + ", which makes no vectors");
+        }
+        if (!model.paidBy().equals(Set.of(ModelSpec.Payer.PLATFORM))) {
+            throw new IllegalArgumentException(what + " names the model " + name + ", whose " + PAID_BY + " must be the platform alone,"
+                    + " as the platform pays for all vectors (ADR-0006)");
+        }
+        if (!CheckMode.INPUT.wireName().equals(route.get("checks"))) {
+            throw new IllegalArgumentException(what + ": checks must be input, as its model writes nothing, not " + route.get("checks"));
+        }
+        return new RegionPack.Vectors(name, timeout(route.get("timeout_seconds"), what));
+    }
+
+    private static Duration timeout(Object seconds, String what) {
+        if (!(seconds instanceof Integer number) || number <= 0) {
+            throw new IllegalArgumentException(what + ": timeout_seconds must be a whole number above zero, not " + seconds);
+        }
+        return Duration.ofSeconds(number);
+    }
+
+    private static Map<String, Route> routes(String region, Map<String, Object> tasks, Map<String, ModelSpec> models) {
         String where = file(region, ROUTES);
-        Map<String, Object> tasks = map(node, where + ": routes");
         Map<String, Route> routes = new LinkedHashMap<>();
         tasks.forEach((task, value) -> {
             if (!TASK.matcher(task).matches()) {
@@ -284,6 +343,9 @@ final class RegionPacks {
                 if (!models.containsKey(name)) {
                     throw new IllegalArgumentException(what + " names the model " + name + ", which " + MODELS + " does not have");
                 }
+                if (models.get(name).capabilities().contains(ModelSpec.Capability.EMBEDDING)) {
+                    throw new IllegalArgumentException(what + " names the model " + name + ", which makes vectors and answers nothing");
+                }
                 if (!models.get(name).paidBy().contains(ModelSpec.Payer.PLATFORM)) {
                     throw new IllegalArgumentException(what + " names the model " + name + ", whose " + PAID_BY
                             + " leaves the platform out, so the platform's own key may not call it");
@@ -295,10 +357,7 @@ final class RegionPacks {
                 names.add(name);
             }
             List<String> choices = route.containsKey(CHOICES) ? choices(what, route.get(CHOICES), models) : List.of();
-            Object seconds = route.get("timeout_seconds");
-            if (!(seconds instanceof Integer number) || number <= 0) {
-                throw new IllegalArgumentException(what + ": timeout_seconds must be a whole number above zero, not " + seconds);
-            }
+            Duration timeout = timeout(route.get("timeout_seconds"), what);
             Object silence = route.get("silence_seconds");
             if (!(silence instanceof Integer most) || most < LEAST_SILENCE) {
                 throw new IllegalArgumentException(what + ": silence_seconds must be a whole number of at least " + LEAST_SILENCE
@@ -308,7 +367,7 @@ final class RegionPacks {
             // ModelChoices.MOST, and no more than the route offers. The longer of the two takes the time.
             int mayChoose = Math.min(choices.size(), ModelChoices.MOST);
             int chain = Math.max(names.size(), mayChoose);
-            int longest = number / (chain - 1 + Route.LAST_ONE_WAITS);
+            int longest = Math.toIntExact(timeout.toSeconds()) / (chain - 1 + Route.LAST_ONE_WAITS);
             if (most > longest) {
                 throw new IllegalArgumentException(what + ": silence_seconds can be " + longest + " at most, as timeout_seconds must"
                         + " leave each model its turn after the silent ones before it" + (choices.isEmpty() ? ""
@@ -319,7 +378,7 @@ final class RegionPacks {
                     () -> new IllegalArgumentException(what + ": checks must be sentence, full or input, not " + route.get("checks")));
             Set<String> all = new LinkedHashSet<>(names);
             all.addAll(choices);
-            routes.put(task, new Route(names, choices, Duration.ofSeconds(number), Duration.ofSeconds(most), checks,
+            routes.put(task, new Route(names, choices, timeout, Duration.ofSeconds(most), checks,
                     prompts(task, what, route.get("prompts"), all, models)));
         });
         return routes;
@@ -336,6 +395,9 @@ final class RegionPacks {
             String chooses = what + " lets an application choose the model " + name;
             if (!models.containsKey(name)) {
                 throw new IllegalArgumentException(chooses + ", which " + MODELS + " does not have");
+            }
+            if (models.get(name).capabilities().contains(ModelSpec.Capability.EMBEDDING)) {
+                throw new IllegalArgumentException(chooses + ", which makes vectors and answers nothing");
             }
             if (!models.get(name).paidBy().contains(ModelSpec.Payer.TENANT)) {
                 throw new IllegalArgumentException(chooses + ", whose " + PAID_BY + " leaves the tenant out, so an application's"

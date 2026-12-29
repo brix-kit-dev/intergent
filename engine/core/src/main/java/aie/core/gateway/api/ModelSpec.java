@@ -88,7 +88,9 @@ public record ModelSpec(String id, String adapter, String family, String process
         VISION,
         TOOLS,
         STRUCTURED_OUTPUT,
-        PROMPT_CACHE;
+        PROMPT_CACHE,
+        /** It makes vectors of texts, and writes nothing (point 148). */
+        EMBEDDING;
 
         /** The name in a region pack. */
         public String wireName() {

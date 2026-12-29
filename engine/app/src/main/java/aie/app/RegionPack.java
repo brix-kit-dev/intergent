@@ -3,6 +3,7 @@ package aie.app;
 import aie.core.gateway.api.ModelSpec;
 import aie.core.gateway.internal.Route;
 import aie.core.tenancy.api.ModelOffers;
+import java.time.Duration;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -10,6 +11,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 
@@ -24,10 +26,11 @@ import java.util.TreeMap;
  * @param options each model's options for its adapter, by model ID, as its adapter checked them (M3-11-2); a model that
  *     sets none has none here
  * @param routes each task's route: the tasks the policy offers, and no other
+ * @param vectors what makes the vectors of texts, when the policy offers that task, which has no route (point 148)
  * @param policy what the region offers and asks (M3-4-4)
  */
 record RegionPack(String region, Map<String, ModelSpec> models, Map<String, Map<String, Object>> options,
-        Map<String, Route> routes, Policy policy) {
+        Map<String, Route> routes, Optional<Vectors> vectors, Policy policy) {
 
     RegionPack {
         models = Map.copyOf(models);
@@ -36,6 +39,20 @@ record RegionPack(String region, Map<String, ModelSpec> models, Map<String, Map<
         options = Map.copyOf(copied);
         routes = Map.copyOf(routes);
         Objects.requireNonNull(policy, "A region pack has its policy");
+    }
+
+    /** A pack without vectors. */
+    RegionPack(String region, Map<String, ModelSpec> models, Map<String, Map<String, Object>> options, Map<String, Route> routes,
+            Policy policy) {
+        this(region, models, options, routes, Optional.empty(), policy);
+    }
+
+    /**
+     * What makes the vectors of texts (point 148): one model, as the vectors of another are in another space (blueprint 8.8).
+     *
+     * @param timeout the longest one call may take
+     */
+    record Vectors(String model, Duration timeout) {
     }
 
     /**
@@ -97,7 +114,7 @@ record RegionPack(String region, Map<String, ModelSpec> models, Map<String, Map<
         }
         Map<String, Route> cut = new HashMap<>();
         routes.forEach((task, route) -> cut.put(task, names(route, model) ? route.withOnly(model) : route));
-        return new RegionPack(region, models, options, cut, policy);
+        return new RegionPack(region, models, options, cut, vectors, policy);
     }
 
     private static boolean names(Route route, String model) {

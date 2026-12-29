@@ -9,6 +9,6 @@
 # time_zone      the region's time zone, by its name in the tz database: a tenant's monthly budget starts again on the
 #                first of each month at midnight here (M3-6-2)
 policy:
-  tasks: [customer_chat]
+  tasks: [customer_chat, text_embedding]
   ai_disclosure: required
   time_zone: Asia/Tokyo

@@ -104,6 +104,30 @@ class RegionPacksTest {
     private static final String SONNET = "anthropic/claude-sonnet-5-5";
     /** jp's second fallback for customer chat (M3-12-1). */
     private static final String GPT_FALLBACK = "openai/gpt-5.6-luna";
+    /** jp's model for vectors (point 148). */
+    private static final String VECTORS = "openai/text-embedding-3-large";
+    private static final ModelSpec FAKE_VECTORS = new ModelSpec("fake/embedding", "fake", "fake", "jp", 0, false,
+            DataClass.PERSONAL, Set.of(ModelSpec.Capability.EMBEDDING), new ModelSpec.Price(BigDecimal.ZERO, BigDecimal.ZERO));
+    /** A pack's files with a model that makes vectors, and its task. */
+    private static final String VECTOR_MODELS = MODELS + """
+              - id: openai/vectors
+                adapter: openai
+                family: vectors
+                processing_region: global
+                retention: 30d
+                training: no
+                max_data_class: internal
+                capabilities: [embedding]
+                price: { input: 0.13, output: 0 }
+                options: { dimensions: 1024 }
+            """;
+    private static final String VECTOR_ROUTES = ROUTES + """
+              text_embedding:
+                models: [openai/vectors]
+                timeout_seconds: 30
+                checks: input
+            """;
+    private static final String VECTOR_POLICY = POLICY.replace("[customer_chat]", "[customer_chat, text_embedding]");
     private static final ModelSpec FAKE = new ModelSpec("fake", "fake", "fake", "jp", 0, false, DataClass.SENSITIVE,
             Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(BigDecimal.ZERO, BigDecimal.ZERO));
     /** The stand-in's fallback in the dev pack (M3-12-1). */
@@ -140,14 +164,18 @@ class RegionPacksTest {
                                 above(272_000, price("0.4", "1.8", "0.04", "0.5", null)))),
                 SONNET, new ModelSpec(SONNET, "anthropic", "claude", "global", 30, false, DataClass.INTERNAL,
                         Set.of(ModelSpec.Capability.TEXT), new ModelSpec.Price(new BigDecimal("2"), new BigDecimal("10")),
-                        Set.of(ModelSpec.Payer.TENANT))));
+                        Set.of(ModelSpec.Payer.TENANT)),
+                VECTORS, new ModelSpec(VECTORS, "openai", "text-embedding", "global", 30, false, DataClass.INTERNAL,
+                        Set.of(ModelSpec.Capability.EMBEDDING), new ModelSpec.Price(new BigDecimal("0.13"), BigDecimal.ZERO))));
         assertThat(jp.options()).isEqualTo(Map.of(GPT, options, CLAUDE, Map.of("max_tokens", 1024, "thinking", "disabled"),
-                GPT_FALLBACK, options, SONNET, Map.of("max_tokens", 1024, "thinking", "between_tools")));
+                GPT_FALLBACK, options, SONNET, Map.of("max_tokens", 1024, "thinking", "between_tools"),
+                VECTORS, Map.of("dimensions", 1024)));
+        assertThat(jp.vectors()).contains(new RegionPack.Vectors(VECTORS, Duration.ofSeconds(30)));
         assertThat(jp.routes()).isEqualTo(Map.of("customer_chat", new Route(List.of(GPT, CLAUDE, GPT_FALLBACK),
                 List.of(CLAUDE, SONNET), Duration.ofSeconds(120), Duration.ofSeconds(10), CheckMode.SENTENCE,
                 Map.of(GPT, gpt, CLAUDE, claude, GPT_FALLBACK, gpt, SONNET, claude))));
-        assertThat(jp.policy()).isEqualTo(new RegionPack.Policy(Set.of("customer_chat"), RegionPack.AiDisclosure.REQUIRED,
-                ZoneId.of("Asia/Tokyo")));
+        assertThat(jp.policy()).isEqualTo(new RegionPack.Policy(Set.of("customer_chat", "text_embedding"),
+                RegionPack.AiDisclosure.REQUIRED, ZoneId.of("Asia/Tokyo")));
     }
 
     private static ModelSpec.Price price(String input, String output, String cacheRead, String cacheWrite,
@@ -173,10 +201,12 @@ class RegionPacksTest {
         Map<String, ModelSpec> jpAndFake = new HashMap<>(jp.models());
         jpAndFake.put("fake", FAKE);
         jpAndFake.put("fake/backup", FAKE_BACKUP);
+        jpAndFake.put("fake/embedding", FAKE_VECTORS);
 
         assertThat(dev.models()).isEqualTo(jpAndFake);
         assertThat(dev.options()).isEqualTo(jp.options());
         assertThat(dev.policy()).isEqualTo(jp.policy());
+        assertThat(dev.vectors()).contains(new RegionPack.Vectors("fake/embedding", jp.vectors().orElseThrow().timeout()));
         assertThat(dev.routes()).containsOnlyKeys(jp.routes().keySet());
         for (Map.Entry<String, Route> route : jp.routes().entrySet()) {
             String task = route.getKey();
@@ -244,7 +274,7 @@ class RegionPacksTest {
 
         assertThat(jp.withOnly(CLAUDE)).isEqualTo(new RegionPack("jp", jp.models(), jp.options(), Map.of("customer_chat",
                 new Route(List.of(CLAUDE), Duration.ofSeconds(120), Duration.ofSeconds(10).dividedBy(3), CheckMode.SENTENCE,
-                        Map.of(CLAUDE, claude))), jp.policy()));
+                        Map.of(CLAUDE, claude))), jp.vectors(), jp.policy()));
         assertThat(jp.withOnly(GPT_FALLBACK).routes()).isEqualTo(Map.of("customer_chat",
                 new Route(List.of(GPT_FALLBACK), Duration.ofSeconds(120), Duration.ofSeconds(10), CheckMode.SENTENCE,
                         Map.of(GPT_FALLBACK, gpt))));
@@ -323,7 +353,19 @@ class RegionPacksTest {
                 "policy:\n  tasks: []\n  ai_disclosure: not_required\n  time_zone: Asia/Tokyo\n");
 
         assertThat(pack.routes()).isEmpty();
+        assertThat(pack.vectors()).isEmpty();
         assertThat(pack.policy().tasks()).isEmpty();
+    }
+
+    /** Point 148: the task of making vectors names its model and its time, and has no route, as its model writes nothing. */
+    @Test
+    void aPackNamesTheOneModelThatMakesItsVectors() {
+        RegionPack pack = RegionPacks.parse("test", VECTOR_MODELS, VECTOR_ROUTES, VECTOR_POLICY);
+
+        assertThat(pack.vectors()).contains(new RegionPack.Vectors("openai/vectors", Duration.ofSeconds(30)));
+        assertThat(pack.routes()).containsOnlyKeys("customer_chat");
+        assertThat(pack.options()).containsEntry("openai/vectors", Map.of("dimensions", 1024));
+        assertThat(pack.withOnly("fake").vectors()).as("a pack cut down to one model that answers").isEqualTo(pack.vectors());
     }
 
     /**
@@ -438,7 +480,46 @@ class RegionPacksTest {
         String models = "regions/test/models.yaml";
         String routes = "regions/test/routes.yaml";
         String policy = "regions/test/policy.yaml";
+        String vectors = routes + ": the route of text_embedding";
+        String vectorModel = models + ": the model openai/vectors";
         return Stream.of(
+                arguments(VECTOR_MODELS, VECTOR_ROUTES, POLICY,
+                        routes + " has a route for text_embedding, which policy.yaml does not offer"),
+                arguments(VECTOR_MODELS, ROUTES, VECTOR_POLICY,
+                        routes + " has no route for text_embedding, which policy.yaml offers"),
+                arguments(VECTOR_MODELS, VECTOR_ROUTES.replace("[openai/vectors]", "[openai/vectors, fake]"), VECTOR_POLICY,
+                        vectors + " names one model, as the vectors of another cannot stand in for its own"),
+                arguments(VECTOR_MODELS, VECTOR_ROUTES.replace("[openai/vectors]", "[openai/others]"), VECTOR_POLICY,
+                        vectors + " names the model openai/others, which models.yaml does not have"),
+                arguments(VECTOR_MODELS, VECTOR_ROUTES.replace("[openai/vectors]", "[fake]"), VECTOR_POLICY,
+                        vectors + " names the model fake, which makes no vectors"),
+                arguments(VECTOR_MODELS + "    paid_by: [platform, tenant]\n", VECTOR_ROUTES, VECTOR_POLICY,
+                        vectors + " names the model openai/vectors, whose paid_by must be the platform alone"),
+                arguments(VECTOR_MODELS, VECTOR_ROUTES.replace("checks: input", "checks: sentence"), VECTOR_POLICY,
+                        vectors + ": checks must be input, as its model writes nothing, not sentence"),
+                arguments(VECTOR_MODELS, VECTOR_ROUTES.replace("timeout_seconds: 30", "timeout_seconds: 0"), VECTOR_POLICY,
+                        vectors + ": timeout_seconds must be a whole number above zero, not 0"),
+                arguments(VECTOR_MODELS, VECTOR_ROUTES + "    silence_seconds: 10\n", VECTOR_POLICY,
+                        vectors + " has the unknown field silence_seconds"),
+                arguments(VECTOR_MODELS, VECTOR_ROUTES.replace("[fake]", "[openai/vectors]"), VECTOR_POLICY,
+                        routes + ": the route of customer_chat names the model openai/vectors, which makes vectors and answers nothing"),
+                arguments(VECTOR_MODELS, VECTOR_ROUTES.replace("[fake]", "[fake]\n    choices: [openai/vectors]"), VECTOR_POLICY,
+                        routes + ": the route of customer_chat lets an application choose the model openai/vectors, which makes"
+                                + " vectors and answers nothing"),
+                arguments(VECTOR_MODELS.replace("retention: 30d\n    training: no\n    max_data_class: internal\n    capabilities: [embedding]",
+                                "retention: none\n    training: no\n    max_data_class: sensitive\n    capabilities: [embedding]"), VECTOR_ROUTES,
+                        VECTOR_POLICY, vectorModel + ": a model that makes vectors takes personal data at the most, as the audit keeps"
+                                + " no HMAC of the texts it is shown, not sensitive"),
+                arguments(VECTOR_MODELS.replace("[embedding]", "[embedding, text]"), VECTOR_ROUTES, VECTOR_POLICY,
+                        vectorModel + ": a model that makes vectors does nothing else, so embedding is its only capability"),
+                arguments(VECTOR_MODELS.replace("adapter: openai", "adapter: anthropic"), VECTOR_ROUTES, VECTOR_POLICY,
+                        vectorModel + " needs the adapter anthropic for vectors, which this engine does not have"),
+                arguments(VECTOR_MODELS.replace("    options: { dimensions: 1024 }\n", ""), VECTOR_ROUTES, VECTOR_POLICY,
+                        vectorModel + ": the adapter openai takes the option dimensions for a model that makes vectors"),
+                arguments(VECTOR_MODELS.replace("dimensions: 1024", "dimensions: 1024, reasoning_effort: none"), VECTOR_ROUTES,
+                        VECTOR_POLICY, vectorModel + ": the adapter openai takes the option dimensions for a model that makes vectors"),
+                arguments(VECTOR_MODELS.replace("dimensions: 1024", "dimensions: 3073"), VECTOR_ROUTES, VECTOR_POLICY,
+                        vectorModel + ": dimensions must be from 1 to 3072, not 3073"),
                 arguments(MODELS, ROUTES, POLICY.replace("[customer_chat]", "[]"),
                         routes + " has a route for customer_chat, which policy.yaml does not offer"),
                 arguments(MODELS, "routes: {}\n", POLICY, routes + " has no route for customer_chat, which policy.yaml offers"),

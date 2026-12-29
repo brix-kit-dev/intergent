@@ -40,14 +40,16 @@ public interface Audit {
      *       call went with an application's; no rule.
      *   <li>{@link Event#OUTPUT_BLOCKED}: all of those and the rule.
      * </ul>
+     * A call that makes vectors is about no one's message (point 148): it has no message, no prompt, and no end user nor
+     * conversation, as when a document is taken in.
      *
-     * @param requestId the request the entry belongs to, as the log lines of that request carry it, or null for a call
-     *     that no request made
+     * @param requestId the request the entry belongs to, as the log lines of that request carry it, or the job; or null for
+     *     a call that neither made
      * @param tenantId the tenant that asked
      * @param applicationId the application that asked
-     * @param endUserId the end user the call is for, the engine's own ID
-     * @param conversationId the conversation the call is for
-     * @param messageId the message the answer is written to
+     * @param endUserId the end user the call is for, the engine's own ID, or null
+     * @param conversationId the conversation the call is for, or null
+     * @param messageId the message the answer is written to, or null
      * @param task the task, such as {@code customer_chat}
      * @param event what happened
      * @param dataClass the class of the call

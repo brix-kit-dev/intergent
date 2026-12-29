@@ -309,7 +309,7 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
     }
 
     /** The options both clients share: the address, no retries, no log and nothing about this machine. */
-    private static ClientOptions.Builder options(HttpClient http, String address) {
+    static ClientOptions.Builder options(HttpClient http, String address) {
         return ClientOptions.builder()
                 .httpClient(http)
                 .baseUrl(address)
@@ -338,7 +338,7 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
         return value.matches("\\d{1,9}") ? Duration.ofSeconds(Long.parseLong(value)) : null;
     }
 
-    private static String nameIn(String id) {
+    static String nameIn(String id) {
         int slash = require(id, "the model's ID").indexOf('/');
         if (slash <= 0 || slash == id.length() - 1) {
             throw new IllegalArgumentException("A model's ID is deployment/model (blueprint 8.3), not " + id);
@@ -346,7 +346,7 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
         return id.substring(slash + 1);
     }
 
-    private static String checked(URI baseUrl) {
+    static String checked(URI baseUrl) {
         String scheme = require(baseUrl, "the API's address").getScheme();
         if (!baseUrl.isAbsolute() || !List.of("https", "http").contains(scheme.toLowerCase(Locale.ROOT))
                 || baseUrl.getHost() == null || baseUrl.getRawUserInfo() != null || baseUrl.getRawQuery() != null
@@ -358,7 +358,7 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
         return baseUrl.toString();
     }
 
-    private static String keyIn(String apiKey) {
+    static String keyIn(String apiKey) {
         if (apiKey == null || apiKey.isBlank()) {
             throw new IllegalArgumentException("The API's key is missing");
         }
@@ -716,29 +716,9 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
             };
         }
 
-        private Failed failedBy(RuntimeException failure) {
-            if (failure instanceof SseException inStream) {
-                return failed(Failed.Kind.MODEL_ERROR, "The service sent an error in the answer: " + codes(inStream), true);
-            }
-            if (failure instanceof OpenAIServiceException refused) {
-                int status = refused.statusCode();
-                return failed(kind(status, refused.code().orElse(null), refused.type().orElse(null)),
-                        "The service answered " + status + " " + codes(refused) + (status >= 300 && status < 400
-                                ? ", a redirect, which this adapter does not follow" : ""), false, status);
-            }
-            if (failure instanceof OpenAIInvalidDataException unreadable) {
-                return failed(Failed.Kind.MODEL_ERROR, "The service sent what the library cannot read: " + classes(unreadable),
-                        true);
-            }
-            if (causedBy(failure, InterruptedIOException.class)) {
-                return failed(Failed.Kind.TIMED_OUT, "No answer, or no end of it, within " + request.timeout() + ": "
-                        + classes(failure), true);
-            }
-            if (causedBy(failure, ConnectException.class) || causedBy(failure, UnknownHostException.class)
-                    || causedBy(failure, NoRouteToHostException.class)) {
-                return failed(Failed.Kind.MODEL_ERROR, "The service could not be reached: " + classes(failure), false);
-            }
-            return failed(Failed.Kind.MODEL_ERROR, "The answer broke off: " + classes(failure), true);
+        private Failed failedBy(RuntimeException thrown) {
+            Failure failure = failure(thrown, request.timeout());
+            return failed(failure.kind(), failure.reason(), failure.reached(), failure.status());
         }
 
         private Failed failed(Failed.Kind kind, String reason, boolean reached) {
@@ -779,6 +759,43 @@ public final class OpenAiModel implements ModelPort, ModelPort.KeyChecker, AutoC
         } catch (OpenAIInvalidDataException unreadable) {
             return null;
         }
+    }
+
+    /**
+     * What a request to the API came to that threw this, in the port's words.
+     *
+     * @param reason the status, the codes and the exception's classes, never the service's message
+     * @param reached whether the model may have read the request
+     * @param status the status the service answered with, when that answer is the failure, or null
+     */
+    record Failure(Failed.Kind kind, String reason, boolean reached, Integer status) {
+    }
+
+    /** @param timeout how long the request was given */
+    static Failure failure(RuntimeException thrown, Duration timeout) {
+        if (thrown instanceof SseException inStream) {
+            return new Failure(Failed.Kind.MODEL_ERROR, "The service sent an error in the answer: " + codes(inStream), true, null);
+        }
+        if (thrown instanceof OpenAIServiceException refused) {
+            int status = refused.statusCode();
+            return new Failure(kind(status, refused.code().orElse(null), refused.type().orElse(null)),
+                    "The service answered " + status + " " + codes(refused) + (status >= 300 && status < 400
+                            ? ", a redirect, which this adapter does not follow" : ""), false, status);
+        }
+        // First, as the library calls an answer unreadable too when the time ran out while it read it.
+        if (causedBy(thrown, InterruptedIOException.class)) {
+            return new Failure(Failed.Kind.TIMED_OUT, "No answer, or no end of it, within " + timeout + ": " + classes(thrown),
+                    true, null);
+        }
+        if (thrown instanceof OpenAIInvalidDataException unreadable) {
+            return new Failure(Failed.Kind.MODEL_ERROR, "The service sent what the library cannot read: " + classes(unreadable),
+                    true, null);
+        }
+        if (causedBy(thrown, ConnectException.class) || causedBy(thrown, UnknownHostException.class)
+                || causedBy(thrown, NoRouteToHostException.class)) {
+            return new Failure(Failed.Kind.MODEL_ERROR, "The service could not be reached: " + classes(thrown), false, null);
+        }
+        return new Failure(Failed.Kind.MODEL_ERROR, "The answer broke off: " + classes(thrown), true, null);
     }
 
     private static boolean causedBy(Throwable failure, Class<? extends Throwable> kind) {

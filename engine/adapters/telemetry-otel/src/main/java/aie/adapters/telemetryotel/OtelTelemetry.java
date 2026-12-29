@@ -62,8 +62,6 @@ public final class OtelTelemetry implements TelemetryPort, AutoCloseable {
     public static final String SERVICE = "aie-engine";
     private static final String TRACEPARENT = "traceparent";
     private static final AttributeKey<String> METHOD = AttributeKey.stringKey("http.request.method");
-    /** What a model call does, in OpenTelemetry's word for a call with turns of a conversation. */
-    private static final String CHAT = "chat";
     private static final AttributeKey<String> OPERATION = AttributeKey.stringKey("gen_ai.operation.name");
     private static final AttributeKey<String> MODEL = AttributeKey.stringKey("gen_ai.request.model");
     private static final AttributeKey<String> TENANT = AttributeKey.stringKey("aie.tenant_id");
@@ -219,10 +217,18 @@ public final class OtelTelemetry implements TelemetryPort, AutoCloseable {
     }
 
     @Override
-    public TelemetryPort.Span modelCall(String model, String parent) {
-        io.opentelemetry.api.trace.Span span = tracer.spanBuilder(CHAT + " " + model).setSpanKind(SpanKind.CLIENT)
-                .setParent(contextOf(parent)).setAttribute(OPERATION, CHAT).setAttribute(MODEL, model).startSpan();
+    public TelemetryPort.Span modelCall(Operation operation, String model, String parent) {
+        io.opentelemetry.api.trace.Span span = tracer.spanBuilder(name(operation) + " " + model).setSpanKind(SpanKind.CLIENT)
+                .setParent(contextOf(parent)).setAttribute(OPERATION, name(operation)).setAttribute(MODEL, model).startSpan();
         return new Current(span, span.makeCurrent());
+    }
+
+    /** What a model call does, in OpenTelemetry's words. */
+    private static String name(Operation operation) {
+        return switch (operation) {
+            case CHAT -> "chat";
+            case EMBEDDINGS -> "embeddings";
+        };
     }
 
     /** The span of a context as a traceparent header, by W3C Trace Context. */
@@ -240,7 +246,7 @@ public final class OtelTelemetry implements TelemetryPort, AutoCloseable {
 
     @Override
     public void modelCallEnded(ModelCall call) {
-        AttributesBuilder by = Attributes.builder().put(TENANT, call.tenantId()).put(TASK, call.task()).put(OPERATION, CHAT)
+        AttributesBuilder by = Attributes.builder().put(TENANT, call.tenantId()).put(TASK, call.task()).put(OPERATION, name(call.operation()))
                 .put(MODEL, call.model()).put(PAID_BY, call.paidBy()).put(ENDING, call.ending());
         if (call.errorType() != null) {
             by.put(ERROR_TYPE, call.errorType());

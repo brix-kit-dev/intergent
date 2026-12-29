@@ -2,6 +2,7 @@ package aie.app;
 
 import aie.app.EvalJudge.Format;
 import aie.app.EvalJudge.Language;
+import aie.modules.conversation.api.Answers;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -50,6 +51,8 @@ record EvalCase(String id, String task, Language language, List<String> turns, S
     /** The longest limit a case may set on an answer, in characters. */
     static final int MAX_CHARS = 100_000;
 
+    /** The tasks whose models write an answer that a case can look at. */
+    private static final Set<String> TASKS = Set.of(Answers.TASK);
     private static final Pattern TASK = Pattern.compile("[a-z][a-z0-9_]*");
     private static final Pattern NAME = Pattern.compile("[a-z0-9]+(-[a-z0-9]+)*\\.yaml");
     private static final List<String> FIELDS = List.of("turns", "data_class", "expect");
@@ -129,9 +132,9 @@ record EvalCase(String id, String task, Language language, List<String> turns, S
                 throw new IllegalArgumentException(where(path) + " is no case: a case is the file"
                         + " evals/<task>/<language>/<name>.yaml, its name in lower-case letters, digits and single -");
             }
-            if (!Models.TASKS.contains(parts[0])) {
+            if (!TASKS.contains(parts[0])) {
                 throw new IllegalArgumentException(where(path) + " is a case of the task " + parts[0]
-                        + ", which the engine does not have; it has " + Models.TASKS);
+                        + ", which the engine does not answer; it answers " + TASKS);
             }
             Language language = Arrays.stream(Language.values()).filter(each -> each.code().equals(parts[1])).findFirst()
                     .orElseThrow(() -> new IllegalArgumentException(where(path) + " is a case in the language " + parts[1]

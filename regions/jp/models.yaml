@@ -11,14 +11,15 @@
 # retention          how long the provider keeps what it is sent: none, or a number of days such as 30d
 # training           whether the provider may train on it: yes or no
 # max_data_class     the highest class it takes: public, internal, personal or sensitive
-# capabilities       text, vision, tools, structured_output, prompt_cache
+# capabilities       text, vision, tools, structured_output, prompt_cache; or embedding alone, for a model that makes vectors
 # price              US dollars per million tokens, in and out (M3-6 counts from it); cache_read and cache_write, where
 #                    the provider caches unasked: what the input it had in its cache costs, and the input it put there;
 #                    above, where the provider charges more for a long input: for a call with more than input_tokens,
 #                    what all of its tokens cost
 # options            what the adapter sends with each request, when the model needs any: for openai,
 #                    max_completion_tokens, the longest answer, and reasoning_effort (M3-11-2); for anthropic, max_tokens,
-#                    the longest answer, which it must have, and thinking: adaptive, disabled or between_tools (M3-9-3)
+#                    the longest answer, which it must have, and thinking: adaptive, disabled or between_tools (M3-9-3);
+#                    for openai's embedding models, dimensions, how many numbers a vector has, which it must have
 models:
   # OpenAI's own API (M3-11). OpenAI may process the data anywhere, and keeps what it is sent for up to 30 days to watch
   # for abuse, but does not train on it. It takes internal data at most, until a data processing agreement and the
@@ -84,3 +85,15 @@ models:
              above: { input_tokens: 272000, input: 0.40, cache_read: 0.04, cache_write: 0.50, output: 1.80 } }
     # As gpt-6-luna: no thinking, and an answer of 1024 tokens at most, which costs 0.12288 US cents.
     options: { reasoning_effort: none, max_completion_tokens: 1024 }
+  # Makes the vectors of the knowledge base's texts (point 148), of 1024 numbers each. OpenAI's own API again, so the same
+  # contract as gpt-6-luna's. OpenAI keeps what it is sent for up to 30 days and does not train on it.
+  - id: openai/text-embedding-3-large
+    adapter: openai
+    family: text-embedding
+    processing_region: global
+    retention: 30d
+    training: no
+    max_data_class: internal
+    capabilities: [embedding]
+    price: { input: 0.13, output: 0 }
+    options: { dimensions: 1024 }

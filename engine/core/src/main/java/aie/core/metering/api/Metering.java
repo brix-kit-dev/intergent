@@ -42,7 +42,7 @@ public interface Metering {
      * @param requestId the request it belongs to, as its log lines carry it, or null for a call that no request made
      * @param tenantId the tenant the call was for
      * @param applicationId the application that made it
-     * @param messageId the message its answer was written to
+     * @param messageId the message its answer was written to, or null for a call that wrote none, as of vectors (point 148)
      * @param task the task, such as {@code customer_chat}
      * @param model the model's ID in the registry
      * @param inputTokens the tokens the model was sent, as it counts them
@@ -55,10 +55,8 @@ public interface Metering {
 
         /** @throws IllegalArgumentException for a field that is missing, a count below 0 or a cost below 0 */
         public Use {
-            if (tenantId == null || applicationId == null || messageId == null || task == null || model == null || cost == null
-                    || paidBy == null) {
-                throw new IllegalArgumentException("A use names its tenant, application, message, task and model, its cost and"
-                        + " who pays");
+            if (tenantId == null || applicationId == null || task == null || model == null || cost == null || paidBy == null) {
+                throw new IllegalArgumentException("A use names its tenant, application, task and model, its cost and who pays");
             }
             if (inputTokens < 0 || outputTokens < 0 || cost.signum() < 0) {
                 throw new IllegalArgumentException("A use counts 0 tokens or more and costs 0 or more, not " + inputTokens

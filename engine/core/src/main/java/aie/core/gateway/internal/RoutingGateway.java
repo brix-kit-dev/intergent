@@ -683,7 +683,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         Result result;
         ModelPort.Result outcome;
         BigDecimal cost;
-        try (TelemetryPort.Span span = telemetry.modelCall(model, question.parent)) {
+        try (TelemetryPort.Span span = telemetry.modelCall(TelemetryPort.Operation.CHAT, model, question.parent)) {
             ModelPort.Request call = new ModelPort.Request(model, prompt.text(), shown, deadline.nextCall(),
                     () -> stopped.get() != null || request.cancellation().requested() || silence.isTooLong(), span.traceparent(),
                     key == null ? null : ModelPort.ApiKey.of(key.key().reveal()));
@@ -716,13 +716,13 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
                 }
                 result = ending(request, model, prompt, outcome, stopped.get());
                 described(span, result, outcome, cost, firstPiece.get());
-                telemetry.modelCallEnded(new TelemetryPort.ModelCall(caller.tenantId(), request.task(), model,
-                        paidBy.wireName(), ended(result).wireName(), errorType(result, outcome), took,
+                telemetry.modelCallEnded(new TelemetryPort.ModelCall(caller.tenantId(), request.task(),
+                        TelemetryPort.Operation.CHAT, model, paidBy.wireName(), ended(result).wireName(), errorType(result, outcome), took,
                         firstPiece(firstPiece.get()), result.usage().inputTokens(), result.usage().outputTokens(), cost));
             } catch (RuntimeException | Error e) {
                 span.set(ERROR_TYPE, e.getClass().getName());
-                telemetry.modelCallEnded(new TelemetryPort.ModelCall(caller.tenantId(), request.task(), model,
-                        paidBy.wireName(), Audit.Event.FAILED.wireName(), e.getClass().getName(),
+                telemetry.modelCallEnded(new TelemetryPort.ModelCall(caller.tenantId(), request.task(),
+                        TelemetryPort.Operation.CHAT, model, paidBy.wireName(), Audit.Event.FAILED.wireName(), e.getClass().getName(),
                         took == null ? since(started) : took, firstPiece(firstPiece.get()), 0, 0, BigDecimal.ZERO));
                 throw e;
             }
@@ -818,6 +818,10 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * content never goes to the log.
      */
     private void tell(Audit.Entry entry, Audit.Content content) {
+        tell(audit, entry, content);
+    }
+
+    static void tell(Audit audit, Audit.Entry entry, Audit.Content content) {
         try {
             audit.add(entry, content);
         } catch (RuntimeException e) {
@@ -837,7 +841,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * of its fields, as an audit entry of what happened does, and what happened stands; the call goes on counting with its
      * estimate (point 120).
      */
-    private static void meter(Metering.Open counting, Metering.Use use) {
+    static void meter(Metering.Open counting, Metering.Use use) {
         try {
             counting.end(use);
         } catch (RuntimeException e) {
@@ -914,7 +918,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     }
 
     /** The request ID of the calling thread's log context, which its request's log lines carry, or null outside one. */
-    private static String requestId() {
+    static String requestId() {
         return MDC.get(LogContext.REQUEST_ID);
     }
 

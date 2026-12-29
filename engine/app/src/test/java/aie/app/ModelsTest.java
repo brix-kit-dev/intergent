@@ -7,10 +7,12 @@ import static org.assertj.core.api.Assertions.tuple;
 
 import aie.adapters.modelanthropic.AnthropicModel;
 import aie.adapters.modelfake.FakeModel;
+import aie.adapters.modelopenai.OpenAiEmbeddings;
 import aie.adapters.modelopenai.OpenAiModel;
 import aie.adapters.moderationrules.RuleModeration;
 import aie.adapters.secretsenv.EnvironmentSecrets;
 import aie.adapters.telemetryotel.OtelTelemetry;
+import aie.core.gateway.api.Embeddings;
 import aie.core.gateway.api.Gateway.Blocked;
 import aie.core.gateway.api.Gateway.Checked;
 import aie.core.gateway.api.Gateway.Completed;
@@ -32,6 +34,7 @@ import aie.core.trust.api.CheckMode;
 import aie.core.trust.api.DataClass;
 import aie.core.trust.internal.TrustChecks;
 import aie.modules.conversation.api.Answers;
+import aie.ports.EmbeddingPort;
 import aie.ports.ModelPort;
 import aie.ports.SecretPort;
 import aie.ports.TelemetryPort;
@@ -53,6 +56,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -101,7 +105,7 @@ class ModelsTest {
     /** The conversation module names its task, so every region pack has to route that very name. */
     @Test
     void theEngineAsksForTheTaskTheConversationModuleNames() {
-        assertThat(Models.TASKS).containsExactly(Answers.TASK);
+        assertThat(Models.TASKS).containsExactlyInAnyOrder(Answers.TASK, Embeddings.TASK);
         assertThat(Models.ADAPTERS).containsOnlyKeys("fake", "openai", "anthropic");
         assertThat(Models.ADAPTERS.get("fake").make("fake", Map.of(), TestApi.NO_SETTINGS, TestApi.NO_SECRETS))
                 .isInstanceOf(FakeModel.class);
@@ -1220,6 +1224,44 @@ class ModelsTest {
                     .as("no key of the platform's is there to call it with").isInstanceOf(IllegalStateException.class);
             assertThat(claude.received()).hasSize(1);
         }
+    }
+
+    /**
+     * Point 148: jp's vectors come from its deployment openai, with the settings that its other models have, and the dev
+     * pack's from the stand-in, which needs none. Either way the model's use is recorded under the task.
+     */
+    @Test
+    void aPacksVectorsComeFromTheAdapterOfItsModel() throws IOException {
+        List<Metering.Use> metered = new CopyOnWriteArrayList<>();
+        Metering metering = estimate -> metered::add;
+        Embeddings.Request request = new Embeddings.Request("ten_a", "app_a", DataClass.PUBLIC, List.of("Open from nine"), null);
+        try (StandInOpenAi api = new StandInOpenAi()) {
+            Function<String, Optional<String>> given = name -> Optional.ofNullable(settings(api.baseUrl(), base64(KEY),
+                    NOWHERE, base64(CLAUDE_KEY)).get(name));
+            RegionPack jp = RegionPacks.read("jp");
+            EmbeddingPort adapter = Models.vectorAdapter(jp, given, new EnvironmentSecrets(given)).orElseThrow();
+            try (OpenAiEmbeddings closing = (OpenAiEmbeddings) adapter) {
+                Embeddings embeddings = Models.embeddings(jp, adapter, NO_AUDIT, metering, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
+                        () -> false);
+                assertThat(embeddings.space()).isEqualTo("openai/text-embedding-3-large/1024");
+                assertThat(embeddings.ceiling()).isEqualTo(DataClass.INTERNAL);
+                assertThat(embeddings.embed(request)).isInstanceOfSatisfying(Embeddings.Vectors.class,
+                        made -> assertThat(made.vectors()).singleElement().satisfies(vector -> assertThat(vector).hasSize(1024)));
+            }
+            assertThat(api.received()).singleElement().satisfies(call -> {
+                assertThat(call.path()).isEqualTo("/v1/embeddings");
+                assertThat(call.authorization()).isEqualTo("Bearer " + KEY);
+                assertThat(call.body()).contains("\"model\":\"text-embedding-3-large\"", "Open from nine");
+            });
+        }
+        EmbeddingPort fake = Models.vectorAdapter(DEV, TestApi.NO_SETTINGS, TestApi.NO_SECRETS).orElseThrow();
+        Embeddings embeddings = Models.embeddings(DEV, fake, NO_AUDIT, metering, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY, () -> false);
+        assertThat(embeddings.space()).isEqualTo("fake/embedding/1024");
+        assertThat(embeddings.embed(request)).isInstanceOf(Embeddings.Vectors.class);
+
+        assertThat(metered).extracting(Metering.Use::task, Metering.Use::model).containsExactly(
+                tuple(Embeddings.TASK, "openai/text-embedding-3-large"), tuple(Embeddings.TASK, "fake/embedding"));
+        assertThat(Models.vectorAdapter(pack("fake", "fake", Map.of(), "fake"), TestApi.NO_SETTINGS, TestApi.NO_SECRETS)).isEmpty();
     }
 
     /** The gateway's receipt for "Hello", as a request for it needs (M3-4-1). */

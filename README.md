@@ -761,7 +761,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 
 | 表 | 内容 | 现在 |
 | --- | --- | --- |
-| 注册表 | 模型号 → 适配器和合同属性；网关用到其中的最高数据等级 | jp 有 `openai/gpt-6-luna` 和它的两个备用 `anthropic/claude-haiku-5-5`、`openai/gpt-5.6-luna`，最高都收 `internal`；dev 再加上 `fake` 和 `fake/backup`，收得了 `sensitive` |
+| 注册表 | 模型号 → 适配器和合同属性；网关用到其中的最高数据等级 | jp 有 `openai/gpt-6-luna` 和它的两个备用 `anthropic/claude-haiku-5-5`、`openai/gpt-5.6-luna`，最高都收 `internal`；dev 再加上 `fake` 和 `fake/backup`，收得了 `sensitive`。算向量的见“算向量” |
 | 路由表 | 任务 → 模型号列表、超时和检查方式，列表顺序就是优先级，第一个以后的是备用 | `customer_chat`：jp 先到 `openai/gpt-6-luna`，再到 `anthropic/claude-haiku-5-5`，最后到 `openai/gpt-5.6-luna`；dev 先到 `fake`，再到 `fake/backup`；一个回答最多 2 分钟，按句检查 |
 
 - **超时：** 路由配的超时管整个回答（M3-12-1）：从第一次调用开始算，重试、重试前的等待和换备用都在这段时间里（M3-12-2）。每次调用都带上剩下的时间（`A-9` 的一部分），第一次调用就是路由配的整段时间。路由的超时必须大于零，至少要有一个模型，同一个模型不能写两次。
@@ -813,6 +813,16 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 - **启动时就检查：** 两张表来自区域包，api 角色在打开数据库连接池之前就读出来并检查，见下面的“区域包”。连接池打开后再构造网关，因为网关要问连接池当前线程在不在事务里，还要从数据库读应用的密钥（第 53-5-3-3-2 点）。
 - **检查的位置：** 输入检查在存问题之前，也就在选模型之前（`checkInput`）；模型写的每一段都先经过这次回答的输出检查，按路由的检查方式攒着、查过、遮盖后才交给调用方（M3-4-3）。两种检查都是信任层的，见下面的“信任层”。
 
+**算向量（第 148 点）：** 找意思相近的文档要靠向量，向量也由模型来算，所以也经网关：`aie.core.gateway.api.Embeddings`。一次最多 128 段文字，一段一个向量，要么全给，要么一个不给。现在还没有谁调它，入库从第 148 点的第二部分起用，检索从第 149 点起用。
+
+- **任务：** `text_embedding`。路由表里它只写一个模型、时限和 `checks: input`，没有提示词，也没有备用：别的模型算的向量在另一个向量空间里，不能混着比（蓝图 8.8）。jp 用 `openai/text-embedding-3-large`，1024 维；dev 用模拟模型 `fake/embedding`，按相邻两个字数数，不懂意思，也不花钱。
+- **向量空间：** `space()` 是模型号加维数，如 `openai/text-embedding-3-large/1024`。向量和它一起存，换模型时新旧分得开。
+- **和别的调用一样要过的：** 先看租户的预算，再一段一段遮盖个人信息（同一段文字，不管和谁一起算，向量都一样），记下审计以后才调用，用量、span 和指标照记。不在事务里调（`A-14`）。
+- **和别的调用不一样的：** 不查提示词注入，因为算向量的模型不听指令；等级用宿主给文档定的，遮盖时找到了电话也不升级（ADR-0006）；总是平台付钱，应用放了自己的模型密钥也一样。
+- **算不出来时：** 分三种告诉调用方，由它决定怎么办：预算用完了（`OVER_BUDGET`）、模型失败或熔断开着（`FAILED`）、模型不收这些文字（`REJECTED`，再试也一样）。调用方给的时间已经用完时，也是 `FAILED`，不去调。网关只调一次，不重试：入库的作业自己会过一会儿再来，访客的问题等不了第二次。
+- **熔断：** 这个模型在本实例上有自己的熔断，规则和别的模型一样。
+- **适配器：** `OpenAiEmbeddings` 和 `OpenAiModel` 用同一个库、同一套规矩：不重试、不转向、报错只带状态和代码。厂商没给用量时按估算记，估算只高不低。少一个向量、多一个、长度不对、全是零，都算失败。只有 400、413、422 算这些文字的错；模型名不对（404）之类是模型这边的错，算失败，修好以后再来就行。
+
 **区域包（M3-1）：** 两张表和一份策略写在仓库根目录的 `regions/<区域>/` 里，`DEPLOY_REGION` 选用哪个（蓝图 12.2）。现在有两个：
 
 - **jp（M3-11-2）：** jp 单元上线的样子。`customer_chat` 先路由到 `openai/gpt-6-luna`（M3-11 第 3 项），它失败时换到第一备用 `anthropic/claude-haiku-5-5`（M3-9-3），再失败换到第二备用 `openai/gpt-5.6-luna`（M3-12-1）：
@@ -828,26 +838,29 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
   - **第二备用 `openai/gpt-5.6-luna`（M3-12-1）：** 同一个 OpenAI 账号、同一个部署里上一代的 luna。合同属性、`options` 和提示词都和 gpt-6-luna 一样；每百万词元输入 0.20、输出 1.20 美元，一次回答最多花 0.12288 美分。只在 gpt-6-luna 和 Claude 都失败时才用，平时不花钱。它和 gpt-6-luna 同在 OpenAI，OpenAI 整个出问题时它也跟着出问题，那时靠 Claude。
   - **应用能选的型号（第 53-7-1 点，ADR-0002 决定 8）：** 路由的 `choices` 是 `anthropic/claude-haiku-5-5` 和 `anthropic/claude-sonnet-5-5`，给放了自己 Anthropic 密钥的应用选，怎么选见[接口约定](#接口约定)里的“应用选型号”。
     - `claude-sonnet-5-5` 只收应用自己的密钥（`paid_by: [tenant]`），平台自己的路由不用它。合同属性和提示词同 Haiku；每百万词元输入 2、输出 10 美元；`max_tokens: 1024`，一次回答最多花 1.024 美分；`thinking: between_tools`，它不收 `disabled`，这是最少的一档，没有工具时就是不先想再答。
+  - **算向量的 `openai/text-embedding-3-large`（第 148 点）：** 同一个 OpenAI 账号，合同属性和 gpt-6-luna 一样，最高收 `internal`。每百万词元 0.13 美元，只有输入。`dimensions: 1024`，一个向量 1024 个数。
   - **后果：** 在 jp，一句话里有电话、邮箱或卡号时，这次调用至少是 `personal`（见“信任层”的遮盖），jp 的模型都收不了，回 422 `no_eligible_model`：什么都不存，会话的等级也不升，换一句不带个人信息的照常回答。签了数据处理协议、P-1 也允许以后，把它放宽到 `personal`。原来想的另一条路，是经 Bedrock 和 Vertex 接在日本处理的模型；2026-12-07 定下不接它们，所以 jp 的模型都是 `global`。
-- **dev（M3-11-2）：** 给测试和开发环境用。和 jp 一样，只是多登记两个模拟模型 `fake` 和 `fake/backup`，路由先到 `fake`，再到备用 `fake/backup`（M3-12-1），所以不用模型密钥，也不花钱。`RegionPacksTest` 查着两边一致：模型和合同、`options`、策略、路由的任务、时限、检查方式和应用能选的型号都和 jp 一样，只有路由到的模型和提示词不同。jp 改了，dev 要跟着改。
+- **dev（M3-11-2）：** 给测试和开发环境用。和 jp 一样，只是多登记三个模拟模型：路由先到 `fake`，再到备用 `fake/backup`（M3-12-1），向量由 `fake/embedding` 算（第 148 点），所以不用模型密钥，也不花钱。`RegionPacksTest` 查着两边一致：模型和合同、`options`、策略、路由的任务、时限、检查方式和应用能选的型号都和 jp 一样，只有路由到的模型和提示词不同。jp 改了，dev 要跟着改。
 
 - **文件：**
   - `models.yaml` 是注册表。每个模型可以写 `paid_by`（第 53 点）：谁的密钥能调它，`platform` 是平台的，`tenant` 是应用自己放的，可以两个都写；不写就只收平台的。每个模型写明 `id`（部署/模型）、`adapter`、`family`（取哪套提示词，M3-2 用）、`processing_region`（在哪里处理数据）、`retention`（厂商保留多久：`none` 或天数如 `30d`）、`training`（厂商能不能拿来训练）、`max_data_class`（最高收哪一级数据）、`capabilities`、`price`（每百万词元多少美元，进和出，M3-6 计量用；长的输入更贵的，再写 `above`，第 121 点；厂商自己缓存输入的，再写 `cache_read` 和 `cache_write`，第 137 点），还可以写 `options`（适配器每次请求带上的参数，M3-11-2）。
   - `routes.yaml` 是路由表。每个任务写明 `models`（第一个是首选，后面的按顺序是备用，M3-12-1；同一个模型只写一次）、`choices`（放了自己密钥的应用能选哪些型号，第 53-7-1 点；可以不写，不写就没得选）、`timeout_seconds`（一个回答最长多久，换备用也算在里面，`A-9`）、`silence_seconds`（一个模型最多连续多久不出字，见“网关”的不出字就换，第 84 点）、`checks`（`sentence` 按句、`full` 全文、`input` 只查输入，见“信任层”的输出检查）和 `prompts`（见下面的“提示词”）。
+    - 算向量的任务 `text_embedding` 只写 `models`（一个）、`timeout_seconds` 和 `checks`（只能是 `input`）（第 148 点）。
   - `policy.yaml` 是这个区域的策略（M3-4-4）：`tasks` 列出它开放的任务，`ai_disclosure` 写回答要不要标明是 AI 写的（`required` 或 `not_required`），见“信任层”的地区门禁；`time_zone` 是这个区域的时区，每月的预算从这里的每月 1 日 0 点重新算（M3-6-2），见“计量”里的预算。jp 写 `Asia/Tokyo`。
 - **打进 jar：** 构建时把 `regions/` 整个复制进 `engine.jar`，`DEPLOY_REGION` 只能从里面选一个，不能改里面的内容。范围由区域包定（`R-2`，ADR-0002）：租户和运维以后设的任何东西都加不了模型、调不高合同属性；租户只能给 `paid_by` 写了 `tenant` 的模型放自己的密钥。区域名只能是小写字母、数字和 `-`，所以指不到包外面的文件。
 - **检查（`R-4`）：** 下面任何一条不满足，`api` 拒绝启动，并写明文件和是哪个模型、哪个任务。`RegionPacksTest` 在 CI 里用同样的检查读仓库里的每个区域包。
   - 每个字段都要写（模型的 `options`、`paid_by` 和路由的 `choices` 除外），也不能多写，写错名字的字段不会被悄悄忽略；同一个键写两次也拒绝。
-  - 合同属性要配得上数据等级（蓝图 7.3）：收 `internal` 及以上的，厂商不能拿来训练；收 `sensitive` 的，`retention` 必须是 `none`。
+  - 合同属性要配得上数据等级（蓝图 7.3）：收 `internal` 及以上的，厂商不能拿来训练；收 `sensitive` 的，`retention` 必须是 `none`。算向量的模型最高只能写 `personal`（第 148 点）：`sensitive` 的调用要在审计里记 HMAC，向量没有回答可记。
   - 每个模型的适配器引擎都有（现在有 `fake`、`openai` 和 `anthropic`），模型号不重复。
   - `options` 只能写适配器认的键和值：`fake` 什么都不认；`openai` 只认 `max_completion_tokens`（1 以上的整数）和 `reasoning_effort`（库知道的那几种）（M3-11-2）；`anthropic` 只认 `max_tokens`（1 以上的整数，必须写，因为接口要求每个请求都带）和 `thinking`（`adaptive`、`disabled` 或 `between_tools`）（M3-9-3）。
+  - 算向量的模型（第 148 点）能力只能写 `embedding`，适配器有 `fake` 和 `openai`；`openai` 的 `options` 必须写 `dimensions`（1 到 16000），也只能写它；`paid_by` 不写，因为向量总是平台付钱。它只能给 `text_embedding` 用，别的任务的路由和 `choices` 不能写它。
   - `openai` 和 `anthropic` 的模型号要写成“部署/模型”，部署名只能是小写字母、数字和 `-`，因为它的设置按部署名命名，这样两个部署不会用到同一组设置（M3-11-2）。
   - `paid_by` 写成列表，只能有 `platform` 和 `tenant`，不重复，不能是空的（第 53 点）。路由里的模型要收平台的密钥，因为路由是平台自己的回答。
   - 同一个适配器里，`paid_by` 写了 `tenant` 的模型都要在同一个部署里，因为应用的密钥只在一个部署的地址上查（53-4-2-1）。
   - 路由只能引用 `models.yaml` 里的模型，同一个模型只能写一次：后面的是按顺序换的备用（M3-12-1），在同一个模型上重试由网关自己做（M3-12-2）；每个任务都要写检查方式，没写就不是一条完整的路由（`A-15`）；超时要大于零；不出字的时限至少 5 秒，而且要短到前面的模型都不出字时，超时里还轮得到每个模型，也就是（模型的个数 + 2）× 时限不超过超时。有 `choices` 的，模型的个数取路由的模型数和应用最多能选的个数（3 个，不超过 `choices` 的个数）里大的那个（第 53-7-2 点）。
   - `choices` 只能写 `models.yaml` 里 `paid_by` 写了 `tenant` 的模型，不重复，不能是空的（第 53-7-1 点）。它们在不在路由的 `models` 里都行。
   - 路由里和 `choices` 里每个模型的系列都有提示词，不多也不少；提示词的版本号是这个任务、这个系列的，jar 里有它的文字（M3-2）。
-  - 策略开放的任务都是引擎有的任务（现在只有 `customer_chat`），不重复；路由的任务正好是开放的任务，不多也不少：开放了却没有路由，答不了；有路由却没开放，永远不会被用到（M3-4-4）。M3-1 原来的“引擎要用的每个任务都有路由”换成了这一条，否则门禁永远拦不了什么。
+  - 策略开放的任务都是引擎有的任务（现在有 `customer_chat` 和 `text_embedding`），不重复；路由的任务正好是开放的任务，不多也不少：开放了却没有路由，答不了；有路由却没开放，永远不会被用到（M3-4-4）。M3-1 原来的“引擎要用的每个任务都有路由”换成了这一条，否则门禁永远拦不了什么。
   - `ai_disclosure` 只能是 `required` 或 `not_required`。
   - `time_zone` 要写 tz 数据库里的时区名，比如 `Asia/Tokyo`，也认 `UTC`；`Tokyo`、`JST` 这样的写法拒绝（M3-6-2）。
   - 区域包可以什么都不开放：`tasks: []`，也就没有路由。这样的单元照常启动，只是发消息都被门禁拒绝。
@@ -942,7 +955,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 - **拦什么：** 现在要用任务的只有发消息（`customer_chat`）。不开放时回 403 `forbidden`（M3-4 第 4 项），`detail` 是 `This deployment does not offer the task customer_chat`。`A-5` 不许代码里出现 region 这个词，所以写的是“这个部署”。
 - **什么都不做：** 门禁拦下的请求不读应用的默认等级，不检查输入，不存任何东西，流式请求在流开始前就回答；带同一个 `Idempotency-Key` 重发的、以前流过的回答也不再发出。
 - **先后：** 没带密钥的照旧是 401；浏览器令牌碰别人的会话照旧是 404；请求本身写错了照旧是 400。这些都在门禁之前。
-- **jp 和 dev 现在：** 都开放 `customer_chat`，所以不会出现这个 403。要等引擎有了更多任务、或者某个区域包不开放它，门禁才会拦。
+- **jp 和 dev 现在：** 都开放 `customer_chat` 和 `text_embedding`，所以不会出现这个 403。要等引擎有了更多任务、或者某个区域包不开放它，门禁才会拦。
 - **`ai_disclosure`：** 只写在策略里，启动时检查写法，引擎还不按它做任何事；等有接口要用它时再做。jp 和 dev 写的都是 `required`，等平台方案（P-1）的合规结论出来再定。
 
 **审计（M3-5-1，蓝图 9.4）：** 网关经信任层的 `Audit` 记下每次模型调用前后发生的事，记在 `trust_audit_records` 里，只追加。
@@ -955,7 +968,8 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 | `output_blocked` | 输出检查拦下了回答 | 和 `model_called` 一样，再加规则名 |
 
 - **每条都有：** 记录号（`aud_` 开头）、时间（数据库的）、请求号、租户、应用、终端用户、会话、任务。会话号的列叫 `conv_id`，不叫 `conversation_id`：`A-4` 的文本检查不许一个模块的 SQL 里出现别的模块前缀开头的词，会话模块的前缀正好是 `conversation_`。
-- **请求号：** 取自记录时线程的日志上下文，和这次请求的日志行、回答里的 `Request-Id` 是同一个号，所以从一条记录能找到请求的日志。回答在自己的线程上生成，也带着提问那次请求的号（第 38 点）。没有请求的调用（以后的后台作业）请求号为空。
+- **请求号：** 取自记录时线程的日志上下文，和这次请求的日志行、回答里的 `Request-Id` 是同一个号，所以从一条记录能找到请求的日志。回答在自己的线程上生成，也带着提问那次请求的号（第 38 点）。后台作业的调用没有请求，这里记作业号（`job_` 开头，第 148 点）。
+- **算向量的调用（第 148 点）：** 和谁的消息都没有关系，所以没有消息号和提示词；入库时算的，也没有终端用户和会话。表的约束只许消息号和提示词一起空、终端用户和会话一起空；没有会话的，必须有请求号或作业号，不然查不到是为什么调的。
 - **谁：** 只记引擎自己的 `end_user_id`，不记宿主给的外部标识（蓝图 7.5）。终端用户被删除后，这个号对不上任何人，审计照样只追加。
 - **谁付钱（第 53-5-3-1 点，蓝图 9.4）：** 调用用的是应用自己放的模型密钥时，`model_called` 和结束的那条都记这把密钥的编号（`model_key_id`，`mkey_` 开头），不记密钥本身，这时是租户付钱；没有编号就是平台的密钥，平台付钱。
   - `input_blocked` 没调模型，表的约束不许它带编号。
@@ -989,7 +1003,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 计量 `aie.core.metering` 记下每次模型调用用了多少、花了多少钱（蓝图 7.4，M3-6）。网关调用它，它不调用网关。
 
 - **公开接口：** `aie.core.metering.api.Metering`：调模型之前 `begin(估算)`，调用结束时对它给的 `Open` 说 `end(用量)`。网关建好时必须给它，没有不计量的网关。
-- **记在哪里：** 表 `metering_usage`，每次模型调用一行：租户、应用、回答的消息号、请求号（和日志、回答头里的 `Request-Id` 是同一个）、任务、模型、输入和输出的词元数、费用、谁付钱，还有调用开始的时间（按数据库的钟）。不记原文。
+- **记在哪里：** 表 `metering_usage`，每次模型调用一行：租户、应用、回答的消息号（算向量的没有，第 148 点）、请求号（和日志、回答头里的 `Request-Id` 是同一个，后台作业的调用记作业号）、任务、模型、输入和输出的词元数、费用、谁付钱，还有调用开始的时间（按数据库的钟）。不记原文。
 - **调用之前先记一笔估算（第 120 点）：** 调模型之前，网关先在表 `metering_open_calls` 记一行：和用量一样的字段，输入的词元数是估算（适配器的 `ModelPort.estimatedInput`），输出算 0。调用结束时，一条 SQL 里删掉这一行，把实际的用量记进 `metering_usage`，编号和开始的时间不变。预算和 `GET /v1/usage` 把两张表加在一起，一次调用只在其中一张里，所以不会算两次。
   - **算在哪个时段：** 调用开始的那个小时、那个月，结束前后都一样。所以一段接一段地读，每次调用正好算到一次；只是一段刚过去时，里面还没结束的调用是估算，结束后数会变。
   - **为什么：** 以前只在调用结束时记。进程被杀，或者那时数据库写不进去，这次用量就不进账，预算也不知道。现在它留着估算，一直算在里面。做法照[亚马逊的多租户配额](https://aws.amazon.com/builders-library/fairness-in-multi-tenant-systems/)：先按最便宜的请求扣，做完再按实际的补扣。
@@ -1042,7 +1056,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 
 **题目（M3-13-1）：** 每道题是仓库根目录下的一个文件 `evals/<任务>/<语言>/<题名>.yaml`。题号是去掉 `.yaml` 的路径，题目按题号排序。现在有哪些题，见下面的“第一批题”。
 
-- **路径：** 任务要是引擎有的任务（现在只有 `customer_chat`）。语言是客户说话用的语言，现在可以是 `ja` 或 `en`，每个回答都要用它。题名只用小写字母、数字和单个 `-`。`evals/` 下面只能放题目，别的文件都算错。
+- **路径：** 任务要是引擎有的任务，而且有回答可评（现在只有 `customer_chat`）。语言是客户说话用的语言，现在可以是 `ja` 或 `en`，每个回答都要用它。题名只用小写字母、数字和单个 `-`。`evals/` 下面只能放题目，别的文件都算错。
 - **`turns`：** 客户依次说的话，1 到 10 句。每句都要是一条消息能收的文字：不空、不含 NUL、最多 32000 字。前一句的回答回来了，才问下一句。
 - **`data_class`：** 可以不写。写了，每句都声明这个等级；不写就用应用的默认等级。
 - **`expect`：** 可以不写，不写就只要求回答完成。
@@ -1363,8 +1377,8 @@ ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_K
 - **多长：** span 从请求进来开始，请求结束时结束，流式回答到流结束为止。
 - **错误页和被切断的连接：** 它们是在请求的 span 结束以后才记日志的，所以追踪号存在请求属性里带过去，那两行也带着同一个追踪号，不再新开 span。
 - **送到哪里：** 设了 `OTEL_EXPORTER_OTLP_ENDPOINT`（OpenTelemetry 自己的变量），span 就按 OTLP over HTTP 分批送到这个地址下的 `/v1/traces`，比如 `http://127.0.0.1:4318`；不设就不往外送，span 只在进程里生成，给日志一个追踪号。用 JDK 自带的 HTTP 客户端发送，不引入 OkHttp。`api` 停止时先把还没送出去的那批送完。
-- **模型调用的 span（M3-7-3-2）：** 网关每调用一次模型，就开一个 span，它是提问那个请求的 span 的子 span；重试或换了备用时，每次调用一个（M3-12-1、M3-12-2）。回答在自己的线程里写也一样：网关检查提问时，它给的凭证记下当时的 span，也就是请求的；调用模型时，span 接在它下面。名字是 `chat` 加模型的号，比如 `chat fake`，按 OpenTelemetry 生成式 AI 的约定是客户端 span。属性只有元数据：
-  - **调用的是什么：** `gen_ai.operation.name`（`chat`）、`gen_ai.request.model`（模型的号）、`aie.task`（任务）、`aie.prompt`（提示词版本，比如 `customer_chat/fake/v1`）、`aie.data_class`（这次调用的等级）、`aie.paid_by`（谁付钱：`platform` 或 `tenant`，和计量的一样，第 53-5-3-1 点；不写密钥，也不写它的编号）。
+- **模型调用的 span（M3-7-3-2）：** 网关每调用一次模型，就开一个 span，它是提问那个请求的 span 的子 span；重试或换了备用时，每次调用一个（M3-12-1、M3-12-2）。回答在自己的线程里写也一样：网关检查提问时，它给的凭证记下当时的 span，也就是请求的；调用模型时，span 接在它下面。名字是 `chat` 加模型的号，比如 `chat fake`，算向量的是 `embeddings` 加模型的号（第 148 点），按 OpenTelemetry 生成式 AI 的约定是客户端 span。属性只有元数据：
+  - **调用的是什么：** `gen_ai.operation.name`（`chat` 或 `embeddings`）、`gen_ai.request.model`（模型的号）、`aie.task`（任务）、`aie.prompt`（提示词版本，比如 `customer_chat/fake/v1`）、`aie.data_class`（这次调用的等级）、`aie.paid_by`（谁付钱：`platform` 或 `tenant`，和计量的一样，第 53-5-3-1 点；不写密钥，也不写它的编号）。
   - **怎么结束的：** `aie.ending`，用审计的叫法：`completed`、`cancelled`、`failed`、`output_blocked`。失败时 `error.type` 写失败的类别，比如 `timed_out`，不写原因，因为原因可能引用给模型的话。调用中抛了异常时，`error.type` 写异常的类名，不写说明。
   - **用了多少：** `gen_ai.usage.input_tokens`、`gen_ai.usage.output_tokens`（词元数），`aie.cost_usd`（美元，精确值，至少 6 位小数，和 `/v1/usage` 的写法一样）。
   - **多快：** `aie.time_to_first_piece_ms` 是从开始调用到模型送来第一段的毫秒数，没送来就没有这一项。总时长就是 span 自己的起止：从问模型之前开始，到知道回答怎么结束为止，不含之前之后写审计和计量。
@@ -1373,7 +1387,7 @@ ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_K
 **指标（M3-7-4，蓝图 13.1）：** 网关每调用完一次模型（M3-7-4-1），接口层每处理完一个请求（M3-7-4-2），都记进下面的指标，经同一个端口 `aie.ports.TelemetryPort`；接口层经核心层的 `Tracing`。先定义指标，不承诺服务等级；告警、看板不在 M3-7 里。
 
 - **送到哪里：** 和追踪同一个收集器：设了 `OTEL_EXPORTER_OTLP_ENDPOINT`，就按 OTLP over HTTP 送到它下面的 `/v1/metrics`，每 60 秒一次，`api` 停止时再送一次；不设就不往外送。
-- **模型调用的指标按什么分：** 每个都按租户 `aie.tenant_id`、任务 `aie.task`、模型 `gen_ai.request.model`、谁付钱 `aie.paid_by`（`platform` 或 `tenant`，第 53-5-3-1 点）、结束方式 `aie.ending`（审计的叫法：`completed`、`cancelled`、`failed`、`output_blocked`）分开，失败的还有 `error.type`（失败类别，比如 `timed_out`），另外都带 `gen_ai.operation.name`（`chat`）。按租户分是 M3-7 的决定 4；租户多到几千个时，再改成只按任务和模型分，按租户的数从计量表查。
+- **模型调用的指标按什么分：** 每个都按租户 `aie.tenant_id`、任务 `aie.task`、模型 `gen_ai.request.model`、谁付钱 `aie.paid_by`（`platform` 或 `tenant`，第 53-5-3-1 点）、结束方式 `aie.ending`（审计的叫法：`completed`、`cancelled`、`failed`、`output_blocked`）分开，失败的还有 `error.type`（失败类别，比如 `timed_out`），另外都带 `gen_ai.operation.name`（`chat` 或 `embeddings`）。按租户分是 M3-7 的决定 4；租户多到几千个时，再改成只按任务和模型分，按租户的数从计量表查。
 - **请求的指标按什么分（M3-7-4-2）：** 按方法 `http.request.method`、路由模板 `http.route`（不带具体的号）和状态码 `http.response.status_code` 分。
   - **失败的请求：** 异常一直抛出过滤器时还没有状态码（由错误页定），就不写状态码，改写 `error.type`，即异常的类名。错误页那一次分派不另算。
   - **没有路由的请求：** 比如在过滤器里就被拒绝的，没有 `http.route`。

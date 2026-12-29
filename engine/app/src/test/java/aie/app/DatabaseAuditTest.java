@@ -59,8 +59,8 @@ class DatabaseAuditTest {
     private static final String MODEL_KEY = "mkey_01KCV3T5ZJ8Q9M4N2B7XWD6HRA";
     /** The columns of an entry, as one line, in the order they were added. */
     private static final String ENTRIES = """
-            SELECT concat_ws(' ', tenant_id, coalesce(request_id, '-'), application_id, end_user_id, conv_id,
-                coalesce(message_id, '-'), task, event, coalesce(data_class, '-'), coalesce(model, '-'), coalesce(prompt, '-'),
+            SELECT concat_ws(' ', tenant_id, coalesce(request_id, '-'), application_id, coalesce(end_user_id, '-'),
+                coalesce(conv_id, '-'), coalesce(message_id, '-'), task, event, coalesce(data_class, '-'), coalesce(model, '-'), coalesce(prompt, '-'),
                 coalesce(rule, '-'), coalesce(model_key_id, '-'))
             FROM engine.trust_audit_records ORDER BY created_at, record_id
             """;
@@ -98,6 +98,12 @@ class DatabaseAuditTest {
     private static Entry call(Event event, String rule) {
         return new Entry("req_1", TENANT, "app_a", "eu_a", "conv_a", "msg_a", "customer_chat", event, DataClass.PERSONAL, "fake",
                 "customer_chat/fake/v1", rule, null);
+    }
+
+    /** An entry of a call that makes vectors, which is about no one's message (point 148). */
+    private static Entry vectors(Event event) {
+        return new Entry("job_1", TENANT, "app_a", null, null, null, "text_embedding", event, DataClass.PUBLIC, "fake/embedding",
+                null, null, null);
     }
 
     /** An entry of a text the input check blocked. */
@@ -145,6 +151,24 @@ class DatabaseAuditTest {
     }
 
     /**
+     * Point 148: a call that makes vectors has no end user, conversation, message or prompt, and its job's ID as its request.
+     * So may a blocked input be of a host's own request, in no conversation.
+     */
+    @Test
+    void anEntryOfVectorsNamesNoOneAndNoMessage() throws SQLException {
+        audit.add(vectors(Event.MODEL_CALLED));
+        audit.add(vectors(Event.COMPLETED));
+        audit.add(vectors(Event.FAILED));
+        audit.add(with(with(blocked(), "end user", null), "conversation", null));
+
+        assertThat(TestDatabase.firstColumn(DATABASE, ENTRIES)).containsExactly(
+                "ten_a job_1 app_a - - - text_embedding model_called public fake/embedding - - -",
+                "ten_a job_1 app_a - - - text_embedding completed public fake/embedding - - -",
+                "ten_a job_1 app_a - - - text_embedding failed public fake/embedding - - -",
+                "ten_a req_2 app_a - - - customer_chat input_blocked - - - instruction_override -");
+    }
+
+    /**
      * The table refuses an entry whose fields do not fit its event: a blocked input names its rule and nothing of a call,
      * a call names its message, class, model and prompt, and only a blocked output names a rule as well. Who asked and
      * the task are never missing. A blocked input called no model, so it names no model key either (point 53-5-3-1). An
@@ -173,6 +197,14 @@ class DatabaseAuditTest {
                 Map.entry("an entry without its application", with(called, "application", null)),
                 Map.entry("an entry without its end user", with(called, "end user", null)),
                 Map.entry("an entry without its conversation", with(called, "conversation", null)),
+                Map.entry("vectors with a message", with(vectors(Event.COMPLETED), "message", "msg_a")),
+                Map.entry("vectors with a prompt", with(vectors(Event.COMPLETED), "prompt", "customer_chat/fake/v1")),
+                Map.entry("vectors with an end user but no conversation", with(vectors(Event.COMPLETED), "end user", "eu_a")),
+                Map.entry("vectors that neither a conversation nor a job asked for", with(vectors(Event.COMPLETED), "request", null)),
+                Map.entry("a blocked input that neither a conversation nor a request had",
+                        with(with(with(input, "end user", null), "conversation", null), "request", null)),
+                Map.entry("vectors without their class", with(vectors(Event.COMPLETED), "class", null)),
+                Map.entry("vectors with a rule", with(vectors(Event.COMPLETED), "rule", "prompt_leak")),
                 Map.entry("an entry without its task", with(called, "task", null)),
                 Map.entry("a call with a model key that is an API key's ID", with(called, "model key", "key_01KCV3T5ZJ8Q9M4N2B7XWD6HRA")),
                 Map.entry("a call with a model key ID too short", with(called, "model key", "mkey_01KCV3T5ZJ8Q9M4N2B7XWD6HR")),
@@ -604,7 +636,7 @@ class DatabaseAuditTest {
 
     /** The entry with one field set to this value, so that a test can make an entry that does not fit. */
     private static Entry with(Entry entry, String field, String value) {
-        return new Entry(entry.requestId(), entry.tenantId(),
+        return new Entry(field.equals("request") ? value : entry.requestId(), entry.tenantId(),
                 field.equals("application") ? value : entry.applicationId(),
                 field.equals("end user") ? value : entry.endUserId(),
                 field.equals("conversation") ? value : entry.conversationId(),

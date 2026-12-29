@@ -122,7 +122,9 @@ class EvalCaseTest {
         assertThat(refused("customer_chat/ja/a_b.yaml", TURN)).isEqualTo("evals/customer_chat/ja/a_b.yaml" + rule);
         assertThat(refused("Customer-Chat/ja/a.yaml", TURN)).isEqualTo("evals/Customer-Chat/ja/a.yaml" + rule);
         assertThat(refused("vision_forensics/ja/a.yaml", TURN)).isEqualTo("evals/vision_forensics/ja/a.yaml is a case of"
-                + " the task vision_forensics, which the engine does not have; it has [customer_chat]");
+                + " the task vision_forensics, which the engine does not answer; it answers [customer_chat]");
+        assertThat(refused("text_embedding/ja/a.yaml", TURN)).as("its model writes nothing (point 148)")
+                .contains("which the engine does not answer");
         assertThat(refused("customer_chat/zh/a.yaml", TURN)).isEqualTo("evals/customer_chat/zh/a.yaml is a case in the"
                 + " language zh, which a case cannot be in; it can be in [ja, en]");
     }

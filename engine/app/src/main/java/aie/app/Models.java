@@ -1,13 +1,17 @@
 package aie.app;
 
 import aie.adapters.modelanthropic.AnthropicModel;
+import aie.adapters.modelfake.FakeEmbeddings;
 import aie.adapters.modelfake.FakeModel;
+import aie.adapters.modelopenai.OpenAiEmbeddings;
 import aie.adapters.modelopenai.OpenAiModel;
 import aie.adapters.moderationrules.RuleModeration;
 import aie.adapters.redactionrules.RuleRedaction;
 import aie.adapters.secretsenv.EnvironmentSecrets;
+import aie.core.gateway.api.Embeddings;
 import aie.core.gateway.api.Gateway;
 import aie.core.gateway.api.ModelSpec;
+import aie.core.gateway.internal.RoutedEmbeddings;
 import aie.core.gateway.internal.RoutingGateway;
 import aie.core.metering.api.Budgets;
 import aie.core.metering.api.Metering;
@@ -15,6 +19,7 @@ import aie.core.trust.api.Audit;
 import aie.core.trust.api.Checks;
 import aie.core.trust.internal.TrustChecks;
 import aie.modules.conversation.api.Answers;
+import aie.ports.EmbeddingPort;
 import aie.ports.ModelPort;
 import aie.ports.SecretPort;
 import aie.ports.TelemetryPort;
@@ -29,6 +34,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.regex.Matcher;
@@ -47,8 +53,10 @@ final class Models {
     /** The adapters by the name a region pack's models give. */
     static final Map<String, Adapter> ADAPTERS = Map.of("fake", new Fake(), "openai", new OpenAi(), "anthropic",
             new Anthropic());
+    /** Those of the models that make vectors, by the same names (point 148). */
+    static final Map<String, VectorAdapter> VECTOR_ADAPTERS = Map.of("fake", new FakeVectors(), "openai", new OpenAiVectors());
     /** The tasks the engine asks the gateway for, so a region pack must route each of them. */
-    static final Set<String> TASKS = Set.of(Answers.TASK);
+    static final Set<String> TASKS = Set.of(Answers.TASK, Embeddings.TASK);
 
     private Models() {
     }
@@ -90,6 +98,16 @@ final class Models {
          * @throws IllegalArgumentException for an address that is missing or wrong, naming its variable and never its value
          */
         ModelPort.KeyChecker checking(String id, Map<String, Object> options, Function<String, Optional<String>> settings);
+    }
+
+    /** An adapter this engine has for models that make vectors (point 148), as {@link Adapter} is for those that answer. */
+    interface VectorAdapter {
+
+        /** Checks a model of a pack that this adapter is to call, as {@link Adapter#check} does. */
+        void check(String id, Map<String, Object> options);
+
+        /** A new adapter for a model that passed {@link #check}, ready to call it with the platform's key. */
+        EmbeddingPort make(String id, Map<String, Object> options, Function<String, Optional<String>> settings, SecretPort secrets);
     }
 
     /**
@@ -262,6 +280,44 @@ final class Models {
     }
 
     /**
+     * The adapter of the model that makes the vectors of a pack that offers them (point 148), made with its deployment's
+     * settings, or empty. The role closes it as it stops, if it can be closed.
+     *
+     * @throws IllegalArgumentException naming the variable of a setting that is missing or wrong, never its value
+     */
+    static Optional<EmbeddingPort> vectorAdapter(RegionPack pack, Function<String, Optional<String>> settings, SecretPort secrets) {
+        return pack.vectors().map(vectors -> pack.models().get(vectors.model())).map(spec -> VECTOR_ADAPTERS.get(spec.adapter())
+                .make(spec.id(), pack.options().getOrDefault(spec.id(), Map.of()), settings, secrets));
+    }
+
+    /**
+     * The gateway's vectors of a pack that offers them, behind the same checks, audit, metering and budgets as {@link #gateway}.
+     *
+     * @param adapter from {@link #vectorAdapter}
+     */
+    static Embeddings embeddings(RegionPack pack, EmbeddingPort adapter, Audit audit, Metering metering, Budgets budgets,
+            TelemetryPort telemetry, BooleanSupplier insideTx) {
+        RegionPack.Vectors vectors = pack.vectors().orElseThrow();
+        return new RoutedEmbeddings(pack.models().get(vectors.model()), adapter, vectors.timeout(), checks(), audit, metering, budgets,
+                telemetry, insideTx);
+    }
+
+    /** The engine's own stand-in for a model that makes vectors. */
+    private static final class FakeVectors implements VectorAdapter {
+
+        @Override
+        public void check(String id, Map<String, Object> options) {
+            ADAPTERS.get("fake").check(id, options);
+        }
+
+        @Override
+        public EmbeddingPort make(String id, Map<String, Object> options, Function<String, Optional<String>> settings,
+                SecretPort secrets) {
+            return new FakeEmbeddings();
+        }
+    }
+
+    /**
      * The engine's own stand-in, which answers inside the process: it takes no option and needs no setting. Each model of
      * it answers as its own ID, such as fake and its fallback fake/backup (M3-12-1).
      */
@@ -288,15 +344,13 @@ final class Models {
     }
 
     /**
-     * An adapter of models behind a provider's API, which it reaches over HTTP at an address and with a key (M3-11-2). A
-     * model's ID is deployment/model, and its deployment names its settings: the address ENGINE_MODEL_<DEPLOYMENT>_BASE_URL
-     * and the key ENGINE_MODEL_<DEPLOYMENT>_API_KEY, in base64 through {@link SecretPort}; a - of the deployment is a _
-     * there. So the deployment is lower-case letters, digits and -, which keeps two deployments from sharing their
-     * settings.
-     *
-     * @param <O> the options of the adapter's model, as it takes them
+     * What the adapters of models behind a provider's API share, which they reach over HTTP at an address and with a key
+     * (M3-11-2). A model's ID is deployment/model, and its deployment names its settings: the address
+     * ENGINE_MODEL_<DEPLOYMENT>_BASE_URL and the key ENGINE_MODEL_<DEPLOYMENT>_API_KEY, in base64 through {@link
+     * SecretPort}; a - of the deployment is a _ there. So the deployment is lower-case letters, digits and -, which keeps two
+     * deployments from sharing their settings.
      */
-    private abstract static class OverHttp<O> implements Adapter {
+    private abstract static class OfADeployment {
 
         private static final Pattern ID = Pattern.compile("([a-z0-9][a-z0-9-]*)/.+");
         /** What a key may hold: printable ASCII, without spaces. */
@@ -311,27 +365,22 @@ final class Models {
          * @param example the address of the provider's own API, which a missing address is told with
          * @param addressRule what the address must be, which a wrong one is told with
          */
-        OverHttp(String name, String example, String addressRule) {
+        OfADeployment(String name, String example, String addressRule) {
             this.name = name;
             this.example = example;
             this.addressRule = addressRule;
         }
 
-        @Override
-        public final void check(String id, Map<String, Object> options) {
-            deployment(id);
-            options(options);
-        }
-
-        @Override
-        public final ModelPort make(String id, Map<String, Object> options, Function<String, Optional<String>> settings,
-                SecretPort secrets) {
-            String deployment = deployment(id).replace('-', '_');
-            String addressVariable = RoleSettings.variable(addressSetting(deployment));
-            String keySetting = "engine.model." + deployment + ".api.key";
+        /**
+         * An adapter of a model that is called with the platform's key.
+         *
+         * @param made makes it of the address and the key
+         */
+        final <T> T withKey(String id, Function<String, Optional<String>> settings, SecretPort secrets,
+                BiFunction<URI, String, T> made) {
+            String keySetting = "engine.model." + deployment(id).replace('-', '_') + ".api.key";
             String keyVariable = EnvironmentSecrets.variable(keySetting);
-            String address = settings.apply(addressSetting(deployment)).orElseThrow(() -> new IllegalArgumentException(
-                    addressVariable + " is required for the model " + id + ": the address of its API, such as " + example));
+            String address = address(id, settings, ": the address of its API, such as ");
             byte[] key = secrets.secret(keySetting).orElseThrow(() -> new IllegalArgumentException(
                     keyVariable + " is required for the model " + id + ": the key of its API, in base64"));
             String text = new String(key, StandardCharsets.ISO_8859_1).strip();
@@ -339,75 +388,45 @@ final class Models {
                 throw new IllegalArgumentException(keyVariable + " must hold the key of the API in base64, which is printable"
                         + " characters without spaces");
             }
-            URI baseUrl = address(address, addressVariable);
-            O checked = options(options);
-            try {
-                return model(id, baseUrl, text, checked);
-            } catch (IllegalArgumentException e) {
-                // The ID, the key and the options passed above, so the address is what the adapter refused, as its own
-                // message says without quoting it.
-                throw new IllegalArgumentException(addressVariable + " " + addressRule, e);
-            }
+            return at(id, address, uri -> made.apply(uri, text));
         }
 
-        @Override
-        public final ModelPort.KeyChecker checking(String id, Map<String, Object> options,
-                Function<String, Optional<String>> settings) {
-            String deployment = deployment(id).replace('-', '_');
-            String addressVariable = RoleSettings.variable(addressSetting(deployment));
-            String address = settings.apply(addressSetting(deployment)).orElseThrow(() -> new IllegalArgumentException(
-                    addressVariable + " is required for the model " + id + ", as the keys that applications bring for it are"
-                            + " checked there: the address of its API, such as " + example));
-            URI baseUrl = address(address, addressVariable);
-            O checked = options(options);
-            try {
-                return checkingModel(id, baseUrl, checked);
-            } catch (IllegalArgumentException e) {
-                // The ID and the options passed above, so the address is what the adapter refused, as its message says
-                // without quoting it.
-                throw new IllegalArgumentException(addressVariable + " " + addressRule, e);
-            }
+        /** The address that the deployment of the model gives, or a refusal that names its variable and says what it is for. */
+        final String address(String id, Function<String, Optional<String>> settings, String whatFor) {
+            return settings.apply(addressSetting(id)).orElseThrow(() -> new IllegalArgumentException(
+                    addressVariable(id) + " is required for the model " + id + whatFor + example));
         }
 
-        /** The setting of a deployment's address, by the deployment as its variable writes it, with _ for -. */
-        private static String addressSetting(String deployment) {
-            return "engine.model." + deployment + ".base.url";
-        }
-
-        /** An address as a URI, or the address's rule when it is none, never quoting it. */
-        private URI address(String address, String addressVariable) {
+        /**
+         * What is made of the address, or the address's rule when it is none or the adapter refused it. The ID, the key and the
+         * options passed their checks before, so the address is what the adapter refused, as its message says without quoting
+         * it.
+         */
+        final <T> T at(String id, String address, Function<URI, T> made) {
+            URI uri;
             try {
-                return new URI(address.strip());
+                uri = new URI(address.strip());
             } catch (URISyntaxException notAnAddress) {
                 // Its message quotes the address, whose user or query may hold a key.
-                throw new IllegalArgumentException(addressVariable + " " + addressRule);
+                throw new IllegalArgumentException(addressVariable(id) + " " + addressRule);
+            }
+            try {
+                return made.apply(uri);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException(addressVariable(id) + " " + addressRule, e);
             }
         }
 
-        /**
-         * A model's options, checked.
-         *
-         * @throws IllegalArgumentException for an option the adapter does not take or a value it cannot send, naming it
-         */
-        abstract O options(Map<String, Object> options);
+        private String addressVariable(String id) {
+            return RoleSettings.variable(addressSetting(id));
+        }
 
-        /**
-         * A new adapter for the model.
-         *
-         * @throws IllegalArgumentException for an address the adapter cannot call, without quoting it
-         */
-        abstract ModelPort model(String id, URI address, String key, O options);
-
-        /**
-         * A new adapter for the model with no key of the platform's (point 53-4-2-1), which checks keys, and calls the
-         * model only with a key that the call goes with (points 53-5-1 and 53-5-2).
-         *
-         * @throws IllegalArgumentException for an address the adapter cannot call, without quoting it
-         */
-        abstract ModelPort.KeyChecker checkingModel(String id, URI address, O options);
+        private String addressSetting(String id) {
+            return "engine.model." + deployment(id).replace('-', '_') + ".base.url";
+        }
 
         /** The deployment of a model's ID, which names its settings. */
-        private String deployment(String id) {
+        final String deployment(String id) {
             Matcher matcher = ID.matcher(id);
             if (!matcher.matches()) {
                 throw new IllegalArgumentException("the adapter " + name + " calls a model whose id is a deployment and a model,"
@@ -435,19 +454,77 @@ final class Models {
     }
 
     /**
+     * An adapter of models that answer.
+     *
+     * @param <O> the options of the adapter's model, as it takes them
+     */
+    private abstract static class OverHttp<O> extends OfADeployment implements Adapter {
+
+        OverHttp(String name, String example, String addressRule) {
+            super(name, example, addressRule);
+        }
+
+        @Override
+        public final void check(String id, Map<String, Object> options) {
+            deployment(id);
+            options(options);
+        }
+
+        @Override
+        public final ModelPort make(String id, Map<String, Object> options, Function<String, Optional<String>> settings,
+                SecretPort secrets) {
+            O checked = options(options);
+            return withKey(id, settings, secrets, (address, key) -> model(id, address, key, checked));
+        }
+
+        @Override
+        public final ModelPort.KeyChecker checking(String id, Map<String, Object> options,
+                Function<String, Optional<String>> settings) {
+            O checked = options(options);
+            String address = address(id, settings, ", as the keys that applications bring for it are checked there: the address of"
+                    + " its API, such as ");
+            return at(id, address, uri -> checkingModel(id, uri, checked));
+        }
+
+        /**
+         * A model's options, checked.
+         *
+         * @throws IllegalArgumentException for an option the adapter does not take or a value it cannot send, naming it
+         */
+        abstract O options(Map<String, Object> options);
+
+        /**
+         * A new adapter for the model.
+         *
+         * @throws IllegalArgumentException for an address the adapter cannot call, without quoting it
+         */
+        abstract ModelPort model(String id, URI address, String key, O options);
+
+        /**
+         * A new adapter for the model with no key of the platform's (point 53-4-2-1), which checks keys, and calls the
+         * model only with a key that the call goes with (points 53-5-1 and 53-5-2).
+         *
+         * @throws IllegalArgumentException for an address the adapter cannot call, without quoting it
+         */
+        abstract ModelPort.KeyChecker checkingModel(String id, URI address, O options);
+    }
+
+    /**
      * Models behind an OpenAI-compatible API (M3-11), whose deployment openai names the settings
      * ENGINE_MODEL_OPENAI_BASE_URL and ENGINE_MODEL_OPENAI_API_KEY. The address goes up to the API's version, such as
      * https://api.openai.com/v1. Its options are max_completion_tokens and reasoning_effort, as the adapter sends them.
      */
     private static final class OpenAi extends OverHttp<OpenAiModel.Options> {
 
+        static final String EXAMPLE = "https://api.openai.com/v1";
+        static final String ADDRESS_RULE =
+                "must be the address of the API up to its version, http(s)://host[:port]/path, with no user, query or fragment";
         private static final String MAX_COMPLETION_TOKENS = "max_completion_tokens";
         private static final String REASONING_EFFORT = "reasoning_effort";
         private static final Set<String> OPTIONS = Set.of(MAX_COMPLETION_TOKENS, REASONING_EFFORT);
 
         OpenAi() {
-            super("openai", "https://api.openai.com/v1",
-                    "must be the address of the API up to its version, http(s)://host[:port]/path, with no user, query or fragment");
+            super("openai", EXAMPLE, ADDRESS_RULE);
         }
 
         @Override
@@ -472,6 +549,46 @@ final class Models {
         @Override
         ModelPort.KeyChecker checkingModel(String id, URI address, OpenAiModel.Options options) {
             return OpenAiModel.checkingKeys(id, address, options);
+        }
+    }
+
+    /**
+     * Models that make vectors behind an OpenAI-compatible API (point 148), with the settings of {@link OpenAi}. Their one
+     * option, dimensions, says how long the vectors are, and it must be given: vectors of another length are another space.
+     */
+    private static final class OpenAiVectors extends OfADeployment implements VectorAdapter {
+
+        private static final String DIMENSIONS = "dimensions";
+        /** What OpenAI's largest model for vectors gives. */
+        private static final int MOST_DIMENSIONS = 3_072;
+
+        OpenAiVectors() {
+            super("openai", OpenAi.EXAMPLE, OpenAi.ADDRESS_RULE);
+        }
+
+        @Override
+        public void check(String id, Map<String, Object> options) {
+            deployment(id);
+            options(options);
+        }
+
+        @Override
+        public EmbeddingPort make(String id, Map<String, Object> options, Function<String, Optional<String>> settings,
+                SecretPort secrets) {
+            OpenAiEmbeddings.Options checked = options(options);
+            return withKey(id, settings, secrets, (address, key) -> new OpenAiEmbeddings(id, address, key, checked));
+        }
+
+        private static OpenAiEmbeddings.Options options(Map<String, Object> options) {
+            if (!options.keySet().equals(Set.of(DIMENSIONS))) {
+                throw new IllegalArgumentException("the adapter openai takes the option " + DIMENSIONS
+                        + " for a model that makes vectors, and no other, not " + new TreeSet<>(options.keySet()));
+            }
+            long dimensions = wholeNumber(DIMENSIONS, options.get(DIMENSIONS));
+            if (dimensions < 1 || dimensions > MOST_DIMENSIONS) {
+                throw new IllegalArgumentException(DIMENSIONS + " must be from 1 to " + MOST_DIMENSIONS + ", not " + dimensions);
+            }
+            return new OpenAiEmbeddings.Options((int) dimensions);
         }
     }
 

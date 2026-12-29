@@ -54,11 +54,20 @@ public interface TelemetryPort {
      * Starts the span of a model call on this thread (M3-7-3-2): the child of the span the header names, such as the
      * request's that asked, the root of a new trace without one.
      *
-     * @param model the model's ID in the registry, which names the span
+     * @param operation what the call does, which names the span with the model
+     * @param model the model's ID in the registry
      * @param parent a traceparent header in its first version's form, such as {@link #traceparent()} gave on the thread
      *     that asked, or null
      */
-    Span modelCall(String model, String parent);
+    Span modelCall(Operation operation, String model, String parent);
+
+    /** What a model is called for. */
+    enum Operation {
+        /** To answer in a conversation. */
+        CHAT,
+        /** To turn texts into vectors (point 148). */
+        EMBEDDINGS
+    }
 
     /**
      * Counts a model call that has ended in the metrics (M3-7-4-1): by its tenant, task and model, who pays for it (point
@@ -72,6 +81,7 @@ public interface TelemetryPort {
      *
      * @param tenantId the tenant the call was for: every metric is by tenant (M3-7, decision 4)
      * @param task the task, such as customer_chat
+     * @param operation what the call does
      * @param model the model's ID in the registry
      * @param paidBy who pays the model's provider for the call: platform, or tenant when it went with the key an
      *     application placed (point 53-5-3-1)
@@ -84,7 +94,7 @@ public interface TelemetryPort {
      * @param outputTokens the tokens it wrote
      * @param cost what the call cost in US dollars, exactly
      */
-    record ModelCall(String tenantId, String task, String model, String paidBy, String ending, String errorType,
+    record ModelCall(String tenantId, String task, Operation operation, String model, String paidBy, String ending, String errorType,
             Duration duration, Duration firstPiece, long inputTokens, long outputTokens, BigDecimal cost) {
     }
 

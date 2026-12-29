@@ -7,18 +7,21 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
  * An OpenAI-compatible chat completions API on a local port, for the tests that wire the engine to one (M3-11-2). It
  * answers every request with the same short stream and the usage it counts, and keeps what each request sent; or, for a
  * model it is told is gone, with OpenAI's 404 for a model it does not have (M3-12-1); or, for the first requests for a
- * model it is told is busy, with a 503 (M3-12-2). The adapter's own contract tests (A-9) run against a fuller fake in its
+ * model it is told is busy, with a 503 (M3-12-2). Asked for vectors, it answers with as many as it got texts, each as long
+ * as it was asked for (point 148). The adapter's own contract tests (A-9) run against a fuller fake in its
  * module.
  */
 final class StandInOpenAi implements AutoCloseable {
@@ -89,6 +92,13 @@ final class StandInOpenAi implements AutoCloseable {
                     exchange.getResponseBody().write(error);
                     return;
                 }
+                if (exchange.getRequestURI().getPath().endsWith("/embeddings")) {
+                    byte[] vectors = vectors(json.readTree(body)).getBytes(UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, vectors.length);
+                    exchange.getResponseBody().write(vectors);
+                    return;
+                }
                 exchange.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
                 exchange.sendResponseHeaders(200, 0);
                 OutputStream out = exchange.getResponseBody();
@@ -119,6 +129,17 @@ final class StandInOpenAi implements AutoCloseable {
     @Override
     public void close() {
         server.stop(0);
+    }
+
+    /** A vector for each text of a request, whose first number tells which text it is of. */
+    private static String vectors(JsonNode request) {
+        String others = ",0".repeat(request.path("dimensions").asInt() - 1);
+        List<String> vectors = new ArrayList<>();
+        for (int i = 0; i < request.path("input").size(); i++) {
+            vectors.add("{\"object\":\"embedding\",\"index\":" + i + ",\"embedding\":[" + (i + 1) + others + "]}");
+        }
+        return "{\"object\":\"list\",\"model\":\"m\",\"data\":[" + String.join(",", vectors) + "],\"usage\":{\"prompt_tokens\":"
+                + INPUT_TOKENS + ",\"total_tokens\":" + INPUT_TOKENS + "}}";
     }
 
     private static String chunk(String delta, String finishReason) {
