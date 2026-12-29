@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import aie.adapters.storepg.PgDatabase;
 import aie.adapters.storepg.TestDatabase;
+import aie.core.LogContext;
 import aie.core.jobs.api.JobHandler;
 import aie.core.jobs.api.Jobs;
 import aie.core.jobs.api.Jobs.Status;
@@ -20,6 +21,7 @@ import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.MDC;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -39,7 +41,11 @@ class JobsTest {
     private static PgDatabase database;
 
     private final List<String> scheduled = new ArrayList<>();
-    private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead) -> scheduled.add(tenantId + "/" + jobId));
+    private final List<Integer> aheads = new ArrayList<>();
+    private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead) -> {
+        scheduled.add(tenantId + "/" + jobId);
+        aheads.add(ahead);
+    });
     private Supplier<JobHandler.Outcome> work = () -> JobHandler.Outcome.DONE;
     private int runs;
     private final JobRunner runner = new JobRunner(database, List.of(new JobHandler() {
@@ -179,6 +185,82 @@ class JobsTest {
         assertThat(runner.run("ten_a", jobId)).contains(Duration.ofMinutes(1));
     }
 
+    /** Point 148: a job with more to do runs again at once, and is neither done nor failed until then. */
+    @Test
+    void aJobWithMoreToDoRunsAgainAtOnce() {
+        String jobId = jobs.start(CALLER, "test");
+        work = () -> JobHandler.Outcome.MORE;
+        for (int part = 0; part < 20; part++) {
+            assertThat(runner.run("ten_a", jobId)).contains(Duration.ZERO);
+        }
+        assertThat(job(jobId).status()).isEqualTo(Status.QUEUED);
+        work = () -> JobHandler.Outcome.DONE;
+
+        assertThat(runner.run("ten_a", jobId)).isEmpty();
+        assertThat(job(jobId).status()).isEqualTo(Status.SUCCEEDED);
+    }
+
+    /** One that has to wait for what is not its own fault looks less and less often, and never fails for it. */
+    @Test
+    void aJobThatCanDoNothingNowWaits() throws SQLException {
+        String jobId = jobs.start(CALLER, "test");
+        work = () -> JobHandler.Outcome.LATER;
+        for (int look = 0; look < 8; look++) {
+            assertThat(runner.run("ten_a", jobId)).contains(Duration.ofMinutes(1));
+        }
+        change("created_at = now() - interval '10 minutes'");
+        assertThat(runner.run("ten_a", jobId)).hasValueSatisfying(wait -> assertThat(wait).isBetween(Duration.ofMinutes(10), Duration.ofMinutes(11)));
+        change("created_at = now() - interval '20 days'");
+        assertThat(runner.run("ten_a", jobId)).contains(Duration.ofHours(1));
+
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT status || ' ' || failures FROM engine.jobs_jobs")).containsExactly("queued 0");
+    }
+
+    /**
+     * A worker of the version before does not know a new type, while both run or once the new one was taken back. The job
+     * waits for one that does, however often this one looks.
+     */
+    @Test
+    void aJobThatThisVersionDoesNotKnowWaits() throws SQLException {
+        String jobId = jobs.start(CALLER, "new");
+        for (int look = 0; look < 8; look++) {
+            assertThat(runner.run("ten_a", jobId)).contains(Duration.ofMinutes(1));
+        }
+        assertThat(runs).isZero();
+        change("type = 'test'");
+
+        assertThat(runner.run("ten_a", jobId)).isEmpty();
+        assertThat(job(jobId).status()).isEqualTo(Status.SUCCEEDED);
+    }
+
+    /** Jobs that wait for a model do not put the tenant's new documents behind those of all others. */
+    @Test
+    void onlyJobsOfItsOwnTypeComeBeforeAJob() {
+        for (int i = 0; i < 3; i++) {
+            jobs.start(CALLER, "waiting");
+        }
+        jobs.start(CALLER, "test");
+        jobs.start(CALLER, "test");
+
+        assertThat(aheads).containsExactly(0, 1, 2, 0, 1);
+    }
+
+    /** What a run logs, and the calls of models it makes, name the job where a request's name the request. */
+    @Test
+    void aRunIsNamedInTheLogContext() {
+        String jobId = jobs.start(CALLER, "test");
+        List<String> names = new ArrayList<>();
+        work = () -> {
+            names.add(MDC.get(LogContext.REQUEST_ID));
+            return JobHandler.Outcome.DONE;
+        };
+
+        runner.run("ten_a", jobId);
+
+        assertThat(names).containsExactly(jobId);
+        assertThat(MDC.get(LogContext.REQUEST_ID)).isNull();
+    }
+
     /** One that is canceled runs no more, and one that has ended is not canceled, nor is another application's. */
     @Test
     void aJobIsCanceled() {
@@ -222,11 +304,23 @@ class JobsTest {
     void oldJobsGo() throws SQLException {
         String old = jobs.start(CALLER, "test");
         String others = jobs.start(OTHER_TENANT, "test");
-        change("created_at = now() - interval '31 days'");
+        change("created_at = now() - interval '31 days', status = 'succeeded', finished_at = now() - interval '31 days'");
         assertThat(jobs.find(CALLER, old)).isEmpty();
 
         String recent = jobs.start(CALLER, "test");
 
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT job_id FROM engine.jobs_jobs")).containsExactlyInAnyOrder(others, recent);
+    }
+
+    /** One that still waits, as for a budget that was spent on the first of a month of 31 days, is not forgotten. */
+    @Test
+    void anOldJobThatHasNotEndedStays() throws SQLException {
+        String waiting = jobs.start(CALLER, "test");
+        change("created_at = now() - interval '31 days'");
+
+        jobs.start(CALLER, "test");
+
+        assertThat(runner.run("ten_a", waiting)).isEmpty();
+        assertThat(runs).isEqualTo(1);
     }
 }

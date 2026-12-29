@@ -63,7 +63,7 @@ class DocumentsTest {
     private final List<String[]> scheduled = Collections.synchronizedList(new ArrayList<>());
     private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead) -> scheduled.add(new String[] {tenantId, jobId}));
     private final Documents documents = new DatabaseDocuments(database, jobs, new DatabaseApplications(database), DataClass.INTERNAL);
-    private final DocumentIngestion ingestion = new DocumentIngestion(database, new PgSearch(database), String::length);
+    private final DocumentIngestion ingestion = new DocumentIngestion(database, new PgSearch(database), String::length, Optional.empty());
     private final JobRunner runner = new JobRunner(database, List.of(ingestion));
 
     @BeforeAll
@@ -281,7 +281,7 @@ class DocumentsTest {
         DocumentIngestion slow = new DocumentIngestion(database, new PgSearch(database), text -> {
             push(CALLER, ID, content("二"));
             return text.length();
-        });
+        }, Optional.empty());
 
         assertThat(slow.run("ten_a", first.jobId())).isEqualTo(JobHandler.Outcome.MISSING);
         assertThat(searchable()).isEmpty();
@@ -342,7 +342,8 @@ class DocumentsTest {
     }
 
     private static void assertNothingLeft() throws SQLException {
-        for (String table : List.of("knowledge_documents", "knowledge_document_versions", "knowledge_chunks", "knowledge_search_terms")) {
+        for (String table : List.of("knowledge_documents", "knowledge_document_versions", "knowledge_chunks", "knowledge_search_terms",
+                "knowledge_vectors", "knowledge_vector_jobs")) {
             assertThat(rows(table)).as(table).containsExactly("0");
         }
     }
@@ -410,7 +411,7 @@ class DocumentsTest {
         JobRunner slow = new JobRunner(database, List.of(new DocumentIngestion(database, new PgSearch(database), text -> {
             documents.remove(CALLER, ID);
             return text.length();
-        })));
+        }, Optional.empty())));
 
         slow.run("ten_a", pushed.jobId());
 
@@ -432,7 +433,7 @@ class DocumentsTest {
                 pushedAgain.add(push(CALLER, ID, content("new")));
             }
             return text.length();
-        })));
+        }, Optional.empty())));
 
         slow.run("ten_a", old.jobId());
 

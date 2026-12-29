@@ -33,6 +33,7 @@ import java.util.function.Function;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.MDC;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -249,17 +250,30 @@ class RoutedEmbeddingsTest {
         assertThat(audited).hasSize(entries);
     }
 
-    /** Texts that the model will not take, and a limit of its service, tell nothing of whether it is down. */
+    /** Texts that the model will not take tell nothing of whether it is down. */
     @Test
-    void textsItWouldNotTakeAndALimitItReachedDoNotCountAsDown() {
-        for (ModelPort.Failed.Kind kind : List.of(ModelPort.Failed.Kind.REJECTED, ModelPort.Failed.Kind.RATE_LIMITED)) {
-            answer = request -> failed(kind);
-            for (int i = 0; i < Breakers.LEAST_CALLS + 5; i++) {
-                embeddings.embed(of("Open"));
-            }
+    void textsItWouldNotTakeDoNotCountAsDown() {
+        answer = request -> failed(ModelPort.Failed.Kind.REJECTED);
+        for (int i = 0; i < Breakers.LEAST_CALLS + 5; i++) {
+            embeddings.embed(of("Open"));
         }
 
-        assertThat(calls).hasSize(2 * (Breakers.LEAST_CALLS + 5));
+        assertThat(calls).hasSize(Breakers.LEAST_CALLS + 5);
+    }
+
+    /**
+     * All calls go with one key, and there is no other model to go to. So a limit that was reached or a key that is refused
+     * ends every call, and the thousands of documents that may wait do not each ask, and leave their entries, for that.
+     */
+    @ParameterizedTest
+    @EnumSource(value = ModelPort.Failed.Kind.class, names = {"RATE_LIMITED", "KEY_REFUSED"})
+    void whileItsServiceTakesNoCallsTheModelIsNotAsked(ModelPort.Failed.Kind kind) {
+        answer = request -> failed(kind);
+        for (int i = 0; i < Breakers.LEAST_CALLS + 5; i++) {
+            assertThat(embeddings.embed(of("Open"))).isEqualTo(new NoVectors(Why.FAILED));
+        }
+
+        assertThat(calls).hasSize(Breakers.LEAST_CALLS);
     }
 
     /** A search has less time than a document that is taken in, and nobody has more than the region's pack gives. */

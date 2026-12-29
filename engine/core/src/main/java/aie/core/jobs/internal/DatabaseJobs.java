@@ -15,16 +15,24 @@ public final class DatabaseJobs implements Jobs {
     private static final String ADD = """
             INSERT INTO jobs_jobs (job_id, tenant_id, application_id, type) VALUES (?, ?, ?, ?)
             """;
-    /** Each new job takes a few of the tenant's old ones away, so that they grow no more in number and nothing need look for them. */
+    /**
+     * Each new job takes a few of the tenant's old ones away, so that they grow no more in number and nothing need look for
+     * them. One that has not ended stays, however old: it may wait for a budget, and nobody would start it again.
+     */
     private static final String REMOVE_OLD = """
             DELETE FROM jobs_jobs WHERE job_id IN (
-                SELECT job_id FROM jobs_jobs WHERE tenant_id = ? AND created_at < now() - make_interval(days => ?)
+                SELECT job_id FROM jobs_jobs
+                WHERE tenant_id = ? AND created_at < now() - make_interval(days => ?) AND finished_at IS NOT NULL
                 ORDER BY created_at LIMIT 10 FOR UPDATE SKIP LOCKED)
             """;
-    /** Not those of days ago: one that no worker ever heard of, as its instance died, never ends, and would count for good. */
+    /**
+     * Those of the same type, as jobs that wait for a model that is down must not keep the tenant's new documents behind
+     * those of all others. Not those of days ago: one that no worker ever heard of, as its instance died, never ends, and
+     * would count for good.
+     */
     private static final String UNDER_WAY = """
             SELECT count(*) AS jobs FROM jobs_jobs
-            WHERE tenant_id = ? AND finished_at IS NULL AND created_at > now() - interval '1 day'
+            WHERE tenant_id = ? AND type = ? AND finished_at IS NULL AND created_at > now() - interval '1 day'
             """;
     private static final String CANCEL = """
             UPDATE jobs_jobs SET status = 'canceled', finished_at = now()
@@ -48,7 +56,7 @@ public final class DatabaseJobs implements Jobs {
         String jobId = Ids.next("job");
         long ahead = database.inTenantTx(caller.tenantId(), tx -> {
             tx.update(REMOVE_OLD, caller.tenantId(), KEPT_DAYS);
-            long underWay = tx.query(UNDER_WAY, row -> row.number("jobs"), caller.tenantId()).getFirst();
+            long underWay = tx.query(UNDER_WAY, row -> row.number("jobs"), caller.tenantId(), type).getFirst();
             tx.update(ADD, jobId, caller.tenantId(), caller.applicationId(), type);
             return underWay;
         });

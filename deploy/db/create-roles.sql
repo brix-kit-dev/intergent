@@ -21,6 +21,11 @@ REVOKE ALL ON DATABASE :"DBNAME" FROM PUBLIC;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT CONNECT ON DATABASE :"DBNAME" TO engine_owner, engine_app;
 
+-- pgvector, which only a superuser may add, in a schema of its own, where its functions are not taken for the engine's.
+CREATE SCHEMA extensions;
+CREATE EXTENSION vector SCHEMA extensions;
+GRANT USAGE ON SCHEMA extensions TO engine_owner, engine_app;
+
 CREATE SCHEMA engine AUTHORIZATION engine_owner;
 GRANT USAGE ON SCHEMA engine TO engine_system, engine_app;
 

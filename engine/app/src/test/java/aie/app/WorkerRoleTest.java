@@ -79,7 +79,8 @@ class WorkerRoleTest {
     /** Point 144: what an api instance pushes, the worker takes in, with the real count of tokens. */
     @Test
     void aWorkerTakesPushedDocumentsIn() throws SQLException {
-        TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.jobs_jobs, engine.knowledge_documents CASCADE");
+        TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.jobs_jobs, engine.knowledge_documents, engine.trust_audit_records, engine.metering_usage,"
+                + " engine.metering_usage_hours CASCADE");
         Owner caller = new Owner("key_a", "ten_a", "app_a");
         try (PgPool api = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, 2);
                 ConfigurableApplicationContext worker = WorkerRole.start(arguments())) {
@@ -97,8 +98,23 @@ class WorkerRoleTest {
                     SELECT count(*) || ' ' || min(chunks) || ' ' || max(chunks) FROM (
                         SELECT count(*) AS chunks FROM engine.knowledge_chunks GROUP BY document_id) d
                     """)).containsExactly("20 " + pieces + " " + pieces));
-            await().atMost(SOON).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE,
-                    "SELECT DISTINCT status FROM engine.jobs_jobs")).containsExactly("succeeded"));
+            // Point 148: and then makes their vectors, with the dev pack's model.
+            await().atMost(SOON).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE, """
+                    SELECT type || ' ' || status || ' ' || count(*) FROM engine.jobs_jobs GROUP BY type, status ORDER BY 1
+                    """)).containsExactly("document_ingestion succeeded 20", "document_vectors succeeded 20"));
+            assertThat(TestDatabase.firstColumn(DATABASE, """
+                    SELECT space || ' ' || count(*) || ' ' || min(extensions.vector_dims(embedding)) FROM engine.knowledge_vectors GROUP BY space
+                    """)).containsExactly("fake/embedding/1024 " + 20 * pieces + " 1024");
+            // Each call is in the audit and the metering by its job, and is about no one's message.
+            assertThat(TestDatabase.firstColumn(DATABASE, """
+                    SELECT a.event || ' ' || a.data_class || ' ' || a.model || ' ' || count(*) FROM engine.trust_audit_records a
+                    JOIN engine.jobs_jobs j ON j.job_id = a.request_id AND j.type = 'document_vectors'
+                    WHERE a.message_id IS NULL AND a.task = 'text_embedding' GROUP BY a.event, a.data_class, a.model ORDER BY 1
+                    """)).containsExactly("completed internal fake/embedding 20", "model_called internal fake/embedding 20");
+            assertThat(TestDatabase.firstColumn(DATABASE, """
+                    SELECT count(*) || ' ' || bool_and(u.input_tokens > 0) FROM engine.metering_usage u
+                    JOIN engine.jobs_jobs j ON j.job_id = u.request_id WHERE u.message_id IS NULL
+                    """)).containsExactly("20 true");
             await().atMost(SOON).untilAsserted(() -> assertThat(column("task_name")).containsExactly("remove-expired-idempotency-keys"));
         }
     }
@@ -197,6 +213,7 @@ class WorkerRoleTest {
 
     private static String[] arguments() {
         return new String[] {"--role=worker", "--engine.database.url=" + DATABASE.getJdbcUrl(),
-                "--engine.app.password=" + TestDatabase.APP_PASSWORD};
+                "--engine.app.password=" + TestDatabase.APP_PASSWORD, "--deploy.region=" + TestApi.REGION,
+                TestApi.BUDGET_SETTING};
     }
 }

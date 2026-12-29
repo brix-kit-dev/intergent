@@ -185,12 +185,17 @@ public final class RoutedEmbeddings implements Embeddings {
     }
 
     /** What the call says of the model's service, as {@link Breakers} counts it. */
+    /**
+     * Unlike with the models that answer (point 123), a limit that was reached and a key that is refused count as down. No
+     * visitor waits for a document's vectors and no other model makes them, and thousands of documents that each run into
+     * the limit only keep it reached for longer.
+     */
     private static Breakers.Outcome health(EmbeddingPort.Result result) {
         return switch (result) {
             case EmbeddingPort.Embedded embedded -> Breakers.Outcome.ANSWERED;
             case EmbeddingPort.Failed failed -> switch (failed.kind()) {
-                case MODEL_ERROR, TIMED_OUT, SILENT -> Breakers.Outcome.FAILED;
-                case REJECTED, KEY_REFUSED, RATE_LIMITED, REFUSED, INTERRUPTED -> Breakers.Outcome.NEITHER;
+                case MODEL_ERROR, TIMED_OUT, SILENT, RATE_LIMITED, KEY_REFUSED -> Breakers.Outcome.FAILED;
+                case REJECTED, REFUSED, INTERRUPTED -> Breakers.Outcome.NEITHER;
             };
         };
     }

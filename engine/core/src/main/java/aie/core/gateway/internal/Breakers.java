@@ -27,14 +27,14 @@ import org.slf4j.LoggerFactory;
  * <p>A breaker counts its calls of the last 60 s, by the second, and among them those that failed as a model error, ran
  * out of time or fell silent for longer than the route allows (point 84). A request or a key the model would not take, a
  * limit its service has reached (point 123), a refusal, an interrupt, a cancel or a call that threw tells nothing of the
- * model's service, so it does not count at all. Once at least 10 calls in the window have more than half
- * of them failed, the breaker opens: for 30 s the gateway skips the model for the calls the breaker is for, and goes on to
- * the next model of the route. Then it lets one trial call through, while the other answers still skip the model. A trial
- * that answers closes the breaker, and the count starts afresh; one that fails opens it for 30 s more; one that tells
- * nothing either way leaves the trial to the next call. A call that started before the breaker last opened does not count,
- * even once the breaker has closed again. The numbers are the engine's, in code. The log tells each opening and closing,
- * by the model, the key's ID for a key's breaker (never the key) and the counts, under the request whose call opened or
- * closed it.
+ * model's service, so it does not count at all; {@link RoutedEmbeddings} counts some of these too, and says why. Once at
+ * least 10 calls in the window have more than half of them failed, the breaker opens: for 30 s the gateway skips the
+ * model for the calls the breaker is for, and goes on to the next model of the route. Then it lets one trial call
+ * through, while the other answers still skip the model. A trial that answers closes the breaker, and the count starts
+ * afresh; one that fails opens it for 30 s more; one that tells nothing either way leaves the trial to the next call. A
+ * call that started before the breaker last opened does not count, even once the breaker has closed again. The numbers
+ * are the engine's, in code. The log tells each opening and closing, by the model, the key's ID for a key's breaker
+ * (never the key) and the counts, under the request whose call opened or closed it.
  */
 final class Breakers {
 
@@ -59,7 +59,7 @@ final class Breakers {
     enum Outcome {
         /** The model answered: it completed, or the output check stopped what it wrote. */
         ANSWERED,
-        /** The model failed as a model error, ran out of time, or sent nothing for too long. */
+        /** The model failed as a model error, ran out of time, or sent nothing for too long, or what its caller counts too. */
         FAILED,
         /**
          * Neither: the model would not take the request or its key, or no more requests just now, or refused it, or the call

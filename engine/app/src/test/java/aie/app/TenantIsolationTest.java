@@ -123,6 +123,15 @@ class TenantIsolationTest {
                         tokenizer, terms)
                     VALUES ('{tenant}', 'doc_{tenant}', 1, 1, 'app_{tenant}', 'internal', '{public}', 'cjk-bigrams-1', 'open:1')
                     """),
+            Sample.appendOnly("knowledge_vectors", """
+                    INSERT INTO knowledge_vectors (tenant_id, document_id, version, space, position, application_id, data_class, acl,
+                        embedding)
+                    VALUES ('{tenant}', 'doc_{tenant}', 1, 'fake/embedding/2', 1, 'app_{tenant}', 'internal', '{public}', '[1,0]')
+                    """),
+            Sample.appendOnly("knowledge_vector_jobs", """
+                    INSERT INTO knowledge_vector_jobs (tenant_id, document_id, version, job_id)
+                    VALUES ('{tenant}', 'doc_{tenant}', 1, 'job_{tenant}')
+                    """),
             Sample.appendOnly("metering_usage", """
                     INSERT INTO metering_usage (use_id, tenant_id, application_id, message_id, task, model, input_tokens,
                         output_tokens, cost_usd, paid_by)

@@ -1,6 +1,7 @@
 package aie.modules.knowledge.internal;
 
 import aie.core.jobs.api.JobHandler;
+import aie.core.trust.api.DataClass;
 import aie.ports.DatabaseException;
 import aie.ports.DatabasePort;
 import aie.ports.Row;
@@ -9,6 +10,7 @@ import aie.ports.Tx;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.ToLongFunction;
 
 /**
@@ -47,12 +49,18 @@ public final class DocumentIngestion implements JobHandler {
     private final DatabasePort database;
     private final SearchPort index;
     private final ToLongFunction<String> tokens;
+    private final Optional<DocumentVectors> vectors;
 
-    /** @param tokens counts the tokens of a text */
-    public DocumentIngestion(DatabasePort database, SearchPort index, ToLongFunction<String> tokens) {
+    /**
+     * @param tokens counts the tokens of a text
+     * @param vectors makes the vectors of what is published, or empty where the region offers none
+     */
+    public DocumentIngestion(DatabasePort database, SearchPort index, ToLongFunction<String> tokens,
+            Optional<DocumentVectors> vectors) {
         this.database = database;
         this.index = index;
         this.tokens = tokens;
+        this.vectors = vectors;
     }
 
     @Override
@@ -76,7 +84,13 @@ public final class DocumentIngestion implements JobHandler {
             }
             throw e;
         }
-        return database.inTenantTx(tenantId, tx -> publish(tx, tenantId, version, chunks));
+        Outcome published = database.inTenantTx(tenantId, tx -> publish(tx, tenantId, version, chunks));
+        if (published == Outcome.DONE) {
+            // Should this fail, the job runs again, finds the version published, and comes here once more.
+            vectors.ifPresent(made -> made.startFor(tenantId, version.source().applicationId(), version.documentId(), version.number(),
+                    DataClass.fromWireName(version.source().dataClass()).orElseThrow()));
+        }
+        return published;
     }
 
     private List<Version> read(String tenantId, String jobId) {

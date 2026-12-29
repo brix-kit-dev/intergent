@@ -170,7 +170,7 @@ class RegionPacksTest {
         assertThat(jp.options()).isEqualTo(Map.of(GPT, options, CLAUDE, Map.of("max_tokens", 1024, "thinking", "disabled"),
                 GPT_FALLBACK, options, SONNET, Map.of("max_tokens", 1024, "thinking", "between_tools"),
                 VECTORS, Map.of("dimensions", 1024)));
-        assertThat(jp.vectors()).contains(new RegionPack.Vectors(VECTORS, Duration.ofSeconds(30)));
+        assertThat(jp.vectors()).contains(new RegionPack.Vectors(VECTORS, Duration.ofSeconds(15)));
         assertThat(jp.routes()).isEqualTo(Map.of("customer_chat", new Route(List.of(GPT, CLAUDE, GPT_FALLBACK),
                 List.of(CLAUDE, SONNET), Duration.ofSeconds(120), Duration.ofSeconds(10), CheckMode.SENTENCE,
                 Map.of(GPT, gpt, CLAUDE, claude, GPT_FALLBACK, gpt, SONNET, claude))));

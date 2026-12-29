@@ -31,6 +31,7 @@ import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Objects;
 import java.util.Random;
 import java.util.stream.Stream;
@@ -62,7 +63,7 @@ class RetrievalTest {
     private final PgSearch index = new PgSearch(database);
     private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead) -> { });
     private final Documents documents = new DatabaseDocuments(database, jobs, new DatabaseApplications(database), DataClass.SENSITIVE);
-    private final DocumentIngestion ingestion = new DocumentIngestion(database, index, TokenCount::of);
+    private final DocumentIngestion ingestion = new DocumentIngestion(database, index, TokenCount::of, Optional.empty());
     private final Retrieval retrieval = new IndexRetrieval(database, index, DataClass.INTERNAL);
 
     @BeforeAll
@@ -194,7 +195,7 @@ class RetrievalTest {
 
         List<String> between = new ArrayList<>();
         new DocumentIngestion(database, new Between(index, () -> { }, () ->
-                retrieval.find(CALLER, "returns within days", 1).forEach(passage -> between.add(passage.text()))), TokenCount::of)
+                retrieval.find(CALLER, "returns within days", 1).forEach(passage -> between.add(passage.text()))), TokenCount::of, Optional.empty())
                 .run("ten_a", second.jobId());
 
         assertThat(between).as("the best are in the index, and not published").containsExactly("old: returns within 7 days");
@@ -225,7 +226,7 @@ class RetrievalTest {
         Document second = push(CALLER, ID, content("Returns", "new: returns returns", DataClass.PUBLIC));
         DocumentIngestion stopped = new DocumentIngestion(database, new Between(index, () -> { }, () -> {
             throw new IllegalStateException("stopped");
-        }), TokenCount::of);
+        }), TokenCount::of, Optional.empty());
         assertThatThrownBy(() -> stopped.run("ten_a", second.jobId())).hasMessage("stopped");
         assertThat(found(CALLER, "returns")).containsExactly("old: returns");
 
@@ -256,7 +257,7 @@ class RetrievalTest {
     void aDocumentRemovedWhileItIsCutLeavesNothingInTheIndex() throws SQLException {
         Document pushed = push(CALLER, ID, content("Returns", "returns", DataClass.PUBLIC));
         DocumentIngestion slow = new DocumentIngestion(database, new Between(index, () -> documents.remove(CALLER, ID), () -> { }),
-                TokenCount::of);
+                TokenCount::of, Optional.empty());
 
         assertThat(slow.run("ten_a", pushed.jobId())).isEqualTo(JobHandler.Outcome.MISSING);
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.knowledge_search_terms")).containsExactly("0");

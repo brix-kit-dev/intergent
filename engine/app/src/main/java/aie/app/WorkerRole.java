@@ -1,17 +1,36 @@
 package aie.app;
 
 import aie.adapters.modeltokens.TokenCount;
+import aie.adapters.secretsenv.EnvironmentSecrets;
+import aie.adapters.storepg.PgJobs;
 import aie.adapters.storepg.PgPool;
 import aie.adapters.storepg.PgRuntime;
 import aie.adapters.storepg.PgScheduler;
-import aie.adapters.storepg.PgSearch;
 import aie.adapters.storepg.PgScheduler.Recurring;
+import aie.adapters.storepg.PgSearch;
+import aie.adapters.storepg.PgVectors;
+import aie.adapters.telemetryotel.OtelTelemetry;
+import aie.core.gateway.api.Embeddings;
+import aie.core.jobs.api.JobHandler;
+import aie.core.jobs.internal.DatabaseJobs;
 import aie.core.jobs.internal.JobRunner;
+import aie.core.metering.internal.DatabaseBudgets;
+import aie.core.metering.internal.DatabaseMetering;
 import aie.core.tenancy.internal.DatabaseIdempotencyKeys;
+import aie.core.trust.internal.DatabaseAudit;
 import aie.modules.knowledge.internal.DocumentIngestion;
+import aie.modules.knowledge.internal.DocumentVectors;
 import aie.ports.DatabaseException;
+import aie.ports.EmbeddingPort;
+import aie.ports.SecretPort;
+import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
+import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.SpringBootConfiguration;
@@ -44,48 +63,73 @@ class WorkerRole {
     }
 
     /**
-     * The database is checked first, so that a role that may not serve, or one that migrate has not run on, refuses the
-     * start. The scheduler starts once the context has set up the log. The context keeps the process alive, and closes its
-     * beans in the reverse order when it stops, so the scheduler ends before the pool that its tasks use.
+     * The settings are read and the database is checked first, so that a role that may not serve, or one that migrate has not
+     * run on, refuses the start. The scheduler starts once the context has set up the log. The context keeps the process
+     * alive, and closes its beans in the reverse order when it stops, so the scheduler ends before the pool that its tasks
+     * use, and the pool before the model.
      */
     static ConfigurableApplicationContext start(String... args) {
         RoleSettings settings = RoleSettings.read(args);
         String address = settings.required(RoleSettings.DATABASE_URL);
         String password = settings.required(RoleSettings.APP_PASSWORD);
-        PgPool database = PgRuntime.pool(address, password, JOBS_AT_ONCE + 1);
-        PgScheduler scheduler;
+        SecretPort secrets = new EnvironmentSecrets(settings::optional);
+        BigDecimal defaultBudget = MonthlyBudgets.defaultLimit(settings);
+        RegionPack pack = RegionPacks.read(settings.required(RegionPacks.SETTING));
+        Deque<AutoCloseable> opened = new ArrayDeque<>();
         try {
+            OtelTelemetry telemetry = ApiRole.telemetry(settings);
+            opened.push(telemetry);
+            Optional<EmbeddingPort> model = Models.vectorAdapter(pack, settings::optional, secrets);
+            if (model.orElse(null) instanceof AutoCloseable closeable) {
+                opened.push(closeable);
+            }
+            PgPool database = PgRuntime.pool(address, password, JOBS_AT_ONCE + 1);
+            opened.push(database);
+            Optional<Embeddings> embeddings = model.map(adapter -> Models.embeddings(pack, adapter,
+                    new DatabaseAudit(database), new DatabaseMetering(database),
+                    new DatabaseBudgets(database, pack.policy().timeZone(), defaultBudget, Clock.systemUTC()), telemetry,
+                    database::insideTx));
             DatabaseIdempotencyKeys keys = new DatabaseIdempotencyKeys(database);
-            JobRunner jobs = new JobRunner(database, List.of(new DocumentIngestion(database, new PgSearch(database), TokenCount::of)));
-            scheduler = PgScheduler.of(address, password, List.of(
+            PgScheduler scheduler = PgScheduler.of(address, password, List.of(
                     new Recurring("remove-expired-idempotency-keys", KEYS_EVERY, () -> removed(keys.removeExpired()))),
-                    JOBS_AT_ONCE, jobs);
-        } catch (RuntimeException e) {
-            database.close();
-            throw e;
-        }
-        ConfigurableApplicationContext worker;
-        try {
-            worker = new SpringApplicationBuilder(WorkerRole.class)
+                    JOBS_AT_ONCE, new JobRunner(database, handlers(database, embeddings)));
+            opened.push(scheduler);
+            ConfigurableApplicationContext worker = new SpringApplicationBuilder(WorkerRole.class)
                     .web(WebApplicationType.NONE)
                     .properties("spring.main.keep-alive=true")
                     .initializers(context -> {
                         GenericApplicationContext beans = (GenericApplicationContext) context;
+                        beans.registerBean(OtelTelemetry.class, () -> telemetry);
+                        model.ifPresent(adapter -> beans.registerBean(EmbeddingPort.class, () -> adapter));
                         beans.registerBean(PgPool.class, () -> database);
                         beans.registerBean(PgScheduler.class, () -> scheduler);
                     })
                     .run(args);
-        } catch (RuntimeException e) {
-            scheduler.close();
-            database.close();
-            throw e;
-        }
-        try {
+            opened.push(worker);
             scheduler.start();
             return worker;
         } catch (RuntimeException e) {
-            worker.close();
+            opened.forEach(each -> close(each, e));
             throw e;
+        }
+    }
+
+    /** What does each type of job. Without vectors in the region, documents are found by their words alone. */
+    private static List<JobHandler> handlers(PgPool database, Optional<Embeddings> embeddings) {
+        Optional<DocumentVectors> vectors = embeddings.map(made -> new DocumentVectors(database,
+                new DatabaseJobs(database, new PgJobs(database)), made, new PgVectors(database)));
+        List<JobHandler> handlers = new ArrayList<>(List.of(
+                new DocumentIngestion(database, new PgSearch(database), TokenCount::of, vectors)));
+        vectors.ifPresent(handlers::add);
+        return handlers;
+    }
+
+    /** Closing twice does nothing, so it does not matter that the context may have closed some. */
+    private static void close(AutoCloseable opened, RuntimeException why) {
+        try {
+            opened.close();
+        } catch (Exception e) {
+            why.addSuppressed(e);
         }
     }
 

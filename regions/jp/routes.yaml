@@ -33,5 +33,5 @@ routes:
   # be compared with its own: another one needs all documents to be taken in again.
   text_embedding:
     models: [openai/text-embedding-3-large]
-    timeout_seconds: 30
+    timeout_seconds: 15
     checks: input

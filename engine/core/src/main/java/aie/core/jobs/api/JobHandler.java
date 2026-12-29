@@ -15,6 +15,10 @@ public interface JobHandler {
     enum Outcome {
         /** It is done, now or by a run before. */
         DONE,
+        /** A part of it is done, and the next run, which comes as soon as the jobs of others leave room, does more. */
+        MORE,
+        /** It could do nothing now, for a reason that is not its own and passes, so it looks again later, however long it takes. */
+        LATER,
         /**
          * What it is about is not there. Just after the job started it may still be on its way; later, something newer took
          * its place, or it was removed, and the job is canceled.

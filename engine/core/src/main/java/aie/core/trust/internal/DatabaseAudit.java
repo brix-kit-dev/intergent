@@ -35,6 +35,12 @@ public final class DatabaseAudit implements Audit {
         this.keys = new TenantKeys(masterKey);
     }
 
+    /** For a role whose calls hold nothing sensitive, so that it is not given the master key (point 148). */
+    public DatabaseAudit(DatabasePort database) {
+        this.database = Objects.requireNonNull(database, "The audit is kept in the database");
+        this.keys = null;
+    }
+
     @Override
     public void add(Entry entry, Content content) {
         Objects.requireNonNull(content, "An entry's content is Content.NONE when it has none");
@@ -43,6 +49,9 @@ public final class DatabaseAudit implements Audit {
             String answerHmac = null;
             String keyId = null;
             if (entry.dataClass() == DataClass.SENSITIVE && (content.question() != null || content.answer() != null)) {
+                if (keys == null) {
+                    throw new IllegalStateException("This role was given no master key for the audit of sensitive content");
+                }
                 TenantKeys.Key key = keys.of(tx, entry.tenantId());
                 keyId = key.keyId();
                 questionHmac = content.question() == null ? null : key.hmac("question", content.question());

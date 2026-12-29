@@ -183,7 +183,8 @@ class PackagedJarIT {
 
     /**
      * Point 20: the worker role removes an idempotency key that has expired, with no request that asks for it, and keeps the
-     * others. Point 144: it takes in a document that was pushed. It stops on SIGTERM.
+     * others. Points 144 and 148: it takes in a document that was pushed, and makes its vectors with the dev pack's stand-in for
+     * a model. It stops on SIGTERM.
      */
     @Test
     void theJarWorksAsAWorkerAndStopsOnSigterm() throws IOException, InterruptedException, SQLException {
@@ -204,14 +205,18 @@ class PackagedJarIT {
                     (tenant_id, document_id, version, job_id, title, data_class, acl, content, content_hash)
                 VALUES ('ten_worker', 'doc_1', 1, 'job_1', 'FAQ', 'public', '{public}', '10時から19時です。', repeat('a', 64));
                 """);
-        Started worker = start(Map.of("ENGINE_APP_PASSWORD", TestDatabase.APP_PASSWORD), "--role=worker");
+        Started worker = start(Map.of("ENGINE_APP_PASSWORD", TestDatabase.APP_PASSWORD, "DEPLOY_REGION", "dev",
+                "ENGINE_DEFAULT_MONTHLY_BUDGET_USD", "100"), "--role=worker");
         try {
             await().atMost(API_START_TIMEOUT).failFast("the worker ended", () -> !worker.process().isAlive()).untilAsserted(() ->
                     assertThat(TestDatabase.firstColumn(DATABASE, "SELECT idempotency_key FROM engine.tenancy_idempotency_keys"))
                             .containsExactly("new"));
             await().atMost(API_START_TIMEOUT).failFast("the worker ended", () -> !worker.process().isAlive()).untilAsserted(() ->
-                    assertThat(TestDatabase.firstColumn(DATABASE, "SELECT status FROM engine.jobs_jobs")).containsExactly("succeeded"));
+                    assertThat(TestDatabase.firstColumn(DATABASE, "SELECT type || ' ' || status FROM engine.jobs_jobs"))
+                            .containsExactlyInAnyOrder("document_ingestion succeeded", "document_vectors succeeded"));
             assertThat(TestDatabase.firstColumn(DATABASE, "SELECT content FROM engine.knowledge_chunks")).containsExactly("10時から19時です。");
+            assertThat(TestDatabase.firstColumn(DATABASE, "SELECT document_id || ' ' || position FROM engine.knowledge_vectors"))
+                    .containsExactly("doc_1 1");
         } finally {
             worker.process().destroy();
         }

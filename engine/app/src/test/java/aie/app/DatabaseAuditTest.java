@@ -625,6 +625,19 @@ class DatabaseAuditTest {
                 .as(sql).isInstanceOf(DatabaseException.class).hasStackTraceContaining("violates check constraint \"" + check + "\""));
     }
 
+    /** Point 148: a role whose calls hold nothing sensitive has no master key, and cannot keep an entry that needs one. */
+    @Test
+    void withoutAMasterKeyOnlySensitiveContentIsRefused() throws SQLException {
+        DatabaseAudit without = new DatabaseAudit(pool);
+
+        without.add(vectors(Event.MODEL_CALLED), Content.NONE);
+
+        assertThatThrownBy(() -> without.add(sensitive(TENANT, Event.MODEL_CALLED), new Content("Hello?", null)))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("master key");
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT event FROM engine.trust_audit_records WHERE tenant_id = '" + TENANT + "'"))
+                .containsExactly("model_called");
+    }
+
     /** M3-5-3: the master key is 32 bytes, as AES-256 needs. */
     @Test
     void theMasterKeyIsThirtyTwoBytes() {
