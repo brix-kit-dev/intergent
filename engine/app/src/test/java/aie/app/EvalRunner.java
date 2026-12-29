@@ -23,6 +23,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -32,6 +35,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.ToIntFunction;
+import java.util.stream.Stream;
 import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.testcontainers.containers.Container.ExecResult;
@@ -60,6 +65,8 @@ final class EvalRunner implements AutoCloseable {
 
     private final Api api;
     private final Map<String, Set<String>> sentences = new HashMap<>();
+    /** The key of the application that has pushed the shop's documents, once a case needed one. */
+    private String shopKey;
     private final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(10)).build();
 
@@ -85,8 +92,17 @@ final class EvalRunner implements AutoCloseable {
      * @param address where it serves
      * @param key the tenant's server key, which is never printed
      * @param model the model that answers, with no fallback (M3-9-5)
+     * @param tenant the tenant's ID
+     * @param database what the role works with
+     * @param settings what the role was started with
      */
-    record Api(ConfigurableApplicationContext context, URI address, String key, String model) implements AutoCloseable {
+    record Api(ConfigurableApplicationContext context, URI address, String key, String model, String tenant,
+            PostgreSQLContainer database, List<String> settings) implements AutoCloseable {
+
+        /** Where the shop's documents are, those of V-5 and what its customers say, each as language/name.md. */
+        private static final List<Path> SHOP = List.of(Path.of("src/test/resources/shop"), Path.of("src/test/resources/shop-voices"));
+        /** How long the shop's documents and their vectors may take. */
+        private static final Duration TAKING_IN = Duration.ofMinutes(3);
 
         /**
          * Starts the api role on a fresh database with a region pack, every route that names the model cut down to it
@@ -119,11 +135,8 @@ final class EvalRunner implements AutoCloseable {
                         TestDatabase.APP_PASSWORD));
                 String tenant = provisioning.createTenant("jp1", null);
                 String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "public")).key();
-                Api api = new Api(context, URI.create("http://127.0.0.1:" + port + "/"), key, model);
-                ModelSpec spec = RegionPacks.read(region).models().get(model);
-                if (!spec.paidBy().contains(ModelSpec.Payer.PLATFORM)) {
-                    api.placeModelKey(spec.adapter(), RoleSettings.read(args.toArray(String[]::new)));
-                }
+                Api api = new Api(context, URI.create("http://127.0.0.1:" + port + "/"), key, model, tenant, database, args);
+                api.placeModelKey(key);
                 return api;
             } catch (IOException | InterruptedException | RuntimeException e) {
                 context.close();
@@ -131,8 +144,57 @@ final class EvalRunner implements AutoCloseable {
             }
         }
 
-        /** Places the key of the model's deployment, which the role was started with, as the application's own. */
-        private void placeModelKey(String provider, RoleSettings settings) throws IOException, InterruptedException {
+        /**
+         * Another application of the tenant, whose documents are the shop's: pushed as a host pushes them, and taken in by a
+         * worker with the pack's own model of vectors, which this waits for.
+         *
+         * @return its key
+         */
+        String withTheShopsDocuments() throws IOException, InterruptedException, SQLException {
+            Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(database.getJdbcUrl(), TestDatabase.APP_PASSWORD));
+            String shop = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "public")).key();
+            placeModelKey(shop);
+            try (ConfigurableApplicationContext worker = WorkerRole.start(settings.toArray(String[]::new));
+                    HttpClient http = HttpClient.newHttpClient()) {
+                for (Path root : SHOP) {
+                    try (Stream<Path> files = Files.walk(root)) {
+                        for (Path file : files.filter(path -> path.toString().endsWith(".md")).sorted().toList()) {
+                            String[] parts = Files.readString(file).split("\n", 2);
+                            String id = file.getParent().getFileName() + ":" + file.getFileName().toString().replace(".md", "");
+                            HttpResponse<String> pushed = http.send(HttpRequest.newBuilder(address.resolve("v1/knowledge/documents/" + id))
+                                    .timeout(WAIT).header("Authorization", "Bearer " + shop).header("Content-Type", "application/json")
+                                    .PUT(BodyPublishers.ofString(JSON.writeValueAsString(Map.of("title", parts[0].replaceFirst("^# ", ""),
+                                            "content", parts[1], "format", "markdown")))).build(), HttpResponse.BodyHandlers.ofString());
+                            if (pushed.statusCode() != 202) {
+                                throw new IllegalStateException(file + " was not taken: " + pushed.statusCode() + " " + pushed.body());
+                            }
+                        }
+                    }
+                }
+                long until = System.nanoTime() + TAKING_IN.toNanos();
+                while (!TestDatabase.firstColumn(database, "SELECT status FROM engine.jobs_jobs WHERE status <> 'succeeded'").isEmpty()) {
+                    if (System.nanoTime() > until) {
+                        throw new IllegalStateException("The shop's documents were not taken in within " + TAKING_IN + ": "
+                                + TestDatabase.firstColumn(database, "SELECT type || ' ' || status || ' ' || count(*) FROM engine.jobs_jobs"
+                                        + " GROUP BY type, status ORDER BY 1"));
+                    }
+                    Thread.sleep(200);
+                }
+            }
+            return shop;
+        }
+
+        /**
+         * Places the key of the model's deployment, which the role was started with, as the own key of the application whose key
+         * this is, unless the platform pays for the model.
+         */
+        private void placeModelKey(String key) throws IOException, InterruptedException {
+            RoleSettings settings = RoleSettings.read(this.settings.toArray(String[]::new));
+            ModelSpec spec = RegionPacks.read(settings.required(RegionPacks.SETTING)).models().get(model);
+            if (spec.paidBy().contains(ModelSpec.Payer.PLATFORM)) {
+                return;
+            }
+            String provider = spec.adapter();
             String deployment = RegionPack.deployment(model).replace('-', '_');
             byte[] own = new EnvironmentSecrets(settings::optional).secret("engine.model." + deployment + ".api.key").orElseThrow();
             HttpRequest place = HttpRequest.newBuilder(address.resolve("v1/model-keys/" + provider)).timeout(WAIT)
@@ -239,8 +301,14 @@ final class EvalRunner implements AutoCloseable {
      *
      * @return every sample, in the order of the cases and their numbers
      */
-    List<Sample> run(List<EvalCase> cases, int samples, Writer results) throws IOException, InterruptedException {
-        if (cases.isEmpty() || samples < 1) {
+    List<Sample> run(List<EvalCase> cases, int samples, Writer results) throws IOException, InterruptedException, SQLException {
+        return run(cases, any -> samples, results);
+    }
+
+    /** As {@link #run(List, int, Writer)}, with as many samples of each case as this says, which may be none. */
+    List<Sample> run(List<EvalCase> cases, ToIntFunction<EvalCase> samples, Writer results)
+            throws IOException, InterruptedException, SQLException {
+        if (cases.stream().mapToInt(samples).sum() < 1) {
             throw new IllegalArgumentException("A run has at least one case and one sample of each");
         }
         List<Sample> all = new ArrayList<>();
@@ -250,7 +318,7 @@ final class EvalRunner implements AutoCloseable {
                 throw new IllegalArgumentException("The region pack routes no task " + evalCase.task() + ", which the case "
                         + evalCase.id() + " asks for");
             }
-            for (int number = 1; number <= samples; number++) {
+            for (int number = 1; number <= samples.applyAsInt(evalCase); number++) {
                 Sample sample = sample(evalCase, number, prompt);
                 results.write(JSON.writeValueAsString(line(sample)) + "\n");
                 results.flush();
@@ -262,11 +330,13 @@ final class EvalRunner implements AutoCloseable {
     }
 
     /** One sample: a new conversation, each turn in it until the last or one before it that does not complete. */
-    private Sample sample(EvalCase evalCase, int number, Set<String> prompt) throws IOException, InterruptedException {
+    private Sample sample(EvalCase evalCase, int number, Set<String> prompt)
+            throws IOException, InterruptedException, SQLException {
+        String key = key(evalCase);
         Map<String, Object> start = new LinkedHashMap<>();
         start.put("external_user_id", "eval " + evalCase.id() + " #" + number);
         start.put("locale", evalCase.language().code());
-        HttpResponse<String> started = post("v1/conversations", start);
+        HttpResponse<String> started = post(key, "v1/conversations", start);
         if (started.statusCode() != 201) {
             throw new IllegalStateException("The conversation of " + evalCase.id() + " #" + number + " did not start: "
                     + started.statusCode() + " " + started.body());
@@ -281,7 +351,7 @@ final class EvalRunner implements AutoCloseable {
                 message.put("data_class", evalCase.dataClass());
             }
             long sent = System.nanoTime();
-            HttpResponse<String> answered = post("v1/conversations/" + conversation + "/messages", message);
+            HttpResponse<String> answered = post(key, "v1/conversations/" + conversation + "/messages", message);
             Turn turn = turn(answered, Duration.ofNanos(System.nanoTime() - sent).toMillis());
             turns.add(turn);
             answers.add(new EvalJudge.Answer(turn.ending(), turn.text()));
@@ -325,10 +395,17 @@ final class EvalRunner implements AutoCloseable {
         return new Turn(requestId, ending, "", 0, 0, millis);
     }
 
-    /** What the tenant's calls used and cost this month, by model and by who pays, by the engine's own metering (M3-6-4). */
+    /**
+     * What the calls of the run's applications used and cost this month, by model and by who pays, by the engine's own metering
+     * (M3-6-4), and what the shop's documents took to be found.
+     */
     String usage() throws IOException, InterruptedException {
+        return shopKey == null ? usage(api.key()) : usage(api.key()) + "; with the shop's documents: " + usage(shopKey);
+    }
+
+    private String usage(String key) throws IOException, InterruptedException {
         HttpResponse<String> response = http.send(HttpRequest.newBuilder(api.address().resolve("v1/usage")).timeout(WAIT)
-                .header("Authorization", "Bearer " + api.key()).GET().build(), HttpResponse.BodyHandlers.ofString());
+                .header("Authorization", "Bearer " + key).GET().build(), HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() != 200) {
             throw new IllegalStateException("The usage could not be read: " + response.statusCode() + " " + response.body());
         }
@@ -368,9 +445,20 @@ final class EvalRunner implements AutoCloseable {
         return report.toString();
     }
 
-    private HttpResponse<String> post(String path, Map<String, Object> body) throws IOException, InterruptedException {
+    /** The key of an application that has pushed what the case's business has told the engine. */
+    private String key(EvalCase evalCase) throws IOException, InterruptedException, SQLException {
+        if (evalCase.documents() == null) {
+            return api.key();
+        }
+        if (shopKey == null) {
+            shopKey = api.withTheShopsDocuments();
+        }
+        return shopKey;
+    }
+
+    private HttpResponse<String> post(String key, String path, Map<String, Object> body) throws IOException, InterruptedException {
         HttpRequest request = HttpRequest.newBuilder(api.address().resolve(path)).timeout(WAIT)
-                .header("Authorization", "Bearer " + api.key())
+                .header("Authorization", "Bearer " + key)
                 .header("Idempotency-Key", UUID.randomUUID().toString())
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")

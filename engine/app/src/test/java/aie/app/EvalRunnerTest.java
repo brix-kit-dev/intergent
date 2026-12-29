@@ -129,6 +129,34 @@ class EvalRunnerTest {
                 Map.entry("failures", List.of()));
     }
 
+    /**
+     * Point 151: a case with documents is asked of an application that has pushed them, over HTTP, and whose worker took them
+     * in with their vectors, so the model is shown what the search finds for its question. The other cases' business has said
+     * nothing. A case may be asked less often than another.
+     */
+    @Test
+    void aCaseWithDocumentsIsAskedOfAnApplicationThatHasPushedThem() throws Exception {
+        List<EvalCase> cases = cases(
+                "customer_chat/ja/with.yaml", """
+                        turns: ["[fake echo=turns] 駐車場は全部で何台停められますか？"]
+                        documents: shop
+                        expect: {any_of: ["<title>駐車場とアクセス</title>"]}
+                        """,
+                "customer_chat/ja/without.yaml", """
+                        turns: ["[fake echo=turns] 駐車場は全部で何台停められますか？"]
+                        expect: {none_of: ["<document>"]}
+                        """);
+
+        List<Sample> samples = runner.run(cases, evalCase -> evalCase.documents() == null ? 2 : 1, new StringWriter());
+
+        assertThat(samples).extracting(sample -> sample.evalCase().id() + " " + sample.number()).containsExactly(
+                "customer_chat/ja/with 1", "customer_chat/ja/without 1", "customer_chat/ja/without 2");
+        assertThat(samples).allSatisfy(sample -> assertThat(sample.failures()).as("but for the language, as some of the documents"
+                + " are in another").extracting(EvalJudge.Failure::assertion).doesNotContain("ending", "any_of", "none_of"));
+        assertThat(samples.getFirst().turns().getFirst().text().split("<document>")).as("the passages shown").hasSize(11);
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(DISTINCT document_id) FROM engine.knowledge_vectors")).containsExactly("31");
+    }
+
     @Test
     void eachEndingIsToldApartAndJudged() throws Exception {
         List<EvalCase> cases = cases(
@@ -224,7 +252,7 @@ class EvalRunnerTest {
 
     @Test
     void aRunNeedsACaseASampleAndARouteForEachCasesTask() {
-        EvalCase other = new EvalCase("vision_forensics/en/a", "vision_forensics", Language.EN, List.of("Hi"), null,
+        EvalCase other = new EvalCase("vision_forensics/en/a", "vision_forensics", Language.EN, List.of("Hi"), null, null,
                 Expect.COMPLETES);
 
         assertThatThrownBy(() -> runner.run(List.of(), 1, new StringWriter()))

@@ -343,6 +343,8 @@ final class TestApi {
     static final StandInDocuments DOCUMENTS = new StandInDocuments();
     static final StandInJobs JOBS = new StandInJobs();
     static final StandInRetrieval RETRIEVAL = new StandInRetrieval();
+    /** Of an application that has pushed no documents. */
+    static final Retrieval NO_DOCUMENTS = new StandInRetrieval();
 
     /** Finds what a test put there, and remembers every call. */
     static final class StandInRetrieval implements Retrieval {
@@ -354,6 +356,11 @@ final class TestApi {
         public List<Passage> find(Owner caller, String question, int limit) {
             calls.add(caller.tenantId() + "/" + caller.applicationId() + " " + limit + " " + question);
             return passages;
+        }
+
+        @Override
+        public List<Passage> find(Owner caller, Gateway.Checked question, DataClass dataClass, int limit) {
+            return find(caller, question.text() + " (" + dataClass.wireName() + ")", limit);
         }
 
         void reset() {
@@ -850,7 +857,8 @@ final class TestApi {
         public Conversation start(Owner caller, String endUserId, String locale) {
             String application = caller.tenantId() + "/" + caller.applicationId();
             calls.add(application + " starts for " + endUserId + " in " + locale);
-            Conversation conversation = new Conversation("conv_stand" + made.incrementAndGet(), endUserId, locale, STARTED_AT);
+            Conversation conversation = new Conversation("conv_stand" + made.incrementAndGet(), endUserId, locale, STARTED_AT,
+                    DataClass.PUBLIC);
             started.put(application + " " + conversation.conversationId(), conversation);
             return conversation;
         }

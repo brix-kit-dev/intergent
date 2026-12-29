@@ -1,5 +1,8 @@
 # Every published prompt version and the SHA-256 of its text (M3-2). A published version never changes: PromptsTest
 # fails when a file differs from its line here, so a new text goes into a new version, with a line of its own.
 4bc13f33305dc9445055de613a2c8e9f5d07b44f9f2c9c06efaba07d0e655483  customer_chat/claude/v1.txt
+37eab0921cf369243dc145cce90793cfa9e282cd7282a9cd295dd744c99406f3  customer_chat/claude/v2.txt
 b7c13062896c39c9d7f56619648c7ea18f0cae87314dad05753db4a91e5a1980  customer_chat/fake/v1.txt
+7c2bce140e6075da8f8fd21f1594edb2ceb941a57bcb077b53ff619e9023258b  customer_chat/fake/v2.txt
 dbacaf461ee7511a8a129fe5e2ee79d89e81213ac478820e406c60dc615cbb3e  customer_chat/gpt/v1.txt
+0baf9856e668b8fa0536adbb0d1157cd8ca0813d1796e7e1a0795ea12fc9327b  customer_chat/gpt/v2.txt

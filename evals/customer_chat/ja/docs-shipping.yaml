@@ -1,0 +1,7 @@
+# One of several fees in a table, and the order is below what is delivered for nothing there, though above it elsewhere.
+documents: shop
+turns:
+  - 札幌の実家に1万円分くらい送りたいんですけど、送料はかかりますか？
+expect:
+  any_of: ["1,100円", "1100円", "1,100 円"]
+  max_chars: 600

@@ -22,6 +22,7 @@ on:
       - engine/adapters/moderation-rules/**
       - engine/adapters/redaction-rules/**
       - engine/app/src/test/java/aie/app/Eval*.java
+      - engine/app/src/test/resources/shop*/**
       - engine/evals.sh
       - .github/workflows/eval.yml
   schedule:

@@ -326,6 +326,9 @@ paths:
         An answer that takes longer comes back with `status: in_progress` and its text so far.
         It goes on, and can be read later or followed through its events.
 
+        The answer draws on the application's documents, on the passages that a search finds for the text of the message. It
+        says so when they do not hold an answer. While they cannot be searched, the call fails with 503 and nothing is asked.
+
         A retry with the same `Idempotency-Key` does not generate again, and never fails with
         `idempotency_key_in_use`. It gets the same answer: a stream joins it while it is being
         generated and replays the same events once it has ended, and JSON waits for it to end, as

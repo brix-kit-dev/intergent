@@ -40,8 +40,8 @@ public interface Audit {
      *       call went with an application's; no rule.
      *   <li>{@link Event#OUTPUT_BLOCKED}: all of those and the rule.
      * </ul>
-     * A call that makes vectors is about no one's message (point 148): it has no message, no prompt, and no end user nor
-     * conversation, as when a document is taken in.
+     * A call that makes vectors has no message, no prompt, and no end user nor conversation (point 148). One made of an end
+     * user's question has the request ID of the answer's own entries (point 151).
      *
      * @param requestId the request the entry belongs to, as the log lines of that request carry it, or the job; or null for
      *     a call that neither made

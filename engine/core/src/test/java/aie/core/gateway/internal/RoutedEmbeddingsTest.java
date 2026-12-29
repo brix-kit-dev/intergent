@@ -11,6 +11,7 @@ import aie.core.gateway.api.Embeddings.Request;
 import aie.core.gateway.api.Embeddings.Result;
 import aie.core.gateway.api.Embeddings.Vectors;
 import aie.core.gateway.api.Embeddings.Why;
+import aie.core.gateway.api.Gateway;
 import aie.core.gateway.api.ModelSpec;
 import aie.core.metering.api.Budgets;
 import aie.core.metering.api.Metering;
@@ -22,6 +23,7 @@ import aie.ports.DatabaseBusyException;
 import aie.ports.EmbeddingPort;
 import aie.ports.ModelPort;
 import aie.ports.TelemetryPort;
+import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.YearMonth;
@@ -29,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -359,6 +362,47 @@ class RoutedEmbeddingsTest {
         embeddings.ofQuestion(new Question("ten_a", "app_a", DataClass.INTERNAL, "Open?", Duration.ofSeconds(2)));
 
         assertThat(audited).hasSize(4).extracting(Audit.Entry::dataClass).containsOnly(DataClass.INTERNAL);
+    }
+
+    /** Blueprint 9.1: a question that the gateway has checked is not checked again, and keeps the class that check found. */
+    @Test
+    void aQuestionWithAReceiptIsNotCheckedAgain() {
+        input = text -> new Checks.Passed(DataClass.INTERNAL);
+        Gateway.Checked receipt = receipt("Open?");
+        events.clear();
+
+        assertThat(embeddings.ofQuestion(new Question("ten_a", "app_a", DataClass.PUBLIC, "Open?", Duration.ofSeconds(2), receipt)))
+                .isInstanceOf(Vectors.class);
+
+        assertThat(events).contains("mask", "call").doesNotContain("check");
+        assertThat(audited).extracting(Audit.Entry::dataClass).containsOnly(DataClass.INTERNAL);
+    }
+
+    /** A-15: nobody gets around the check with a receipt for another text, of another application, or of its own making. */
+    @Test
+    void onlyAGatewaysReceiptForTheVeryTextWillDo() {
+        input = text -> new Checks.Passed(DataClass.PUBLIC);
+        Gateway.Checked receipt = receipt("Open?");
+        Gateway.Checked forged = (Gateway.Checked) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {Gateway.Checked.class},
+                (proxy, method, arguments) -> method.invoke(receipt, arguments));
+
+        for (Question question : List.of(new Question("ten_a", "app_a", DataClass.PUBLIC, "Closed?", MINUTE, receipt),
+                new Question("ten_b", "app_a", DataClass.PUBLIC, "Open?", MINUTE, receipt),
+                new Question("ten_a", "app_b", DataClass.PUBLIC, "Open?", MINUTE, receipt),
+                new Question("ten_a", "app_a", DataClass.PUBLIC, "Open?", MINUTE, forged))) {
+            assertThatThrownBy(() -> embeddings.ofQuestion(question)).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("A question goes unchecked only with a gateway's receipt for this very text (A-15)");
+        }
+        assertThat(calls).isEmpty();
+    }
+
+    private Gateway.Checked receipt(String text) {
+        Gateway gateway = new RoutingGateway(Map.of("m", new RoutingGateway.Model((request, output) -> {
+            throw new UnsupportedOperationException();
+        }, DataClass.SENSITIVE, ModelSpec.Price.FREE)), Map.of("chat", new Route(List.of("m"), MINUTE, CheckMode.INPUT,
+                Map.of("m", new Prompt("chat/test/v1", "Answer.")))), checks, (entry, content) -> { }, estimate -> used -> { }, budgets,
+                telemetry, 1, () -> false);
+        return (Gateway.Checked) gateway.checkInput(new Gateway.Caller("ten_a", "app_a", "eu_a", "conv_a"), "chat", text);
     }
 
     /** The time counts from when the question came, whatever took it, and nobody has more than the region's pack gives. */

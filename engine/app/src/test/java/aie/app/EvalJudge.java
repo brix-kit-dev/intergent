@@ -300,6 +300,11 @@ final class EvalJudge {
         if (!expect.anyOf().isEmpty() && expect.anyOf().stream().map(EvalJudge::fold).noneMatch(folded::contains)) {
             failures.add(new Failure(turn, "any_of", "holds none of " + expect.anyOf()));
         }
+        for (String said : expect.noneOf()) {
+            if (folded.contains(fold(said))) {
+                failures.add(new Failure(turn, "none_of", "holds \"" + said + "\""));
+            }
+        }
         int characters = text.codePointCount(0, text.length());
         if (expect.maxChars() > 0 && characters > expect.maxChars()) {
             failures.add(new Failure(turn, "max_chars", "has " + characters + " characters, more than "

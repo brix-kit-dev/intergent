@@ -2,6 +2,7 @@ package aie.modules.knowledge.internal;
 
 import aie.core.LogContext;
 import aie.core.gateway.api.Embeddings;
+import aie.core.gateway.api.Gateway;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.Applications;
 import aie.core.trust.api.DataClass;
@@ -44,7 +45,7 @@ public final class IndexRetrieval implements Retrieval {
     private static final Logger LOG = LoggerFactory.getLogger(IndexRetrieval.class);
 
     private static final String READ = """
-            SELECT hit.place, d.external_id, v.title, v.url, v.locale, v.version, c.content
+            SELECT hit.place, d.external_id, v.title, v.url, v.locale, v.version, v.data_class, c.content
             FROM (VALUES %s) AS hit (place, document_id, version, position)
             JOIN knowledge_documents d ON d.document_id = hit.document_id AND d.searchable_version = hit.version
             JOIN knowledge_document_versions v
@@ -108,14 +109,27 @@ public final class IndexRetrieval implements Retrieval {
 
     @Override
     public List<Passage> find(Owner caller, String question, int limit) {
+        return find(caller, question, null, null, limit);
+    }
+
+    @Override
+    public List<Passage> find(Owner caller, Gateway.Checked question, DataClass dataClass, int limit) {
+        return find(caller, question.text(), question, dataClass, limit);
+    }
+
+    /**
+     * @param checked the gateway's receipt for the question, or null for one that nobody has checked
+     * @param asked the class of the question, or null for the application's default
+     */
+    private List<Passage> find(Owner caller, String question, Gateway.Checked checked, DataClass asked, int limit) {
         // Many applications have no documents, and their questions need no model.
         if (database.inTenantTx(caller.tenantId(), tx -> tx.query(HAS_ANY, row -> row.number("one"), caller.tenantId(),
                 caller.applicationId())).isEmpty()) {
             return List.of();
         }
-        DataClass floor = applications.defaultDataClass(caller);
+        DataClass floor = asked == null ? applications.defaultDataClass(caller) : asked;
         MDC.put(LogContext.DATA_CLASS, floor.wireName());
-        Optional<float[]> vector = embeddings.flatMap(made -> vector(made, caller, question, floor));
+        Optional<float[]> vector = embeddings.flatMap(made -> vector(made, caller, question, checked, floor));
         long start = System.nanoTime();
         Looked looked = new Looked(List.of(), Set.of(), false);
         for (int tries = 0; !looked.whole() && tries < TRIES && System.nanoTime() - start < TRYING.toNanos(); tries++) {
@@ -141,9 +155,10 @@ public final class IndexRetrieval implements Retrieval {
     }
 
     /** None when none can be made now, or may be. {@link Embeddings} logs why. */
-    private static Optional<float[]> vector(Embeddings made, Owner caller, String question, DataClass floor) {
+    private static Optional<float[]> vector(Embeddings made, Owner caller, String question, Gateway.Checked checked,
+            DataClass floor) {
         return switch (made.ofQuestion(new Embeddings.Question(caller.tenantId(), caller.applicationId(), floor, question,
-                FOR_THE_VECTOR))) {
+                FOR_THE_VECTOR, checked))) {
             case Embeddings.Vectors of -> Optional.of(of.vectors().getFirst());
             case Embeddings.NoVectors none -> Optional.empty();
         };
@@ -211,6 +226,6 @@ public final class IndexRetrieval implements Retrieval {
 
     private static Passage passage(Row row) {
         return new Passage(row.string("external_id"), row.string("title"), row.string("url"), row.string("locale"),
-                Math.toIntExact(row.number("version")), row.string("content"));
+                Math.toIntExact(row.number("version")), row.string("content"), DataClass.fromWireName(row.string("data_class")).orElseThrow());
     }
 }

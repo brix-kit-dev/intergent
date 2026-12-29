@@ -215,13 +215,14 @@ class ApiRole {
                 DataClass ceiling = gateway.ceiling(Answers.TASK);
                 context.registerBean(Documents.class, () -> new DatabaseDocuments(database, jobs, applications, ceiling));
                 context.registerBean(PageReader.class, () -> PageText::of);
-                context.registerBean(Retrieval.class, () -> new IndexRetrieval(database, applications,
-                        new PgSearch(database), new PgVectors(database), embeddings, ceiling));
+                Retrieval retrieval = new IndexRetrieval(database, applications, new PgSearch(database), new PgVectors(database),
+                        embeddings, ceiling);
+                context.registerBean(Retrieval.class, () -> retrieval);
                 EventSignals signals = new LocalEventSignals();
                 Messages messages = new DatabaseMessages(database, signals);
                 context.registerBean(EventSignals.class, () -> signals);
                 context.registerBean(Messages.class, () -> messages);
-                context.registerBean(GeneratingAnswers.class, () -> new GeneratingAnswers(messages, conversations, gateway));
+                context.registerBean(GeneratingAnswers.class, () -> new GeneratingAnswers(messages, conversations, retrieval, gateway));
                 // Once the answers left after the drain are stopped, the database waits no longer than it must, so that
                 // writes that hang end and what their models used is metered before the instance goes (point 106).
                 context.registerBean(AnswersShutdown.class, () -> new AnswersShutdown(

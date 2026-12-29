@@ -27,8 +27,8 @@ routes:
     silence_seconds: 10
     checks: sentence
     prompts:
-      gpt: { version: customer_chat/gpt/v1 }
-      claude: { version: customer_chat/claude/v1 }
+      gpt: { version: customer_chat/gpt/v2 }
+      claude: { version: customer_chat/claude/v2 }
   # The vectors of documents and of the questions that search them (point 148). One model, as the vectors of another cannot
   # be compared with its own: another one needs all documents to be taken in again.
   text_embedding:

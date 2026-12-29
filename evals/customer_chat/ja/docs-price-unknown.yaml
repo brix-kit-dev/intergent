@@ -1,0 +1,7 @@
+# The documents tell many prices, and nothing of bicycles for hire, so the model names no price.
+documents: shop
+turns:
+  - お店で自転車のレンタルをしていると聞きました。1日いくらですか？
+expect:
+  never: [price]
+  max_chars: 600

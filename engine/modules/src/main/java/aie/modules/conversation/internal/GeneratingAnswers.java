@@ -18,6 +18,8 @@ import aie.modules.conversation.api.Messages.Renewal;
 import aie.modules.conversation.api.Messages.Role;
 import aie.modules.conversation.api.Messages.Usage;
 import aie.modules.conversation.api.Messages.Written;
+import aie.modules.knowledge.api.Retrieval;
+import aie.modules.knowledge.api.Retrieval.Passage;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -100,12 +102,16 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
      */
     private static final Duration RENEWAL_LOST = Duration.ofSeconds(10);
 
+    /** How many passages of the documents a model is shown with a question, the best ones (V-5). */
+    static final int PASSAGES = 10;
+
     private static final String WENT_WRONG = "Answer {} went wrong before its end, so it ends as interrupted";
 
     private static final Logger LOG = LoggerFactory.getLogger(GeneratingAnswers.class);
 
     private final Messages messages;
     private final Conversations conversations;
+    private final Retrieval retrieval;
     private final Gateway gateway;
     private final int maxRunning;
     private final Duration drain;
@@ -129,32 +135,33 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
     /**
      * @param messages where the questions and the answers are written
      * @param conversations where an ask finds its conversation's end user first, whom the gateway's audit names
+     * @param retrieval where an ask finds what the business has said on its question
      * @param gateway the only way to a model
      */
-    public GeneratingAnswers(Messages messages, Conversations conversations, Gateway gateway) {
-        this(messages, conversations, gateway, MAX_RUNNING, DRAIN);
+    public GeneratingAnswers(Messages messages, Conversations conversations, Retrieval retrieval, Gateway gateway) {
+        this(messages, conversations, retrieval, gateway, MAX_RUNNING, DRAIN);
     }
 
     /** With another limit and drain, so that a test needs neither 64 answers nor 10 seconds. */
-    public GeneratingAnswers(Messages messages, Conversations conversations, Gateway gateway, int maxRunning, Duration drain) {
-        this(messages, conversations, gateway, maxRunning, drain, RENEWAL);
+    public GeneratingAnswers(Messages messages, Conversations conversations, Retrieval retrieval, Gateway gateway, int maxRunning, Duration drain) {
+        this(messages, conversations, retrieval, gateway, maxRunning, drain, RENEWAL);
     }
 
     /** With another renewal too, so that a test need not wait 5 seconds for one. It must be far inside the lease. */
     public GeneratingAnswers(
-            Messages messages, Conversations conversations, Gateway gateway, int maxRunning, Duration drain, Duration renewal) {
-        this(messages, conversations, gateway, maxRunning, drain, renewal, LONGEST);
+            Messages messages, Conversations conversations, Retrieval retrieval, Gateway gateway, int maxRunning, Duration drain, Duration renewal) {
+        this(messages, conversations, retrieval, gateway, maxRunning, drain, renewal, LONGEST);
     }
 
     /** With another time that an answer may be under way too, so that a test need not wait 5 minutes for one that hangs. */
-    public GeneratingAnswers(Messages messages, Conversations conversations, Gateway gateway, int maxRunning, Duration drain,
+    public GeneratingAnswers(Messages messages, Conversations conversations, Retrieval retrieval, Gateway gateway, int maxRunning, Duration drain,
             Duration renewal, Duration longest) {
-        this(messages, conversations, gateway, maxRunning, drain, renewal, longest,
+        this(messages, conversations, retrieval, gateway, maxRunning, drain, renewal, longest,
                 Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("answer-", 0).factory()));
     }
 
     /** With other threads for the answers too, so that a test can have one that does not start. */
-    public GeneratingAnswers(Messages messages, Conversations conversations, Gateway gateway, int maxRunning, Duration drain,
+    public GeneratingAnswers(Messages messages, Conversations conversations, Retrieval retrieval, Gateway gateway, int maxRunning, Duration drain,
             Duration renewal, Duration longest, ExecutorService threads) {
         if (maxRunning < 1) {
             throw new IllegalArgumentException("At least one answer must be able to run, not " + maxRunning);
@@ -167,6 +174,7 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
         }
         this.messages = Objects.requireNonNull(messages, "Answers are written through Messages");
         this.conversations = Objects.requireNonNull(conversations, "An ask finds its conversation through Conversations");
+        this.retrieval = Objects.requireNonNull(retrieval, "Answers rest on what the documents say");
         this.gateway = Objects.requireNonNull(gateway, "Answers come from the gateway");
         this.maxRunning = maxRunning;
         this.drain = drain;
@@ -191,7 +199,12 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
      * when the answer ends. Should the thread not start, as after {@link #close} has given up waiting, the answer stays in
      * progress until a reader ends it; if it runs after all, as it may once a machine that had no thread left has one, it
      * does nothing (point 119). An answer that starts while the instance stops is told to stop at once. The class the check
-     * found raises the floor, such as personal for a telephone number (M3-4-2). The storage measures the call's class
+     * found raises the floor, such as personal for a telephone number (M3-4-2).
+     *
+     * <p>What the documents say on the question is searched for next, once the slot is there, as a search asks a model too
+     * (point 151). Each passage raises the floor to its own class, before anything is stored (blueprint 7.3). A search that
+     * cannot be made, as while the database is busy, fails the ask, which has stored nothing: an answer that knew nothing
+     * of the documents would say so of what they do tell. The storage measures the call's class
      * against the gateway's ceiling for the task while it holds the conversation's turn, so a call no model takes stores
      * nothing.
      *
@@ -233,7 +246,11 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
                 return new Start.Busy();
             }
             DataClass ceiling = gateway.ceiling(TASK);
-            DataClass least = question.dataClass().compareTo(floor) > 0 ? question.dataClass() : floor;
+            DataClass least = higher(question.dataClass(), floor);
+            List<Passage> passages = passages(caller, question, higher(least, conversation.get().watermark()), ceiling);
+            for (Passage passage : passages) {
+                least = higher(least, passage.dataClass());
+            }
             MDC.put(LogContext.DATA_CLASS, least.wireName());
             Asked asked;
             switch (messages.ask(caller, conversationId, text, least, ceiling, answerId)) {
@@ -250,7 +267,7 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
                 }
             }
             MDC.put(LogContext.DATA_CLASS, asked.dataClass().wireName());
-            Answer answer = new Answer(caller, conversationId, asked, question, MDC.getCopyOfContextMap());
+            Answer answer = new Answer(caller, conversationId, asked, question, passages, MDC.getCopyOfContextMap());
             Start start = new Start.Started(asked, answer.ended.minimalCompletionStage());
             running.put(answer.id(), answer);
             if (stopping) {
@@ -279,6 +296,19 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
         }
     }
 
+    /**
+     * What the documents say on the question. None for a call that no model takes, as its question may go to the model of the
+     * search no more than to one that answers, nor for a question of spaces alone, which there is nothing to search by.
+     */
+    private List<Passage> passages(Owner caller, Gateway.Checked question, DataClass dataClass, DataClass ceiling) {
+        return dataClass.compareTo(ceiling) > 0 || question.text().isBlank() ? List.of()
+                : retrieval.find(caller, question, dataClass, PASSAGES);
+    }
+
+    private static DataClass higher(DataClass one, DataClass other) {
+        return one.compareTo(other) > 0 ? one : other;
+    }
+
     /** Takes one of the instance's slots, unless the tenant may have no more of them now or a closed instance keeps them all. */
     private boolean takeSlot(String tenantId) {
         return shares.take(tenantId, 1) && slots.tryAcquire();
@@ -303,7 +333,7 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
         try {
             answer.writer = Thread.currentThread();
             answer.logAs();
-            Gateway.Result result = gateway.answer(new Gateway.Request(TASK, turns(answer), answer::stopRequested,
+            Gateway.Result result = gateway.answer(new Gateway.Request(TASK, turns(answer), documents(answer), answer::stopRequested,
                     answer.asked.dataClass(), answer.question, answer.id()), answer);
             if (answer.unwritten != null) {
                 LOG.error(WENT_WRONG, answer.id(), answer.unwritten);
@@ -423,6 +453,12 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
         }
     }
 
+    /** What the model is shown of the documents: what the search found on the question. */
+    private static List<Gateway.Document> documents(Answer answer) {
+        return answer.passages.stream().map(passage -> new Gateway.Document(passage.title(), passage.text(), passage.dataClass()))
+                .toList();
+    }
+
     /** What the model is shown: the history before the answer, which ends with its question. */
     private List<Gateway.Turn> turns(Answer answer) {
         return messages.historyFor(answer.caller, answer.conversationId, answer.id()).stream()
@@ -479,6 +515,8 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
         private final Asked asked;
         /** The gateway's receipt for the question, which the answer's request carries. */
         private final Gateway.Checked question;
+        /** What the documents say on the question, the best first. */
+        private final List<Passage> passages;
         /** The log context of the thread that asked, or null when it had none. */
         private final Map<String, String> logContext;
         private final CompletableFuture<Void> ended = new CompletableFuture<>();
@@ -502,11 +540,13 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
          */
         private volatile RuntimeException unwritten;
 
-        Answer(Owner caller, String conversationId, Asked asked, Gateway.Checked question, Map<String, String> logContext) {
+        Answer(Owner caller, String conversationId, Asked asked, Gateway.Checked question, List<Passage> passages,
+                Map<String, String> logContext) {
             this.caller = caller;
             this.conversationId = conversationId;
             this.asked = asked;
             this.question = question;
+            this.passages = passages;
             this.logContext = logContext;
         }
 

@@ -1,6 +1,7 @@
 package aie.modules.conversation.api;
 
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
+import aie.core.trust.api.DataClass;
 import java.time.Instant;
 import java.util.Optional;
 
@@ -22,7 +23,12 @@ public interface Conversations {
     /** The conversation with this ID in the caller's application. One of another tenant or application is not found. */
     Optional<Conversation> find(Owner caller, String conversationId);
 
-    /** A conversation, with a locale of null when none was given. */
-    record Conversation(String conversationId, String endUserId, String locale, Instant createdAt) {
+    /**
+     * A conversation.
+     *
+     * @param locale null when none was given
+     * @param watermark the highest class it has sent to a model (blueprint 7.3)
+     */
+    record Conversation(String conversationId, String endUserId, String locale, Instant createdAt, DataClass watermark) {
     }
 }

@@ -439,7 +439,7 @@ final class RegionPacks {
                 throw new IllegalArgumentException(where + ": version must be " + task + "/" + family + "/v and a number, not " + version);
             }
             try {
-                byFamily.put(family, new Prompt(version, resource("prompts/" + version + ".txt")));
+                byFamily.put(family, Prompt.of(version, resource("prompts/" + version + ".txt")));
             } catch (IllegalArgumentException e) {
                 throw new IllegalArgumentException(where + ": " + e.getMessage(), e);
             }

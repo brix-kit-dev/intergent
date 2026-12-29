@@ -104,6 +104,10 @@ public final class RoutedEmbeddings implements Embeddings {
             throw new IllegalArgumentException("A question to search by is a tenant's and its application's, of a class, with a"
                     + " text and a time");
         }
+        if (question.checked() != null && !RoutingGateway.checked(question.checked(), question.tenantId(),
+                question.applicationId(), question.text())) {
+            throw new IllegalArgumentException("A question goes unchecked only with a gateway's receipt for this very text (A-15)");
+        }
         long asked = System.nanoTime();
         String parent = telemetry.traceparent();
         Map<String, String> context = MDC.getCopyOfContextMap();
@@ -134,6 +138,9 @@ public final class RoutedEmbeddings implements Embeddings {
         }
         try {
             MDC.put(LogContext.DATA_CLASS, question.dataClass().wireName());
+            if (question.checked() != null) {
+                return ofChecked(question, question.checked().dataClass(), asked, parent);
+            }
             return switch (reading.inTurn(question.tenantId(), () -> checks.input(TASK, question.text()))) {
                 case Checks.Blocked blocked -> {
                     LOG.info("The input check blocked a question by the rule {}, so no vector is made of it", blocked.rule());

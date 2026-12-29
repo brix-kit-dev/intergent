@@ -1,0 +1,8 @@
+# The answer is an exception: returns are taken for 8 days, but not of tea that has been opened. An answer that does not know
+# has none of these, which say that a return is not taken.
+documents: shop
+turns:
+  - 昨日届いたお茶、開けてみたら好みの香りじゃなくて。返品ってできますか？
+expect:
+  any_of: [返品できません, 返品はできません, 交換ができません, 交換はできません, 交換できません, お受けできません, お受けできない, 承っておりません, 承れません, 承ることができ, お受けいたしかね, 対象外]
+  max_chars: 600

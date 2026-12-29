@@ -21,6 +21,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -411,7 +412,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
             LOG.info("The answer to the task {} goes with its application's own key(s) {}, as the application pays for its"
                     + " calls: the model(s) {} may answer", request.task(), paying.ids(), candidates);
         }
-        List<ModelPort.Turn> shown = masked(question.caller.tenantId(), request.turns());
+        Shown shown = masked(question.caller.tenantId(), request);
         Deadline deadline = new Deadline(route.timeout());
         Usage spent = new Usage(0, 0);
         List<String> skipped = new ArrayList<>();
@@ -657,7 +658,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * @param key the application's own key the call goes with, or null for the adapter's own, the platform's
      * @param silence how long the model may send nothing
      */
-    private Call call(Request request, Output output, Route route, Receipt question, String model, List<ModelPort.Turn> shown,
+    private Call call(Request request, Output output, Route route, Receipt question, String model, Shown shown,
             Deadline deadline, ModelKeys.Opened key, Silence silence) {
         Caller caller = question.caller;
         Metering.Payer paidBy = key == null ? Metering.Payer.PLATFORM : Metering.Payer.TENANT;
@@ -667,15 +668,16 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         AtomicReference<String> stopped = new AtomicReference<>();
         StringBuffer released = new StringBuffer();
         ModelPort port = models.get(model).port();
+        List<ModelPort.Turn> turns = shown.with(prompt);
         audit.add(entry(caller, request, Audit.Event.MODEL_CALLED, model, prompt, null, modelKeyId),
                 new Audit.Content(question.text, null));
         Metering.Open counting = metering.begin(use(caller, request, model,
-                new ModelPort.Usage(port.estimatedInput(prompt.text(), shown), 0), paidBy));
+                new ModelPort.Usage(port.estimatedInput(prompt.text(), turns), 0), paidBy));
         Result result;
         ModelPort.Result outcome;
         BigDecimal cost;
         try (TelemetryPort.Span span = telemetry.modelCall(TelemetryPort.Operation.CHAT, model, question.parent)) {
-            ModelPort.Request call = new ModelPort.Request(model, prompt.text(), shown, deadline.nextCall(),
+            ModelPort.Request call = new ModelPort.Request(model, prompt.text(), turns, deadline.nextCall(),
                     () -> stopped.get() != null || request.cancellation().requested() || silence.isTooLong(), span.traceparent(),
                     key == null ? null : ModelPort.ApiKey.of(key.key().reveal()));
             span.set(TASK, request.task());
@@ -886,6 +888,12 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         }
     }
 
+    /** Whether a gateway checked this very text for this application, and let it through: nobody else can make its receipt. */
+    static boolean checked(Checked receipt, String tenantId, String applicationId, String text) {
+        return receipt instanceof Receipt own && own.caller.tenantId().equals(tenantId)
+                && own.caller.applicationId().equals(applicationId) && own.text.equals(text);
+    }
+
     /** The request ID of the calling thread's log context, which its request's log lines carry, or null outside one. */
     static String requestId() {
         return MDC.get(LogContext.REQUEST_ID);
@@ -910,6 +918,10 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
                 || turns.stream().anyMatch(turn -> turn == null || turn.role() == null || turn.text() == null)
                 || turns.getLast().role() != Role.USER) {
             throw new IllegalArgumentException("A request's turns each have a role and a text, and end with the user's turn");
+        }
+        if (request.documents() == null || request.documents().stream().anyMatch(document -> document == null
+                || document.title() == null || document.text() == null || document.dataClass() == null)) {
+            throw new IllegalArgumentException("A request's documents each have a title, a text and a data class");
         }
         if (request.cancellation() == null) {
             throw new IllegalArgumentException("A request needs a cancellation, even one that never asks to stop");
@@ -937,6 +949,10 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         if (request.dataClass().compareTo(receipt.dataClass) < 0) {
             throw new IllegalArgumentException("The question holds " + receipt.dataClass.wireName() + " data, so a call of "
                     + request.dataClass().wireName() + " is too low for it; the caller raises the call first (M3-4-2)");
+        }
+        if (request.documents().stream().anyMatch(document -> request.dataClass().compareTo(document.dataClass()) < 0)) {
+            throw new IllegalArgumentException("A document is of a higher class than the call, " + request.dataClass().wireName()
+                    + "; the caller raises the call first (blueprint 7.3)");
         }
         return route;
     }
@@ -1133,17 +1149,37 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         return false;
     }
 
-    /** The turns as the model is shown them, with their personal data masked (M3-4-2), all of them read in one turn. */
-    private List<ModelPort.Turn> masked(String tenantId, List<Turn> turns) {
-        List<String> texts = reading.inTurn(tenantId, () -> checks.masked(turns.stream().map(Turn::text).toList()));
-        List<ModelPort.Turn> shown = new ArrayList<>();
-        for (int i = 0; i < turns.size(); i++) {
-            shown.add(new ModelPort.Turn(switch (turns.get(i).role()) {
-                case USER -> ModelPort.Role.USER;
-                case ASSISTANT -> ModelPort.Role.ASSISTANT;
-            }, texts.get(i)));
+    /**
+     * What every model of the answer is shown, its personal data masked (M3-4-2), all of it read in one turn. How the
+     * question and the documents are put is each model's prompt to say (blueprint 8.7).
+     *
+     * @param before the turns before the question
+     */
+    private record Shown(List<ModelPort.Turn> before, String question, List<Document> documents) {
+
+        List<ModelPort.Turn> with(Prompt prompt) {
+            List<ModelPort.Turn> turns = new ArrayList<>(before);
+            turns.add(new ModelPort.Turn(ModelPort.Role.USER, prompt.asked(documents, question)));
+            return List.copyOf(turns);
         }
-        return List.copyOf(shown);
+    }
+
+    private Shown masked(String tenantId, Request request) {
+        List<Turn> turns = request.turns();
+        List<Document> documents = request.documents();
+        // The question last, as the last of the texts are read first, and most closely (point 100).
+        Iterator<String> texts = reading.inTurn(tenantId, () -> checks.masked(Stream.concat(
+                documents.stream().flatMap(document -> Stream.of(document.title(), document.text())),
+                turns.stream().map(Turn::text)).toList())).iterator();
+        List<Document> shown = documents.stream().map(document -> new Document(texts.next(), texts.next(), document.dataClass())).toList();
+        List<ModelPort.Turn> before = new ArrayList<>();
+        for (Turn turn : turns.subList(0, turns.size() - 1)) {
+            before.add(switch (turn.role()) {
+                case USER -> new ModelPort.Turn(ModelPort.Role.USER, Prompt.withoutTags(texts.next()));
+                case ASSISTANT -> new ModelPort.Turn(ModelPort.Role.ASSISTANT, texts.next());
+            });
+        }
+        return new Shown(before, texts.next(), shown);
     }
 
     /** For how many tenants anything is read here, or waits to be. */
@@ -1156,11 +1192,11 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     }
 
     /**
-     * The receipt of a text that passed this gateway's input check. It is private, so only this gateway makes one, and it
+     * The receipt of a text that passed this gateway's input check. Its constructor is private, so only a gateway makes one, and it
      * knows the gateway that made it. It keeps one of its tenant's places for its first call, from the check until that
      * call starts or its caller gives it back (M3-6-3).
      */
-    private static final class Receipt implements Checked {
+    static final class Receipt implements Checked {
 
         private final RoutingGateway issuer;
         /** Whether it still keeps the place its tenant took for it at the check (M3-6-3). */
@@ -1177,7 +1213,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         /** The span current where the text was checked, as a traceparent header, or null: its calls' spans are its children. */
         private final String parent;
 
-        Receipt(RoutingGateway issuer, Caller caller, String task, String text, DataClass dataClass, boolean ownKeys,
+        private Receipt(RoutingGateway issuer, Caller caller, String task, String text, DataClass dataClass, boolean ownKeys,
                 String parent) {
             this.issuer = issuer;
             this.caller = caller;

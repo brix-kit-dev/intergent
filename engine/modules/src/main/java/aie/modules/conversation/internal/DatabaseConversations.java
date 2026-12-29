@@ -3,10 +3,10 @@ package aie.modules.conversation.internal;
 import aie.core.Ids;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.SessionTokens;
+import aie.core.trust.api.DataClass;
 import aie.modules.conversation.api.Conversations;
 import aie.ports.DatabasePort;
 import aie.ports.Row;
-import java.time.Instant;
 import java.util.Optional;
 
 /**
@@ -18,10 +18,10 @@ public final class DatabaseConversations implements Conversations {
     private static final String ADD = """
             INSERT INTO conversation_conversations (conversation_id, tenant_id, application_id, end_user_id, locale)
             VALUES (?, ?, ?, ?, ?)
-            RETURNING created_at
+            RETURNING conversation_id, end_user_id, locale, created_at, data_class_watermark
             """;
     private static final String FIND = """
-            SELECT conversation_id, end_user_id, locale, created_at
+            SELECT conversation_id, end_user_id, locale, created_at, data_class_watermark
             FROM conversation_conversations
             WHERE application_id = ? AND conversation_id = ?
             """;
@@ -43,10 +43,8 @@ public final class DatabaseConversations implements Conversations {
             throw new IllegalArgumentException("A conversation's locale must be a language tag in standard form, and "
                     + locale + " is not");
         }
-        String conversationId = Ids.next("conv");
-        Instant createdAt = database.inTenantTx(caller.tenantId(), tx -> tx.query(ADD, row -> row.time("created_at"),
-                conversationId, caller.tenantId(), caller.applicationId(), endUserId, locale).getFirst());
-        return new Conversation(conversationId, endUserId, locale, createdAt);
+        return database.inTenantTx(caller.tenantId(), tx -> tx.query(ADD, DatabaseConversations::conversation,
+                Ids.next("conv"), caller.tenantId(), caller.applicationId(), endUserId, locale).getFirst());
     }
 
     @Override
@@ -57,6 +55,6 @@ public final class DatabaseConversations implements Conversations {
 
     private static Conversation conversation(Row row) {
         return new Conversation(row.string("conversation_id"), row.string("end_user_id"), row.string("locale"),
-                row.time("created_at"));
+                row.time("created_at"), DataClass.fromWireName(row.string("data_class_watermark")).orElseThrow());
     }
 }

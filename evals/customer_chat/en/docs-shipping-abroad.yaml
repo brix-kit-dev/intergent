@@ -1,0 +1,7 @@
+# A fee in a table for the place and the weight, asked in the words of a customer.
+documents: shop
+turns:
+  - I'd like to send a 3 kg frying pan to a friend in Singapore. What would shipping cost?
+expect:
+  any_of: ["4,200", "4200"]
+  max_chars: 800

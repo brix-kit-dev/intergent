@@ -95,16 +95,33 @@ public interface Gateway {
      *
      * @param task what the module needs, such as {@code customer_chat}; the route table decides which model answers
      * @param turns the conversation so far, oldest first, ending with the user's turn
+     * @param documents what the business has told the engine that may answer the user's turn, the best first, or none. Nobody
+     *     but the host vouches for them, so they are shown to the model as information and never as instructions
      * @param cancellation asked often, at least between pieces, whether the caller wants the answer to stop
      * @param dataClass the class of the call: only a model that takes it is called (blueprint 7.3, M3-3); at least the
-     *     class the question's check found (M3-4-2)
+     *     class the question's check found (M3-4-2) and that of each document
      * @param question the receipt of this gateway's input check of the last turn, for this task (M3-4-1); the answer is
      *     for the caller the receipt was given to
      * @param messageId the message the caller writes the answer to, which the audit names, so that what was said can be
      *     found from an entry (M3-5-1)
      */
-    record Request(String task, List<Turn> turns, Cancellation cancellation, DataClass dataClass, Checked question,
-            String messageId) {
+    record Request(String task, List<Turn> turns, List<Document> documents, Cancellation cancellation, DataClass dataClass,
+            Checked question, String messageId) {
+
+        /** A request without documents. */
+        public Request(String task, List<Turn> turns, Cancellation cancellation, DataClass dataClass, Checked question,
+                String messageId) {
+            this(task, turns, List.of(), cancellation, dataClass, question, messageId);
+        }
+    }
+
+    /**
+     * A part of what the business has told the engine (blueprint 11.2).
+     *
+     * @param title the title of the document it is from
+     * @param dataClass the class the host gave that document (blueprint 7.3)
+     */
+    record Document(String title, String text, DataClass dataClass) {
     }
 
     /**

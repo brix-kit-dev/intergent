@@ -11,6 +11,7 @@ import aie.adapters.storepg.PgVectors;
 import aie.adapters.storepg.TestDatabase;
 import aie.core.LogContext;
 import aie.core.gateway.api.Embeddings;
+import aie.core.gateway.api.Gateway;
 import aie.core.jobs.api.JobHandler;
 import aie.core.jobs.api.Jobs;
 import aie.core.jobs.internal.DatabaseJobs;
@@ -33,6 +34,7 @@ import aie.ports.SearchPort;
 import aie.ports.SearchPort.Hit;
 import aie.ports.VectorStorePort;
 import java.io.IOException;
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
@@ -188,7 +190,7 @@ class RetrievalTest {
         ingestion.run("ten_a", pushed.jobId());
 
         assertThat(retrieval.find(CALLER, "返品したい", 10)).containsExactly(
-                new Passage(ID, "返品と交換", "https://shop.example/returns", "ja", 2, "商品の到着から7日以内なら返品できます。"));
+                new Passage(ID, "返品と交換", "https://shop.example/returns", "ja", 2, "商品の到着から7日以内なら返品できます。", DataClass.INTERNAL));
         assertThat(retrieval.find(CALLER, "駐車場", 10)).isEmpty();
     }
 
@@ -497,6 +499,32 @@ class RetrievalTest {
             retrieval.find(CALLER, "wrapping", 10);
 
             assertThat(MDC.get(LogContext.DATA_CLASS)).isEqualTo("internal");
+        } finally {
+            MDC.remove(LogContext.DATA_CLASS);
+        }
+    }
+
+    /**
+     * Point 151: a question that is to be answered is of the class of its call, whatever the application's default is, and
+     * comes with the receipt of its check. Each passage says the class of its document, which the call goes by.
+     */
+    @Test
+    void aQuestionToAnswerIsOfTheClassOfItsCall() {
+        meaning = RetrievalTest::eastForHours;
+        addWithVectors(CALLER, "hours", content("Hours", "We are here from 10 to 19.", DataClass.PUBLIC), embeddings);
+        Gateway.Checked checked = (Gateway.Checked) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[] {Gateway.Checked.class}, (proxy, method, arguments) -> "too late?");
+        asked.clear();
+        try {
+            assertThat(byBoth.find(CALLER, checked, DataClass.PERSONAL, 10)).singleElement()
+                    .extracting(Passage::externalId, Passage::dataClass).containsExactly("hours", DataClass.PUBLIC);
+
+            assertThat(asked).singleElement().satisfies(question -> {
+                assertThat(question.text()).isEqualTo("too late?");
+                assertThat(question.dataClass()).isEqualTo(DataClass.PERSONAL);
+                assertThat(question.checked()).isSameAs(checked);
+            });
+            assertThat(MDC.get(LogContext.DATA_CLASS)).isEqualTo("personal");
         } finally {
             MDC.remove(LogContext.DATA_CLASS);
         }

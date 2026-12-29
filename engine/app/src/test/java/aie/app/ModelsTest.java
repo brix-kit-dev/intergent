@@ -262,7 +262,7 @@ class ModelsTest {
                 assertThat(body.get("messages")).hasSize(2);
                 assertThat(body.get("messages").get(0).get("role").asString()).isEqualTo("system");
                 assertThat(body.get("messages").get(0).get("content").asString())
-                        .isEqualTo(Files.readString(Path.of("../../prompts/customer_chat/gpt/v1.txt")));
+                        .isEqualTo(RegionPacks.read("jp").routes().get(Answers.TASK).prompts().get(GPT).text());
                 assertThat(body.get("messages").get(1).get("content").asString()).isEqualTo("Hello");
             });
             assertThat(metered).singleElement().satisfies(use -> {
@@ -312,7 +312,7 @@ class ModelsTest {
                 assertThat(body.get("thinking")).isEqualTo(json.readTree("{\"type\":\"disabled\"}"));
                 assertThat(body.get("stream").asBoolean()).isTrue();
                 assertThat(body.get("system").asString())
-                        .isEqualTo(Files.readString(Path.of("../../prompts/customer_chat/claude/v1.txt")));
+                        .isEqualTo(RegionPacks.read("jp").routes().get(Answers.TASK).prompts().get(CLAUDE).text());
                 assertThat(body.get("messages")).isEqualTo(json.readTree("[{\"role\":\"user\",\"content\":\"Hello\"}]"));
             });
             assertThat(metered).extracting(Metering.Use::model, Metering.Use::inputTokens, Metering.Use::outputTokens)
@@ -964,7 +964,7 @@ class ModelsTest {
 
             assertThat(spans.getFinishedSpanItems()).singleElement().satisfies(call -> {
                 assertThat(call.getName()).isEqualTo("chat " + FakeModel.MODEL);
-                assertThat(call.getAttributes().get(AttributeKey.stringKey("aie.prompt"))).isEqualTo("customer_chat/fake/v1");
+                assertThat(call.getAttributes().get(AttributeKey.stringKey("aie.prompt"))).isEqualTo("customer_chat/fake/v2");
             });
         }
     }

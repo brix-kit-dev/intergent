@@ -274,8 +274,8 @@ class KnowledgeControllerTest {
 
     @Test
     void aSearchReturnsPassagesWithTheirSources() throws Exception {
-        TestApi.RETRIEVAL.passages = List.of(new Passage("faq:1", "Hours", "https://shop.example/hours", "en", 3, "From 10 to 19."),
-                new Passage("faq:2", "Parking", null, null, 1, "Free."));
+        TestApi.RETRIEVAL.passages = List.of(new Passage("faq:1", "Hours", "https://shop.example/hours", "en", 3, "From 10 to 19.", DataClass.PUBLIC),
+                new Passage("faq:2", "Parking", null, null, 1, "Free.", DataClass.PUBLIC));
 
         HttpResponse<String> found = send("POST", "/v1/retrieve", "{\"query\":\"When do you open?\"}");
 

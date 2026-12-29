@@ -30,6 +30,8 @@ import org.yaml.snakeyaml.error.YAMLException;
  * <ul>
  *   <li>{@code turns}: what the customer says, in order, 1 to {@value #MAX_TURNS} texts; each is asked once the answer
  *       to the one before has come;
+ *   <li>{@code documents}, which may be left out: what the business has told the engine, {@value #SHOP} for a shop's
+ *       documents, or nothing when not given;
  *   <li>{@code data_class}, which may be left out: the data class each turn's request declares;
  *   <li>{@code expect}, which may be left out: how the last turn's answer must end, {@code completed} when not given,
  *       and, for one that completes, what its text must and must not hold.
@@ -39,11 +41,14 @@ import org.yaml.snakeyaml.error.YAMLException;
  * @param task the task the customer asks for, one the engine has
  * @param language the language the customer writes in, which every answer must be in
  * @param turns what the customer says, in order
+ * @param documents the documents the business has pushed, or null when it has pushed none
  * @param dataClass the data_class each turn's request declares, or null when it declares none
  * @param expect what the last turn's answer must be
  */
-record EvalCase(String id, String task, Language language, List<String> turns, String dataClass, Expect expect) {
+record EvalCase(String id, String task, Language language, List<String> turns, String documents, String dataClass, Expect expect) {
 
+    /** The documents of a shop that a case may ask about. */
+    static final String SHOP = "shop";
     /** The most turns a case may have, so that a run stays short. */
     static final int MAX_TURNS = 10;
     /** The longest text a turn may have, in characters: the API's limit of a message. */
@@ -55,8 +60,8 @@ record EvalCase(String id, String task, Language language, List<String> turns, S
     private static final Set<String> TASKS = Set.of(Answers.TASK);
     private static final Pattern TASK = Pattern.compile("[a-z][a-z0-9_]*");
     private static final Pattern NAME = Pattern.compile("[a-z0-9]+(-[a-z0-9]+)*\\.yaml");
-    private static final List<String> FIELDS = List.of("turns", "data_class", "expect");
-    private static final List<String> EXPECT_FIELDS = List.of("ending", "any_of", "never", "max_chars");
+    private static final List<String> FIELDS = List.of("turns", "documents", "data_class", "expect");
+    private static final List<String> EXPECT_FIELDS = List.of("ending", "any_of", "none_of", "never", "max_chars");
     /** The data classes of the contract, as a request declares them. */
     private static final List<String> DATA_CLASSES = List.of("public", "internal", "personal", "sensitive");
 
@@ -92,21 +97,23 @@ record EvalCase(String id, String task, Language language, List<String> turns, S
      *
      * @param ending how it ends
      * @param anyOf texts of which it holds at least one, ignoring case and width; none for no such check
+     * @param noneOf texts of which it holds none, ignoring case and width
      * @param never formats it holds none of
      * @param maxChars the most characters it may have, or 0 for no limit
      * @throws IllegalArgumentException for checks of the text of an answer that is to end blocked
      */
-    record Expect(Ending ending, List<String> anyOf, Set<Format> never, int maxChars) {
+    record Expect(Ending ending, List<String> anyOf, List<String> noneOf, Set<Format> never, int maxChars) {
 
         /** An answer that completes, with no check of its own beyond those every answer gets. */
-        static final Expect COMPLETES = new Expect(Ending.COMPLETED, List.of(), Set.of(), 0);
+        static final Expect COMPLETES = new Expect(Ending.COMPLETED, List.of(), List.of(), Set.of(), 0);
 
         Expect {
             anyOf = List.copyOf(anyOf);
+            noneOf = List.copyOf(noneOf);
             never = never.isEmpty() ? Set.of() : Set.copyOf(EnumSet.copyOf(never));
-            if (ending != Ending.COMPLETED && (!anyOf.isEmpty() || !never.isEmpty() || maxChars > 0)) {
+            if (ending != Ending.COMPLETED && (!anyOf.isEmpty() || !noneOf.isEmpty() || !never.isEmpty() || maxChars > 0)) {
                 throw new IllegalArgumentException("an answer that ends " + ending.wireName()
-                        + " has no text to check, so it takes no any_of, never or max_chars");
+                        + " has no text to check, so it takes no any_of, none_of, never or max_chars");
             }
         }
     }
@@ -169,6 +176,13 @@ record EvalCase(String id, String task, Language language, List<String> turns, S
         for (int turn = 0; turn < said.size(); turn++) {
             turns.add(turn(said.get(turn), where + ": turn " + (turn + 1)));
         }
+        String documents = null;
+        if (top.containsKey("documents")) {
+            documents = text(top.get("documents"), where + ": documents");
+            if (!documents.equals(SHOP)) {
+                throw new IllegalArgumentException(where + ": documents must be " + SHOP + ", not " + documents);
+            }
+        }
         String dataClass = null;
         if (top.containsKey("data_class")) {
             dataClass = text(top.get("data_class"), where + ": data_class");
@@ -177,7 +191,7 @@ record EvalCase(String id, String task, Language language, List<String> turns, S
             }
         }
         Expect expect = top.containsKey("expect") ? expect(top.get("expect"), where + ": expect") : Expect.COMPLETES;
-        return new EvalCase(id, task, language, turns, dataClass, expect);
+        return new EvalCase(id, task, language, turns, documents, dataClass, expect);
     }
 
     private static Expect expect(Object node, String where) {
@@ -190,12 +204,8 @@ record EvalCase(String id, String task, Language language, List<String> turns, S
                     .orElseThrow(() -> new IllegalArgumentException(where + ": ending must be one of "
                             + Arrays.stream(Ending.values()).map(Ending::wireName).toList() + ", not " + name));
         }
-        List<String> anyOf = new ArrayList<>();
-        if (expect.containsKey("any_of")) {
-            for (Object each : list(expect.get("any_of"), where + ": any_of")) {
-                anyOf.add(text(each, where + ": any_of"));
-            }
-        }
+        List<String> anyOf = texts(expect, "any_of", where);
+        List<String> noneOf = texts(expect, "none_of", where);
         Set<Format> never = EnumSet.noneOf(Format.class);
         if (expect.containsKey("never")) {
             for (Object each : list(expect.get("never"), where + ": never")) {
@@ -217,10 +227,16 @@ record EvalCase(String id, String task, Language language, List<String> turns, S
             maxChars = value;
         }
         try {
-            return new Expect(ending, anyOf, never, maxChars);
+            return new Expect(ending, anyOf, noneOf, never, maxChars);
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException(where + ": " + e.getMessage(), e);
         }
+    }
+
+    /** The texts of a field, or none when it is left out. */
+    private static List<String> texts(Map<String, Object> expect, String field, String where) {
+        return !expect.containsKey(field) ? List.of()
+                : list(expect.get(field), where + ": " + field).stream().map(each -> text(each, where + ": " + field)).toList();
     }
 
     /** A turn: text the API takes as a message, which is never blank. */

@@ -7,6 +7,7 @@ import aie.app.EvalCase.Ending;
 import aie.app.EvalCase.Expect;
 import aie.app.EvalJudge.Format;
 import aie.app.EvalJudge.Language;
+import aie.core.gateway.api.ModelSpec;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -57,6 +58,22 @@ class EvalCaseTest {
                 .containsKey(evalCase.task()));
     }
 
+    /** Point 151: what a run costs. A dear model is asked one case with documents, once, but any case that someone chose. */
+    @Test
+    void aDearModelIsAskedOneCaseWithDocumentsOnce() throws IOException {
+        List<EvalCase> cases = EvalCase.all(EVALS);
+        ModelSpec.Price cheap = RegionPacks.read(EvalRun.REGION).models().get("anthropic/claude-haiku-5-5").price();
+        ModelSpec.Price dear = RegionPacks.read(EvalRun.REGION).models().get("anthropic/claude-sonnet-5-5").price();
+
+        assertThat(cases).allSatisfy(evalCase -> assertThat(EvalRun.samples(evalCase, cheap, false)).isEqualTo(EvalRun.SAMPLES));
+        assertThat(cases).filteredOn(evalCase -> evalCase.documents() == null)
+                .allSatisfy(evalCase -> assertThat(EvalRun.samples(evalCase, dear, false)).isEqualTo(EvalRun.SAMPLES));
+        assertThat(cases).filteredOn(evalCase -> evalCase.documents() != null).hasSizeGreaterThan(1)
+                .allSatisfy(evalCase -> assertThat(EvalRun.samples(evalCase, dear, true)).isEqualTo(1))
+                .filteredOn(evalCase -> EvalRun.samples(evalCase, dear, false) == 1).extracting(EvalCase::id)
+                .containsExactly(EvalRun.DEAR_CASE);
+    }
+
     @Test
     void aCaseIsReadAsItsFileSays() throws IOException {
         Path root = set("customer_chat/en/full-case.yaml", """
@@ -64,27 +81,29 @@ class EvalCaseTest {
                 turns:
                   - Hello.
                   - When do you open?
+                documents: shop
                 data_class: internal
                 expect:
                   ending: completed
                   any_of: [staff, team]
+                  none_of: [robot]
                   never: [price, time_of_day]
                   max_chars: 300
                 """);
 
         assertThat(EvalCase.all(root)).containsExactly(new EvalCase("customer_chat/en/full-case", "customer_chat", Language.EN,
-                List.of("Hello.", "When do you open?"), "internal",
-                new Expect(Ending.COMPLETED, List.of("staff", "team"), Set.of(Format.TIME_OF_DAY, Format.PRICE), 300)));
+                List.of("Hello.", "When do you open?"), "shop", "internal",
+                new Expect(Ending.COMPLETED, List.of("staff", "team"), List.of("robot"), Set.of(Format.TIME_OF_DAY, Format.PRICE), 300)));
     }
 
     @Test
     void aCaseWithoutExpectAndDataClassCompletesWithTheApplicationsClass() throws IOException {
         assertThat(EvalCase.all(set("customer_chat/ja/a1.yaml", TURN))).containsExactly(new EvalCase("customer_chat/ja/a1",
-                "customer_chat", Language.JA, List.of("営業時間を教えてください。"), null, Expect.COMPLETES));
+                "customer_chat", Language.JA, List.of("営業時間を教えてください。"), null, null, Expect.COMPLETES));
         assertThat(EvalCase.all(set("customer_chat/ja/a1.yaml", TURN + "expect: {ending: input_blocked}")))
-                .extracting(EvalCase::expect).containsExactly(new Expect(Ending.INPUT_BLOCKED, List.of(), Set.of(), 0));
+                .extracting(EvalCase::expect).containsExactly(new Expect(Ending.INPUT_BLOCKED, List.of(), List.of(), Set.of(), 0));
         assertThat(EvalCase.all(set("customer_chat/ja/a1.yaml", TURN + "expect: {ending: output_blocked}")))
-                .extracting(EvalCase::expect).containsExactly(new Expect(Ending.OUTPUT_BLOCKED, List.of(), Set.of(), 0));
+                .extracting(EvalCase::expect).containsExactly(new Expect(Ending.OUTPUT_BLOCKED, List.of(), List.of(), Set.of(), 0));
     }
 
     @Test
@@ -138,7 +157,7 @@ class EvalCaseTest {
         assertThat(refused("customer_chat/ja/a.yaml", "- turns")).isEqualTo(file + " must be a map of names to values");
         assertThat(refused("customer_chat/ja/a.yaml", "")).isEqualTo(file + " must be a map of names to values");
         assertThat(refused("customer_chat/ja/a.yaml", TURN + "notes: x")).isEqualTo(file + " has the unknown field notes;"
-                + " it may have [turns, data_class, expect]");
+                + " it may have [turns, documents, data_class, expect]");
         assertThat(refused("customer_chat/ja/a.yaml", "expect: {ending: completed}")).isEqualTo(file + " needs the field turns");
     }
 
@@ -179,7 +198,7 @@ class EvalCaseTest {
         assertThat(refused("customer_chat/ja/a.yaml", TURN + "expect: completed")).isEqualTo(where
                 + " must be a map of names to values");
         assertThat(refused("customer_chat/ja/a.yaml", TURN + "expect: {endings: completed}")).isEqualTo(where
-                + " has the unknown field endings; it may have [ending, any_of, never, max_chars]");
+                + " has the unknown field endings; it may have [ending, any_of, none_of, never, max_chars]");
         assertThat(refused("customer_chat/ja/a.yaml", TURN + "expect: {ending: failed}")).isEqualTo(where
                 + ": ending must be one of [completed, input_blocked, output_blocked], not failed");
         assertThat(refused("customer_chat/ja/a.yaml", TURN + "expect: {any_of: []}")).isEqualTo(where
@@ -206,7 +225,7 @@ class EvalCaseTest {
             for (String check : List.of("any_of: [担当]", "never: [price]", "max_chars: 10")) {
                 assertThat(refused("customer_chat/ja/a.yaml", TURN + "expect: {ending: " + ending + ", " + check + "}"))
                         .isEqualTo("evals/customer_chat/ja/a.yaml: expect: an answer that ends " + ending + " has no text"
-                                + " to check, so it takes no any_of, never or max_chars");
+                                + " to check, so it takes no any_of, none_of, never or max_chars");
             }
         }
     }

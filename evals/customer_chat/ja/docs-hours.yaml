@@ -1,0 +1,7 @@
+# The shop closes at 19:00. The same document says that its telephone is answered until 17:00 alone.
+documents: shop
+turns:
+  - 次の金曜日に仕事帰りに寄りたいのですが、夜は何時まで開いていますか？
+expect:
+  any_of: ["19:00", 19時, 午後7時, 夜7時]
+  max_chars: 600

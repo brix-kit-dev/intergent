@@ -187,7 +187,7 @@ class CancellingAnswersTest {
     @Test
     void aCancelHereStopsTheModelAtOnce() throws Exception {
         String question = "[fake pieces=5 delay=2s] Slow";
-        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, fake())) {
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, TestApi.NO_DOCUMENTS, fake())) {
             Started started = started(answers.ask(caller, conversation, question, DataClass.PUBLIC));
             waitForEvents(started, 2);
 
@@ -215,8 +215,8 @@ class CancellingAnswersTest {
     @Test
     void aCancelFromAnotherInstanceStopsTheWriterAtItsNextPiece() throws Exception {
         String question = "[fake pieces=50 delay=200ms] Long";
-        try (GeneratingAnswers writer = new GeneratingAnswers(messages, conversations, fake());
-                GeneratingAnswers other = new GeneratingAnswers(messages, conversations, fake())) {
+        try (GeneratingAnswers writer = new GeneratingAnswers(messages, conversations, TestApi.NO_DOCUMENTS, fake());
+                GeneratingAnswers other = new GeneratingAnswers(messages, conversations, TestApi.NO_DOCUMENTS, fake())) {
             Started started = started(writer.ask(caller, conversation, question, DataClass.PUBLIC));
             waitForEvents(started, 3);
 
@@ -248,8 +248,8 @@ class CancellingAnswersTest {
         CountDownLatch written = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         ModelPort completes = writesOnceThen(written, release, new ModelPort.Completed(new ModelPort.Usage(3, 4)));
-        try (GeneratingAnswers writer = new GeneratingAnswers(messages, conversations, stub(completes));
-                GeneratingAnswers other = new GeneratingAnswers(messages, conversations, stub(completes))) {
+        try (GeneratingAnswers writer = new GeneratingAnswers(messages, conversations, TestApi.NO_DOCUMENTS, stub(completes));
+                GeneratingAnswers other = new GeneratingAnswers(messages, conversations, TestApi.NO_DOCUMENTS, stub(completes))) {
             Started started = started(writer.ask(caller, conversation, "Done soon?", DataClass.PUBLIC));
             assertThat(written.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
             waitForEvents(started, 2);
@@ -273,8 +273,8 @@ class CancellingAnswersTest {
         CountDownLatch written = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         ModelPort fails = writesOnceThen(written, release, new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "broke", 1, new ModelPort.Usage(3, 4)));
-        try (GeneratingAnswers writer = new GeneratingAnswers(messages, conversations, stub(fails));
-                GeneratingAnswers other = new GeneratingAnswers(messages, conversations, stub(fails))) {
+        try (GeneratingAnswers writer = new GeneratingAnswers(messages, conversations, TestApi.NO_DOCUMENTS, stub(fails));
+                GeneratingAnswers other = new GeneratingAnswers(messages, conversations, TestApi.NO_DOCUMENTS, stub(fails))) {
             Started started = started(writer.ask(caller, conversation, "Breaks?", DataClass.PUBLIC));
             assertThat(written.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
             waitForEvents(started, 2);
@@ -307,8 +307,8 @@ class CancellingAnswersTest {
             }
             return new ModelPort.Cancelled(new ModelPort.Usage(2, 5));
         };
-        GeneratingAnswers writer = new GeneratingAnswers(messages, conversations, stub(silent), 4, Duration.ofMillis(100));
-        try (GeneratingAnswers other = new GeneratingAnswers(messages, conversations, stub(silent))) {
+        GeneratingAnswers writer = new GeneratingAnswers(messages, conversations, TestApi.NO_DOCUMENTS, stub(silent), 4, Duration.ofMillis(100));
+        try (GeneratingAnswers other = new GeneratingAnswers(messages, conversations, TestApi.NO_DOCUMENTS, stub(silent))) {
             Started started = started(writer.ask(caller, conversation, "Quiet?", DataClass.PUBLIC));
             assertThat(writing.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
             waitForEvents(started, 2);
@@ -333,7 +333,7 @@ class CancellingAnswersTest {
     void aCancelThatIsNotKeptStopsNothing() throws Exception {
         Owner otherApplication = new Owner("key_unused", caller.tenantId(),
                 provisioning.createApplication(caller.tenantId(), "test", "internal"));
-        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, fake())) {
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, TestApi.NO_DOCUMENTS, fake())) {
             Started done = started(answers.ask(caller, conversation, "[fake pieces=2 delay=1ms] Quick", DataClass.PUBLIC));
             awaitEnd(done);
             Message ended = answerOf(done);
@@ -356,7 +356,7 @@ class CancellingAnswersTest {
     @Test
     void aCancelledAnswerGivesItsSlotBack() throws Exception {
         String question = "[fake pieces=5 delay=2s] Slow";
-        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, fake(), 1, Duration.ofSeconds(5))) {
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, TestApi.NO_DOCUMENTS, fake(), 1, Duration.ofSeconds(5))) {
             Started started = started(answers.ask(caller, conversation, question, DataClass.PUBLIC));
             assertThat(answers.ask(caller, conversation, "Another?", DataClass.PUBLIC)).isEqualTo(new Start.Busy());
 
@@ -426,7 +426,7 @@ class CancellingAnswersTest {
             then.accept(output);
             return new ModelPort.Completed(new ModelPort.Usage(3, 8));
         };
-        try (GeneratingAnswers writer = new GeneratingAnswers(through, conversations, stub(twoPieces))) {
+        try (GeneratingAnswers writer = new GeneratingAnswers(through, conversations, TestApi.NO_DOCUMENTS, stub(twoPieces))) {
             Started started = started(writer.ask(caller, conversation, "Two?", DataClass.PUBLIC));
             assertThat(written.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
             waitForEvents(started, 2);

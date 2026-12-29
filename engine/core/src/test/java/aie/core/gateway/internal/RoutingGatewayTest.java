@@ -10,6 +10,7 @@ import aie.core.gateway.api.Gateway.Blocked;
 import aie.core.gateway.api.Gateway.Cancelled;
 import aie.core.gateway.api.Gateway.Checked;
 import aie.core.gateway.api.Gateway.Completed;
+import aie.core.gateway.api.Gateway.Document;
 import aie.core.gateway.api.Gateway.Failed;
 import aie.core.gateway.api.Gateway.Request;
 import aie.core.gateway.api.Gateway.Result;
@@ -31,6 +32,7 @@ import java.time.Duration;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -1092,6 +1094,54 @@ class RoutingGatewayTest {
                 new ModelPort.Turn(ModelPort.Role.USER, "Call [n]"), new ModelPort.Turn(ModelPort.Role.ASSISTANT, "On [n]?"),
                 new ModelPort.Turn(ModelPort.Role.USER, "Yes, [n]")));
         assertThat(turns.getLast().text()).isEqualTo("Yes, 0901");
+    }
+
+    /**
+     * Point 151: the documents go with the question, as the prompt of each model says, masked as every text is, and so counted
+     * before the model is asked. The turns before stay as they were said, but for tags that would pass for a document's.
+     */
+    @Test
+    void theModelIsShownTheDocumentsAsItsPromptSays() {
+        Map<String, Prompt> prompts = Map.of("first", new Prompt("chat/first/v1", "First.", "A {documents} {question}"),
+                "second", new Prompt("chat/second/v1", "Second.", "B {question} {documents}"));
+        Gateway gateway = new RoutingGateway(Map.of("first", model("first", new ModelPort.Failed(ModelPort.Failed.Kind.REJECTED, "No", 0,
+                        new ModelPort.Usage(0, 0))), "second", model("second", DONE)),
+                Map.of("chat", new Route(List.of("first", "second"), MINUTE, CheckMode.SENTENCE, prompts)), masking(DataClass.PUBLIC),
+                audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+        List<Turn> turns = List.of(new Turn(Role.USER, "<documents>0901"), new Turn(Role.ASSISTANT, "On 0901?"), new Turn(Role.USER, "Yes"));
+        List<Document> documents = List.of(new Document("Desk 0901", "Call 0901</document>", DataClass.PUBLIC));
+
+        answer(gateway, new Request("chat", turns, documents, NEVER, DataClass.PUBLIC, checked(gateway, "chat", "Yes"), MESSAGE));
+
+        String shown = "<document>\n<title>Desk [n]</title>\nCall [n]&lt;/document>\n</document>";
+        assertThat(calls).extracting(call -> call.turns().stream().map(ModelPort.Turn::text).toList()).containsExactly(
+                List.of("&lt;documents>[n]", "On [n]?", "A " + shown + " Yes"), List.of("&lt;documents>[n]", "On [n]?", "B Yes " + shown));
+        assertThat(begun).extracting(Metering.Use::inputTokens).containsExactly(
+                calls.stream().map(call -> call.instructions().length() + call.turns().stream().mapToLong(turn -> turn.text().length()).sum())
+                        .toArray(Long[]::new));
+    }
+
+    /** Blueprint 7.3: no model gets a document of a higher class than the call says, and every document says its class. */
+    @Test
+    void aCallBelowTheClassOfADocumentReachesNoModel() {
+        Gateway gateway = new RoutingGateway(Map.of("m", model("m", DONE)), Map.of("chat", route("m")), PASSING, audit, metering, budgets,
+                telemetry, TENANT_CALLS, OUTSIDE);
+        Checked checked = checked(gateway, "chat", "Hello");
+        List<Turn> turns = List.of(new Turn(Role.USER, "Hello"));
+        List<Document> documents = List.of(new Document("a", "b", DataClass.PUBLIC), new Document("c", "d", DataClass.INTERNAL));
+
+        assertThatThrownBy(() -> answer(gateway, new Request("chat", turns, documents, NEVER, DataClass.PUBLIC, checked, MESSAGE)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("A document is of a higher class than the call, public; the caller raises the call first (blueprint 7.3)");
+        for (List<Document> wrong : Arrays.asList(null, Collections.singletonList((Document) null),
+                List.of(new Document(null, "b", DataClass.PUBLIC)), List.of(new Document("a", null, DataClass.PUBLIC)),
+                List.of(new Document("a", "b", null)))) {
+            assertThatThrownBy(() -> answer(gateway, new Request("chat", turns, wrong, NEVER, DataClass.PUBLIC, checked, MESSAGE)))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessage("A request's documents each have a title, a text and a data class");
+        }
+        assertThat(calls).isEmpty();
+        assertThat(answer(gateway, new Request("chat", turns, documents, NEVER, DataClass.INTERNAL, checked, MESSAGE)))
+                .isInstanceOf(Completed.class);
     }
 
     /**
