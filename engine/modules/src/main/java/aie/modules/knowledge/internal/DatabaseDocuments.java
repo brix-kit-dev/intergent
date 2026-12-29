@@ -59,6 +59,10 @@ public final class DatabaseDocuments implements Documents {
             WHERE d.document_id = ? AND v.tenant_id = d.tenant_id AND v.document_id = d.document_id
                 AND v.version IS DISTINCT FROM d.searchable_version
             """;
+    /** Its versions and their pieces go with it, by their foreign keys. */
+    private static final String REMOVE = """
+            DELETE FROM knowledge_documents WHERE document_id = ?
+            """;
     private static final String ADD_VERSION = """
             INSERT INTO knowledge_document_versions
                 (tenant_id, document_id, version, job_id, title, url, locale, data_class, acl, content, content_hash)
@@ -126,7 +130,7 @@ public final class DatabaseDocuments implements Documents {
         return new Pushed.Taken(written.document());
     }
 
-    /** The push is kept by now, so it fails no more: a job that is not canceled here ends by itself. */
+    /** What was asked is done by now, so it fails no more: a job that is not canceled here ends by itself. */
     private void cancel(Owner caller, String jobId) {
         try {
             jobs.cancel(caller, jobId);
@@ -144,6 +148,25 @@ public final class DatabaseDocuments implements Documents {
     @Override
     public Optional<Document> find(Owner caller, String externalId) {
         return database.inTenantTx(caller.tenantId(), tx -> find(tx, caller, externalId)).map(Found::document);
+    }
+
+    /** A job that is about to make a version of it searchable holds the document too, so it is either done or finds nothing. */
+    @Override
+    public boolean remove(Owner caller, String externalId) {
+        Optional<Document> removed = database.inTenantTx(caller.tenantId(), tx -> {
+            List<String> held = tx.query(HOLD, row -> row.string("document_id"), caller.applicationId(), externalId);
+            if (held.isEmpty()) {
+                return Optional.empty();
+            }
+            Document document = find(tx, caller, externalId).orElseThrow().document();
+            tx.update(REMOVE, held.getFirst());
+            return Optional.of(document);
+        });
+        // Nothing else tells afterwards whose key it was.
+        removed.ifPresent(document -> LOG.info("The document {} of the application {} was removed with the key {}", externalId,
+                caller.applicationId(), caller.keyId()));
+        removed.filter(document -> !document.isSearchable()).ifPresent(document -> cancel(caller, document.jobId()));
+        return removed.isPresent();
     }
 
     private static Optional<Found> find(Tx tx, Owner caller, String externalId) {

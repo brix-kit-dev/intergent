@@ -65,6 +65,15 @@ class KnowledgeController implements KnowledgeApi {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
     }
 
+    @Override
+    public ResponseEntity<Void> deleteDocument(String externalId, @Nullable String engineVersion, @Nullable String traceparent,
+            @Nullable String onBehalfOf) {
+        if (!documents.remove(caller(), externalId(externalId))) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        return ResponseEntity.noContent().build();
+    }
+
     @ExceptionHandler(AboveCeiling.class)
     ResponseEntity<Object> aboveCeiling(AboveCeiling refused) {
         return Problems.response(HttpStatus.UNPROCESSABLE_CONTENT.value(), "no_eligible_model", refused.getMessage(),

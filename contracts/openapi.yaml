@@ -895,6 +895,34 @@ paths:
           $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/RateLimited"
+    delete:
+      operationId: deleteDocument
+      summary: Remove a document, its text and all that was made of it.
+      description: |
+        Searches find nothing of it from the answer on, and a job that is taking it in ends as `canceled` and brings nothing
+        back. Answers already given stay as they are. The identifier is free again: pushed once more, it names a new
+        document, whose versions start from 1.
+
+        A push that got no answer may still be on its way and bring the document back after this, so wait for it to end, and
+        look with `GET` whether the document is there. Repeat a removal that got no answer: `not_found` says it is done.
+      tags: [knowledge]
+      x-callers: [server]
+      responses:
+        "204":
+          description: The document is gone.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /v1/jobs/{job_id}:
     get:
@@ -1955,7 +1983,7 @@ components:
             type: string
         version:
           type: integer
-          description: Counts what was pushed under this identifier, from 1.
+          description: Counts what was pushed under this identifier, from 1, and from 1 again once the document was removed.
           minimum: 1
         searchable_version:
           type: [integer, "null"]

@@ -27,6 +27,14 @@ public interface Documents {
     Optional<Document> find(Owner caller, String externalId);
 
     /**
+     * Removes the caller's application's document: its texts and all that was made of them. Searches find nothing of it from
+     * then on, and a job that is taking it in brings nothing back.
+     *
+     * @return whether there was one
+     */
+    boolean remove(Owner caller, String externalId);
+
+    /**
      * What a host pushes.
      *
      * @param url where people read it, or null
@@ -54,7 +62,7 @@ public interface Documents {
     /**
      * A document as it stands.
      *
-     * @param version counts what was pushed under this ID, from 1
+     * @param version counts what was pushed under this ID, from 1, and from 1 again once the document was removed
      * @param searchableVersion the version that searches find, or null before the first was taken in
      * @param jobId the job that takes the latest version in
      * @param updatedAt when the latest version was pushed

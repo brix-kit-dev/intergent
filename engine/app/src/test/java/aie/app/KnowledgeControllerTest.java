@@ -132,6 +132,21 @@ class KnowledgeControllerTest {
     }
 
     @Test
+    void aDocumentIsRemovedOnce() throws Exception {
+        send("PUT", FAQ, "{\"title\":\"t\",\"content\":\"c\"}");
+
+        HttpResponse<String> removed = send("DELETE", FAQ, null);
+
+        assertThat(removed.statusCode()).isEqualTo(204);
+        assertThat(removed.body()).isEmpty();
+        assertThat(send("GET", FAQ, null).statusCode()).isEqualTo(404);
+        HttpResponse<String> again = send("DELETE", FAQ, null);
+        assertThat(again.statusCode()).isEqualTo(404);
+        assertThat(JSON.readValue(again.body(), Problem.class).getCode()).isEqualTo("not_found");
+        assertThat(TestApi.DOCUMENTS.calls).contains("remove ten_test/app_test faq:1");
+    }
+
+    @Test
     void aClassAboveTheModelsIsRefused() throws Exception {
         TestApi.DOCUMENTS.ceiling = DataClass.INTERNAL;
 

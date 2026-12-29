@@ -19,12 +19,15 @@ import aie.modules.knowledge.api.Documents.Document;
 import aie.modules.knowledge.api.Documents.Pushed;
 import aie.modules.knowledge.internal.DatabaseDocuments;
 import aie.modules.knowledge.internal.DocumentIngestion;
+import aie.ports.DatabaseBusyException;
 import java.io.IOException;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -334,6 +337,167 @@ class DocumentsTest {
         assertThat(searchable()).singleElement().asString().contains(" v" + last.version() + " ");
         assertThat(rows("knowledge_documents")).containsExactly("1");
         assertThat(rows("knowledge_document_versions")).containsExactly("1");
+    }
+
+    private static void assertNothingLeft() throws SQLException {
+        for (String table : List.of("knowledge_documents", "knowledge_document_versions", "knowledge_chunks")) {
+            assertThat(rows(table)).as(table).containsExactly("0");
+        }
+    }
+
+    /** Point 145: nothing of a removed document is left, whether it was found, being taken in, or both. */
+    @Test
+    void aRemovedDocumentIsGone() throws SQLException {
+        push(CALLER, ID, content("一"));
+        runJobs();
+        Document second = push(CALLER, ID, content("二"));
+
+        assertThat(documents.remove(CALLER, ID)).isTrue();
+
+        assertNothingLeft();
+        assertThat(documents.find(CALLER, ID)).isEmpty();
+        assertThat(status(second)).isEqualTo(Status.CANCELED);
+        assertThat(documents.remove(CALLER, ID)).as("a second time").isFalse();
+        runJobs();
+        assertNothingLeft();
+    }
+
+    /** The document is removed after its job has read it and before the job publishes it: the job brings nothing back. */
+    @Test
+    void aJobUnderWayBringsNothingBack() throws SQLException {
+        Document pushed = push(CALLER, ID, content("一"));
+        JobRunner slow = new JobRunner(database, List.of(new DocumentIngestion(database, text -> {
+            documents.remove(CALLER, ID);
+            return text.length();
+        })));
+
+        slow.run("ten_a", pushed.jobId());
+
+        assertNothingLeft();
+        assertThat(status(pushed)).isEqualTo(Status.CANCELED);
+    }
+
+    /**
+     * The same, but the ID was pushed again meanwhile. The new document has the same version number, and still the old job
+     * does not publish what it read as the new one's.
+     */
+    @Test
+    void aJobUnderWayPublishesNothingUnderANewDocument() throws SQLException {
+        Document old = push(CALLER, ID, content("old"));
+        List<Document> pushedAgain = new ArrayList<>();
+        JobRunner slow = new JobRunner(database, List.of(new DocumentIngestion(database, text -> {
+            if (pushedAgain.isEmpty()) {
+                documents.remove(CALLER, ID);
+                pushedAgain.add(push(CALLER, ID, content("new")));
+            }
+            return text.length();
+        })));
+
+        slow.run("ten_a", old.jobId());
+
+        assertThat(pushedAgain).singleElement().returns(1, Document::version);
+        assertThat(searchable()).isEmpty();
+        assertThat(status(old)).isEqualTo(Status.CANCELED);
+        runJobs();
+        assertThat(searchable()).containsExactly("app_a faq:opening-hours v1 #1: new");
+    }
+
+    /** The document is gone by the time its job is to be canceled, so a database that is busy then changes the answer no more. */
+    @Test
+    void aRemovalWhoseJobCannotBeCanceledIsStillOne() throws SQLException {
+        Document pushed = push(CALLER, ID, content("一"));
+        Jobs busy = new Jobs() {
+            @Override
+            public String start(Owner caller, String type) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public void cancel(Owner caller, String jobId) {
+                throw new DatabaseBusyException("busy", null);
+            }
+
+            @Override
+            public Optional<Job> find(Owner caller, String jobId) {
+                throw new UnsupportedOperationException();
+            }
+        };
+
+        assertThat(new DatabaseDocuments(database, busy, new DatabaseApplications(database), DataClass.INTERNAL).remove(CALLER, ID))
+                .isTrue();
+
+        assertNothingLeft();
+        TestDatabase.asAdmin(DATABASE, "UPDATE engine.jobs_jobs SET created_at = now() - interval '11 minutes'");
+        runJobs();
+        assertThat(status(pushed)).as("it ends by itself").isEqualTo(Status.CANCELED);
+    }
+
+    /** A document removed and pushed again is a new one, even with what it said before. */
+    @Test
+    void aRemovedDocumentCanBePushedAgain() throws SQLException {
+        push(CALLER, ID, content("一"));
+        push(CALLER, ID, content("二"));
+        runJobs();
+        documents.remove(CALLER, ID);
+
+        Document again = push(CALLER, ID, content("二"));
+        assertThat(again).returns(1, Document::version).returns(null, Document::searchableVersion);
+        runJobs();
+
+        assertThat(searchable()).containsExactly("app_a faq:opening-hours v1 #1: 二");
+    }
+
+    /** Pushes, removals and jobs of one document at the same moment: none fails, and what is left is whole. */
+    @Test
+    void pushesAndRemovalsAtTheSameMomentLeaveOneOrNone() throws Exception {
+        for (int round = 0; round < 10; round++) {
+            Document before = push(CALLER, ID, content("before " + round));
+            CyclicBarrier together = new CyclicBarrier(5);
+            List<Callable<Object>> all = List.of(() -> documents.remove(CALLER, ID), () -> documents.remove(CALLER, ID),
+                    () -> push(CALLER, ID, content("same")), () -> push(CALLER, ID, content("same")),
+                    () -> runner.run("ten_a", before.jobId()));
+            try (ExecutorService threads = Executors.newFixedThreadPool(all.size())) {
+                List<Future<Object>> done = new ArrayList<>();
+                for (Callable<Object> each : all) {
+                    done.add(threads.submit(() -> {
+                        together.await();
+                        return each.call();
+                    }));
+                }
+                for (Future<Object> each : done) {
+                    each.get();
+                }
+            }
+            runJobs();
+
+            Optional<Document> left = documents.find(CALLER, ID);
+            if (left.isEmpty()) {
+                assertNothingLeft();
+            } else {
+                assertThat(left.get().isSearchable()).isTrue();
+                assertThat(searchable()).containsExactly("app_a faq:opening-hours v" + left.get().version() + " #1: same");
+                assertThat(rows("knowledge_document_versions")).containsExactly("1");
+            }
+            assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.jobs_jobs WHERE finished_at IS NULL"))
+                    .as("every job has ended").containsExactly("0");
+        }
+    }
+
+    /** Nobody but its application removes a document (T-3). */
+    @Test
+    void aDocumentIsRemovedByItsApplicationAlone() throws SQLException {
+        push(CALLER, ID, content("a"));
+        runJobs();
+
+        assertThat(documents.remove(SAME_TENANT, ID)).isFalse();
+        assertThat(documents.remove(OTHER_TENANT, ID)).isFalse();
+        assertThat(searchable()).hasSize(1);
+
+        push(SAME_TENANT, ID, content("a2"));
+        push(OTHER_TENANT, ID, content("b"));
+        runJobs();
+        assertThat(documents.remove(CALLER, ID)).isTrue();
+        assertThat(searchable()).containsExactlyInAnyOrder("app_a2 faq:opening-hours v1 #1: a2", "app_b faq:opening-hours v1 #1: b");
     }
 
     /** One ID in two applications of a tenant and in another tenant names three documents (T-3). */
