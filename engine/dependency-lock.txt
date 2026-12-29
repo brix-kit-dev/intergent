@@ -484,6 +484,10 @@ a901f87b115c55070c7ee43efff63e20e7b02d30af2443ae292bf1f4e532d3aa  org/apache/htt
 b68e8b47342dbc9b35644a14fe2efc0b7bf18da703910cd05ad5501ffe07bba1  org/apache/logging/log4j/log4j-to-slf4j/2.25.5/log4j-to-slf4j-2.25.5.jar
 3baf24b64811bfc634adf68b1872166f4a696d04ad48e380a7a7e0a8c9818d5a  org/apache/logging/log4j/log4j-to-slf4j/2.25.5/log4j-to-slf4j-2.25.5.pom
 00faeca1c624b9773a71b0fcff8fbd195e5101a4782aab085d74a6fb469881bd  org/apache/logging/log4j/log4j/2.25.5/log4j-2.25.5.pom
+5da88c28ec641d7262c18a76f45b8c0f65aefd524549168a5c0795de9098b185  org/apache/lucene/lucene-analysis-common/10.6.1/lucene-analysis-common-10.6.1.jar
+4da6144541253b927c9dd34734a63cf824a0b5bfa80d7bce650cfa747fb9b3dc  org/apache/lucene/lucene-analysis-common/10.6.1/lucene-analysis-common-10.6.1.pom
+13a83b0285b887009bc9f5c02bef91638bf762dc43a74b612cb0cbcc8fe9606c  org/apache/lucene/lucene-core/10.6.1/lucene-core-10.6.1.jar
+dae53cc2d25cab0d24aaed044769ba61808fb823d26e2148eca1ae155149bf68  org/apache/lucene/lucene-core/10.6.1/lucene-core-10.6.1.pom
 e311d2f9b124ab757cc2dc90f5a410f3947d843a7d4512508f1ddaaa20cc7976  org/apache/maven/enforcer/enforcer-api/3.4.1/enforcer-api-3.4.1.jar
 1828aecec148ea32c99e9d605f1b6de854f34e70d092d7c75654462c0308770f  org/apache/maven/enforcer/enforcer-api/3.4.1/enforcer-api-3.4.1.pom
 3e65a42c9eb39677e1ed0bb7021a0338fbe07d2e70820060d5f84218a4e1a516  org/apache/maven/enforcer/enforcer-rules/3.4.1/enforcer-rules-3.4.1.jar

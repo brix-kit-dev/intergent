@@ -38,6 +38,7 @@ import aie.modules.conversation.api.Conversations;
 import aie.modules.conversation.api.EventSignals;
 import aie.modules.conversation.api.Messages;
 import aie.modules.knowledge.api.Documents;
+import aie.modules.knowledge.api.Retrieval;
 import aie.ports.DatabaseBusyException;
 import aie.ports.DatabasePort;
 import aie.ports.SecretPort;
@@ -339,6 +340,25 @@ final class TestApi {
     /** The documents and jobs of the web layer without a database (point 144). */
     static final StandInDocuments DOCUMENTS = new StandInDocuments();
     static final StandInJobs JOBS = new StandInJobs();
+    static final StandInRetrieval RETRIEVAL = new StandInRetrieval();
+
+    /** Finds what a test put there, and remembers every call. */
+    static final class StandInRetrieval implements Retrieval {
+
+        final List<String> calls = new CopyOnWriteArrayList<>();
+        volatile List<Passage> passages = List.of();
+
+        @Override
+        public List<Passage> find(Owner caller, String question, int limit) {
+            calls.add(caller.tenantId() + "/" + caller.applicationId() + " " + limit + " " + question);
+            return passages;
+        }
+
+        void reset() {
+            calls.clear();
+            passages = List.of();
+        }
+    }
 
     /** Keeps the documents pushed in memory, by application and ID, takes none in, and remembers every call. */
     static final class StandInDocuments implements Documents {
@@ -695,6 +715,7 @@ final class TestApi {
             context.registerBean(ModelOffers.class, () -> MODEL_OFFERS);
             context.registerBean(Documents.class, () -> DOCUMENTS);
             context.registerBean(Jobs.class, () -> JOBS);
+            context.registerBean(Retrieval.class, () -> RETRIEVAL);
             context.registerBean(StreamLimit.class, () -> streams);
             context.registerBean(BodyLimits.class, () -> bodies);
             context.registerBean(ApiKeyLookup.class, () -> keys);

@@ -1,8 +1,10 @@
 package aie.modules.knowledge.internal;
 
 import aie.core.jobs.api.JobHandler;
+import aie.ports.DatabaseException;
 import aie.ports.DatabasePort;
 import aie.ports.Row;
+import aie.ports.SearchPort;
 import aie.ports.Tx;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -10,15 +12,19 @@ import java.util.List;
 import java.util.function.ToLongFunction;
 
 /**
- * Takes a pushed version of a document in (blueprint 11.1): cuts it into pieces, and then lets searches find those instead
- * of the ones before, all in one transaction, so that a search finds one version whole and never two or none.
+ * Takes a pushed version of a document in (blueprint 11.1): cuts it into pieces, puts them into the search index, and then
+ * publishes them in place of the ones before, all in one transaction. A search returns only what is published ({@link
+ * IndexRetrieval}), so it finds one version whole and never two or none.
  */
 public final class DocumentIngestion implements JobHandler {
 
     public static final String TYPE = "document_ingestion";
 
     private static final String READ = """
-            SELECT document_id, version, content FROM knowledge_document_versions WHERE tenant_id = ? AND job_id = ?
+            SELECT v.document_id, v.version, v.title, v.content, v.data_class, array_to_string(v.acl, ' ') AS acl, d.application_id
+            FROM knowledge_document_versions v
+            JOIN knowledge_documents d ON d.tenant_id = v.tenant_id AND d.document_id = v.document_id
+            WHERE v.tenant_id = ? AND v.job_id = ?
             """;
     /** Holds the document until the transaction ends, as a push does, so neither comes between the other's statements. */
     private static final String HOLD = """
@@ -39,11 +45,13 @@ public final class DocumentIngestion implements JobHandler {
             """;
 
     private final DatabasePort database;
+    private final SearchPort index;
     private final ToLongFunction<String> tokens;
 
     /** @param tokens counts the tokens of a text */
-    public DocumentIngestion(DatabasePort database, ToLongFunction<String> tokens) {
+    public DocumentIngestion(DatabasePort database, SearchPort index, ToLongFunction<String> tokens) {
         this.database = database;
+        this.index = index;
         this.tokens = tokens;
     }
 
@@ -54,13 +62,25 @@ public final class DocumentIngestion implements JobHandler {
 
     @Override
     public Outcome run(String tenantId, String jobId) {
-        List<Version> pushed = database.inTenantTx(tenantId, tx -> tx.query(READ, Version::of, tenantId, jobId));
+        List<Version> pushed = read(tenantId, jobId);
         if (pushed.isEmpty()) {
             return Outcome.MISSING;
         }
         Version version = pushed.getFirst();
         List<String> chunks = Chunks.of(version.text(), tokens);
+        try {
+            index.add(tenantId, version.source(), chunks);
+        } catch (DatabaseException e) {
+            if (read(tenantId, jobId).isEmpty()) {
+                return Outcome.MISSING; // It was removed or pushed again meanwhile, and then the index refuses it.
+            }
+            throw e;
+        }
         return database.inTenantTx(tenantId, tx -> publish(tx, tenantId, version, chunks));
+    }
+
+    private List<Version> read(String tenantId, String jobId) {
+        return database.inTenantTx(tenantId, tx -> tx.query(READ, Version::of, tenantId, jobId));
     }
 
     /** Nothing changes when the document was removed or pushed again meanwhile, or when another run was first. */
@@ -88,10 +108,20 @@ public final class DocumentIngestion implements JobHandler {
         tx.update(ADD_CHUNKS + String.join(", ", Collections.nCopies(chunks.size(), "(?, ?, ?, ?, ?)")), values.toArray());
     }
 
-    private record Version(String documentId, long number, String text) {
+    /** @param source what the index is told of it */
+    private record Version(SearchPort.Version source, String text) {
 
         static Version of(Row row) {
-            return new Version(row.string("document_id"), row.number("version"), row.string("content"));
+            return new Version(new SearchPort.Version(row.string("application_id"), row.string("document_id"), row.number("version"),
+                    row.string("title"), row.string("data_class"), List.of(row.string("acl").split(" "))), row.string("content"));
+        }
+
+        String documentId() {
+            return source.documentId();
+        }
+
+        long number() {
+            return source.number();
         }
     }
 

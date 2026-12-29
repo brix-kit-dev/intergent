@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import aie.adapters.storepg.PgDatabase;
+import aie.adapters.storepg.PgSearch;
 import aie.adapters.storepg.TestDatabase;
 import aie.core.jobs.api.JobHandler;
 import aie.core.jobs.api.Jobs;
@@ -61,7 +62,7 @@ class DocumentsTest {
     private final List<String[]> scheduled = Collections.synchronizedList(new ArrayList<>());
     private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId) -> scheduled.add(new String[] {tenantId, jobId}));
     private final Documents documents = new DatabaseDocuments(database, jobs, new DatabaseApplications(database), DataClass.INTERNAL);
-    private final DocumentIngestion ingestion = new DocumentIngestion(database, String::length);
+    private final DocumentIngestion ingestion = new DocumentIngestion(database, new PgSearch(database), String::length);
     private final JobRunner runner = new JobRunner(database, List.of(ingestion));
 
     @BeforeAll
@@ -276,7 +277,7 @@ class DocumentsTest {
     @Test
     void aPushWhileItsJobRunsWins() throws SQLException {
         Document first = push(CALLER, ID, content("一"));
-        DocumentIngestion slow = new DocumentIngestion(database, text -> {
+        DocumentIngestion slow = new DocumentIngestion(database, new PgSearch(database), text -> {
             push(CALLER, ID, content("二"));
             return text.length();
         });
@@ -340,7 +341,7 @@ class DocumentsTest {
     }
 
     private static void assertNothingLeft() throws SQLException {
-        for (String table : List.of("knowledge_documents", "knowledge_document_versions", "knowledge_chunks")) {
+        for (String table : List.of("knowledge_documents", "knowledge_document_versions", "knowledge_chunks", "knowledge_search_terms")) {
             assertThat(rows(table)).as(table).containsExactly("0");
         }
     }
@@ -366,7 +367,7 @@ class DocumentsTest {
     @Test
     void aJobUnderWayBringsNothingBack() throws SQLException {
         Document pushed = push(CALLER, ID, content("一"));
-        JobRunner slow = new JobRunner(database, List.of(new DocumentIngestion(database, text -> {
+        JobRunner slow = new JobRunner(database, List.of(new DocumentIngestion(database, new PgSearch(database), text -> {
             documents.remove(CALLER, ID);
             return text.length();
         })));
@@ -385,7 +386,7 @@ class DocumentsTest {
     void aJobUnderWayPublishesNothingUnderANewDocument() throws SQLException {
         Document old = push(CALLER, ID, content("old"));
         List<Document> pushedAgain = new ArrayList<>();
-        JobRunner slow = new JobRunner(database, List.of(new DocumentIngestion(database, text -> {
+        JobRunner slow = new JobRunner(database, List.of(new DocumentIngestion(database, new PgSearch(database), text -> {
             if (pushedAgain.isEmpty()) {
                 documents.remove(CALLER, ID);
                 pushedAgain.add(push(CALLER, ID, content("new")));

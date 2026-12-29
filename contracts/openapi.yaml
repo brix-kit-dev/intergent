@@ -924,6 +924,51 @@ paths:
         "429":
           $ref: "#/components/responses/RateLimited"
 
+  /v1/retrieve:
+    parameters:
+      - $ref: "#/components/parameters/EngineVersion"
+      - $ref: "#/components/parameters/Traceparent"
+      - $ref: "#/components/parameters/OnBehalfOf"
+    post:
+      operationId: retrieve
+      summary: Search the documents, for what they say on a question.
+      description: |
+        Returns the passages of the application's documents that fit the question best, as an answer to a visitor would draw
+        on them: of what everyone may see, and of data that a model which answers may read. Finding nothing is an empty list.
+
+        Of a long question 64 words count, or as many pairs of characters where a language has no spaces, so ask in a sentence
+        or two.
+
+        It changes nothing, so repeat it freely. An `Idempotency-Key` has no effect: each request searches anew.
+      tags: [knowledge]
+      x-callers: [server]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RetrieveRequest"
+      responses:
+        "200":
+          description: The passages, the best first.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RetrieveResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
   /v1/jobs/{job_id}:
     get:
       operationId: getJob
@@ -1999,6 +2044,52 @@ components:
           type: string
           format: date-time
           description: When the latest version was pushed.
+
+    RetrieveRequest:
+      type: object
+      required: [query]
+      properties:
+        query:
+          type: string
+          description: The question, in the visitor's words.
+          minLength: 1
+          maxLength: 2000
+        limit:
+          type: integer
+          description: How many passages to return at most.
+          minimum: 1
+          maximum: 50
+          default: 10
+
+    RetrieveResponse:
+      type: object
+      required: [passages]
+      properties:
+        passages:
+          type: array
+          items:
+            $ref: "#/components/schemas/Passage"
+
+    Passage:
+      type: object
+      description: A piece of a document, and where it is from.
+      required: [external_id, title, version, content]
+      properties:
+        external_id:
+          $ref: "#/components/schemas/ExternalDocumentId"
+        title:
+          type: string
+        url:
+          type: string
+          format: uri
+        locale:
+          $ref: "#/components/schemas/Locale"
+        version:
+          type: integer
+          description: The version of the document that it is from.
+          minimum: 1
+        content:
+          type: string
 
     Job:
       type: object

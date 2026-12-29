@@ -112,6 +112,30 @@ class TurnsTest {
         await(turns, "{ten_b=4+2, the lookups of sites=3+1, ten_a=1+0, the lookups of keys=2+1}");
     }
 
+    /** The searches of a tenant use a fifth of the connections, though the others are free, and its other transactions pass them. */
+    @Test
+    void theSearchesOfATenantUseAFifthAtMost() throws Exception {
+        Turns turns = new Turns(10);
+        CountDownLatch first = new CountDownLatch(1);
+        keep(turns, Turns.SEARCHES + "ten_a", 2, first);
+        await(turns, "{the searches of ten_a=2+0}");
+        keep(turns, Turns.SEARCHES + "ten_a", 3, over);
+        await(turns, "{the searches of ten_a=2+3}");
+        keep(turns, "ten_a", 1, over);
+        keep(turns, Turns.SEARCHES + "ten_b", 1, over);
+        for (int i = 0; i < 1_000 && !turns.toString().contains("the searches of ten_b=1+0"); i++) {
+            Thread.sleep(10);
+        }
+        assertThat(turns.toString()).contains("the searches of ten_a=2+3", "ten_a=1+0", "the searches of ten_b=1+0");
+
+        first.countDown();
+        for (int i = 0; i < 1_000 && !turns.toString().contains("the searches of ten_a=2+1"); i++) {
+            Thread.sleep(10);
+        }
+        assertThat(turns.toString()).contains("the searches of ten_a=2+1");
+        assertThat(atOnce(new Turns(1), Turns.SEARCHES + "ten_a")).as("of a single connection").isEqualTo(1);
+    }
+
     /** Has these come one after the other, each for the line it begins with. It says in which order they had their turns. */
     private List<String> come(Turns turns, String... all) throws InterruptedException {
         List<String> order = new CopyOnWriteArrayList<>();

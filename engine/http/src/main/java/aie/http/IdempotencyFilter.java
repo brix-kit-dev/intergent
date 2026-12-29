@@ -40,7 +40,7 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * The Idempotency-Key of blueprint 6.2 on every POST of the public API. The same key with the same request gets the
+ * The Idempotency-Key of blueprint 6.2 on every POST of the public API that changes something. The same key with the same request gets the
  * first answer again, whatever it was but for those below, so the work runs once; a retry that should run again takes
  * a new key. The same key with a different request is refused. This runs after the key and version checks, so it knows the tenant and the
  * application, and a request those checks refuse leaves the key free. A browser's request is told apart by its end user
@@ -99,6 +99,9 @@ class IdempotencyFilter extends OncePerRequestFilter {
     record Named(String messageId, boolean retry) {
     }
 
+    /** The POST that only reads. Its answer is made anew each time, so no copy outlives a document that is removed (point 146). */
+    private static final String READS = "/v1/retrieve";
+
     /** How long a caller who is turned away waits for its key to be let go: a few milliseconds do, unless the database is busy. */
     private static final Duration A_MOMENT = Duration.ofMillis(200);
 
@@ -114,7 +117,8 @@ class IdempotencyFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return !PublicApi.contains(request) || !HttpMethod.POST.matches(request.getMethod()) || request.getHeader(HEADER) == null;
+        return !PublicApi.contains(request) || !HttpMethod.POST.matches(request.getMethod()) || request.getHeader(HEADER) == null
+                || READS.equals(request.getServletPath());
     }
 
     @Override

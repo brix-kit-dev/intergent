@@ -12,6 +12,7 @@ import aie.http.api.model.MessageList;
 import aie.http.api.model.Problem;
 import aie.modules.conversation.api.Answers;
 import aie.modules.conversation.api.Messages;
+import aie.modules.knowledge.api.Retrieval;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -22,6 +23,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -145,15 +147,22 @@ class UnreadMessagesTest {
 
     /** The reader asks for the path and reads nothing of the answer. */
     private void askAndReadNothing(ConfigurableApplicationContext engine, Reader reader, String path) throws IOException {
+        sendAndReadNothing(engine, reader, "GET " + path, "");
+    }
+
+    private void sendAndReadNothing(ConfigurableApplicationContext engine, Reader reader, String what, String body) throws IOException {
         Socket socket = new Socket();
         unread.add(socket);
         socket.setReceiveBufferSize(4 * KIB);
         socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), TestApi.port(engine)), 10_000);
-        StringBuilder request = new StringBuilder("GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\n");
+        StringBuilder request = new StringBuilder(what + " HTTP/1.1\r\nHost: 127.0.0.1\r\n");
         for (int i = 0; i < reader.headers().size(); i += 2) {
             request.append(reader.headers().get(i)).append(": ").append(reader.headers().get(i + 1)).append("\r\n");
         }
-        socket.getOutputStream().write(request.append("\r\n").toString().getBytes(ISO_8859_1));
+        if (!body.isEmpty()) {
+            request.append("Content-Type: application/json\r\nContent-Length: ").append(body.length()).append("\r\n");
+        }
+        socket.getOutputStream().write(request.append("\r\n").append(body).toString().getBytes(ISO_8859_1));
     }
 
     private static void awaitHeld(LongSupplier held, long bytes) {
@@ -284,6 +293,24 @@ class UnreadMessagesTest {
         assertBusy(get(server, server.longMessage()));
         for (Reader other : List.of(visitor("a"), server("b"))) {
             assertThat(get(other, other.longMessage()).statusCode()).as(other.toString().substring(0, 60)).isEqualTo(200);
+        }
+    }
+
+    /** The passages of a search take room with their titles and addresses, which may be longer than their texts (point 146). */
+    @Test
+    void thePassagesOfASearchTakeRoomToo() throws Exception {
+        Reader server = server("a");
+        String title = "t".repeat(300);
+        String url = "https://shop.example/" + "p".repeat(2_000);
+        TestApi.RETRIEVAL.passages = Collections.nCopies(50, new Retrieval.Passage("faq", title, url, null, 1, "short"));
+        try {
+            long held = 50 * (MESSAGE + 2 * (title.length() + "short".length()) + 4 * url.length()) - FREE;
+            for (int i = 0; i < 3; i++) {
+                sendAndReadNothing(context, server, "POST /v1/retrieve", "{\"query\":\"q\",\"limit\":50}");
+            }
+            awaitHeld(() -> SentRoom.servers(context, "ten_a"), 3 * held);
+        } finally {
+            TestApi.RETRIEVAL.reset();
         }
     }
 

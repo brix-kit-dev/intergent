@@ -75,7 +75,8 @@ class RequestTextTest {
                     + ModelKeysControllerTest.ATTESTATION_VERSION + "\"}",
             "putModelChoice", "{\"models\":[\"anthropic/claude-haiku-5-5\"]}",
             "putDocument", "{\"title\":\"FAQ\",\"content\":\"Open\",\"url\":\"https://shop.example/faq\",\"locale\":\"ja-JP\","
-                    + "\"data_class\":\"internal\",\"acl\":[\"public\"]}");
+                    + "\"data_class\":\"internal\",\"acl\":[\"public\"]}",
+            "retrieve", "{\"query\":\"When do you open?\",\"limit\":5}");
     /** The strings that are credentials, as operation and path. Wrong in any way, a credential reads as unknown. */
     private static final Set<String> CREDENTIALS = Set.of("createAnonymousSession: site_key");
     /** Stands in a path for every value of a map, such as each value of a session's context. */

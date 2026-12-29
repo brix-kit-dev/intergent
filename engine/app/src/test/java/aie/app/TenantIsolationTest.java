@@ -118,6 +118,11 @@ class TenantIsolationTest {
                     INSERT INTO knowledge_chunks (tenant_id, document_id, version, position, content)
                     VALUES ('{tenant}', 'doc_{tenant}', 1, 1, 'Open')
                     """),
+            Sample.removable("knowledge_search_terms", """
+                    INSERT INTO knowledge_search_terms (tenant_id, document_id, version, position, application_id, data_class, acl,
+                        tokenizer, terms)
+                    VALUES ('{tenant}', 'doc_{tenant}', 1, 1, 'app_{tenant}', 'internal', '{public}', 'cjk-bigrams-1', 'open:1')
+                    """),
             Sample.appendOnly("metering_usage", """
                     INSERT INTO metering_usage (use_id, tenant_id, application_id, message_id, task, model, input_tokens,
                         output_tokens, cost_usd, paid_by)

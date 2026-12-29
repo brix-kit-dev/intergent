@@ -2,6 +2,7 @@ package aie.http;
 
 import com.fasterxml.jackson.annotation.JsonAutoDetect.Visibility;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import org.springframework.boot.jackson.autoconfigure.JsonMapperBuilderCustomizer;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JsonParser;
@@ -9,14 +10,17 @@ import tools.jackson.core.JsonToken;
 import tools.jackson.databind.DeserializationContext;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ValueDeserializer;
+import tools.jackson.databind.cfg.CoercionAction;
+import tools.jackson.databind.cfg.CoercionInputShape;
 import tools.jackson.databind.exc.InvalidFormatException;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.module.SimpleModule;
+import tools.jackson.databind.type.LogicalType;
 
 /**
- * Takes a request body only as a JSON object with the fields of the contract, and each string in it only as a JSON string
- * (points 115 and 124). Jackson on its own takes more: a bare string for any request whose model has a constructor with
- * one string, such as a message; a number, true or false for a string; and any other field, which it leaves out in
+ * Takes a request body only as a JSON object with the fields of the contract, each string in it only as a JSON string, and
+ * each whole number only as a JSON number without a fraction (points 115, 124 and 146). Jackson on its own takes more: a bare string for any request whose model has a constructor with
+ * one string, such as a message; a number, true or false for a string; {@code "5"} or 5.7 for 5; and any other field, which it leaves out in
  * silence, so a caller that misspells one never learns that it did nothing (ADR-0005). What a caller once gets away with
  * has to work from then on, so it is refused like any value the model cannot read: with a 400 that names the field
  * ({@link UnreadableBodies}).
@@ -31,6 +35,12 @@ class StrictBodies implements JsonMapperBuilderCustomizer {
     public void customize(JsonMapper.Builder json) {
         json.enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
         json.changeDefaultVisibility(visibility -> visibility.withScalarConstructorVisibility(Visibility.NONE));
+        json.withCoercionConfig(LogicalType.Integer, whole -> {
+            for (CoercionInputShape other : List.of(CoercionInputShape.String, CoercionInputShape.EmptyString,
+                    CoercionInputShape.Float, CoercionInputShape.Boolean)) {
+                whole.setCoercion(other, CoercionAction.Fail);
+            }
+        });
         json.addModule(new SimpleModule("strict strings").addDeserializer(String.class, new Strings()));
     }
 

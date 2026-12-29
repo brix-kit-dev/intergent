@@ -81,6 +81,11 @@ public final class PgDatabase implements DatabasePort {
         return whileBusy(tenantId, ofTheTenant(tenantId, work), patience, this::aRequestGoesOn);
     }
 
+    /** A transaction that searches. It has its turn among the tenant's searches, and not among its other transactions ({@link Turns}). */
+    <T> T inSearchTx(String tenantId, Function<Tx, T> work) {
+        return whileBusy(Turns.SEARCHES + tenantId, ofTheTenant(tenantId, work), patience, this::aRequestGoesOn);
+    }
+
     @Override
     public <T> T inTenantTx(String tenantId, Duration trying, Function<Tx, T> work) {
         return whileBusy(tenantId, ofTheTenant(tenantId, work), trying, busy -> !stopped);

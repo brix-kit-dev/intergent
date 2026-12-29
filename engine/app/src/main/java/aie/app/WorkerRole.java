@@ -4,6 +4,7 @@ import aie.adapters.modeltokens.TokenCount;
 import aie.adapters.storepg.PgPool;
 import aie.adapters.storepg.PgRuntime;
 import aie.adapters.storepg.PgScheduler;
+import aie.adapters.storepg.PgSearch;
 import aie.adapters.storepg.PgScheduler.Recurring;
 import aie.core.jobs.internal.JobRunner;
 import aie.core.tenancy.internal.DatabaseIdempotencyKeys;
@@ -55,7 +56,7 @@ class WorkerRole {
         PgScheduler scheduler;
         try {
             DatabaseIdempotencyKeys keys = new DatabaseIdempotencyKeys(database);
-            JobRunner jobs = new JobRunner(database, List.of(new DocumentIngestion(database, TokenCount::of)));
+            JobRunner jobs = new JobRunner(database, List.of(new DocumentIngestion(database, new PgSearch(database), TokenCount::of)));
             scheduler = PgScheduler.of(address, password, List.of(
                     new Recurring("remove-expired-idempotency-keys", KEYS_EVERY, () -> removed(keys.removeExpired()))),
                     JOBS_AT_ONCE, jobs);

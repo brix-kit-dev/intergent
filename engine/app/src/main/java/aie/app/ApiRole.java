@@ -2,6 +2,7 @@ package aie.app;
 
 import aie.adapters.secretsenv.EnvironmentSecrets;
 import aie.adapters.storepg.PgJobs;
+import aie.adapters.storepg.PgSearch;
 import aie.adapters.storepg.PgPool;
 import aie.adapters.storepg.PgRuntime;
 import aie.adapters.telemetryotel.OtelTelemetry;
@@ -35,6 +36,7 @@ import aie.core.tenancy.internal.DatabaseLowerTenants;
 import aie.core.tenancy.internal.DatabaseModelChoices;
 import aie.core.tenancy.internal.DatabaseModelKeys;
 import aie.core.tenancy.internal.DatabaseSiteKeyLookup;
+import aie.core.trust.api.DataClass;
 import aie.core.trust.api.TaskGate;
 import aie.core.trust.internal.DatabaseAudit;
 import aie.http.StreamLimit;
@@ -47,7 +49,9 @@ import aie.modules.conversation.internal.DatabaseMessages;
 import aie.modules.conversation.internal.GeneratingAnswers;
 import aie.modules.conversation.internal.LocalEventSignals;
 import aie.modules.knowledge.api.Documents;
+import aie.modules.knowledge.api.Retrieval;
 import aie.modules.knowledge.internal.DatabaseDocuments;
+import aie.modules.knowledge.internal.IndexRetrieval;
 import aie.ports.DatabaseException;
 import aie.ports.SecretPort;
 import aie.ports.TelemetryPort;
@@ -197,8 +201,9 @@ class ApiRole {
                 Jobs jobs = new DatabaseJobs(database, new PgJobs(database));
                 context.registerBean(Jobs.class, () -> jobs);
                 // A document that no model which answers may read could never be used, so it is refused as it comes.
-                context.registerBean(Documents.class, () -> new DatabaseDocuments(database, jobs, applications,
-                        gateway.ceiling(Answers.TASK)));
+                DataClass ceiling = gateway.ceiling(Answers.TASK);
+                context.registerBean(Documents.class, () -> new DatabaseDocuments(database, jobs, applications, ceiling));
+                context.registerBean(Retrieval.class, () -> new IndexRetrieval(database, new PgSearch(database), ceiling));
                 EventSignals signals = new LocalEventSignals();
                 Messages messages = new DatabaseMessages(database, signals);
                 context.registerBean(EventSignals.class, () -> signals);

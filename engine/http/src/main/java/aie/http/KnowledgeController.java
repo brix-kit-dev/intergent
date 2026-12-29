@@ -4,10 +4,14 @@ import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.trust.api.DataClass;
 import aie.http.api.KnowledgeApi;
 import aie.http.api.model.PutDocumentRequest;
+import aie.http.api.model.RetrieveRequest;
+import aie.http.api.model.RetrieveResponse;
 import aie.modules.knowledge.api.Documents;
 import aie.modules.knowledge.api.Documents.Content;
 import aie.modules.knowledge.api.Documents.Document;
 import aie.modules.knowledge.api.Documents.Pushed;
+import aie.modules.knowledge.api.Retrieval;
+import aie.modules.knowledge.api.Retrieval.Passage;
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -23,9 +27,9 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 /**
- * The knowledge operations of the contract (point 144, ADR-0006): a host pushes the documents that answers draw on, by its
- * own IDs. Server keys only, as the contract's x-callers say (S-10); with On-Behalf-Of, the documents are those of the
- * lower tenant's application the key acts as.
+ * The knowledge operations of the contract (points 144 to 146, ADR-0006): a host pushes the documents that answers draw on,
+ * by its own IDs, and searches them. Server keys only, as the contract's x-callers say (S-10); with On-Behalf-Of, the
+ * documents are those of the lower tenant's application the key acts as.
  */
 @RestController
 class KnowledgeController implements KnowledgeApi {
@@ -33,12 +37,19 @@ class KnowledgeController implements KnowledgeApi {
     private static final String EXTERNAL_ID_RULE = "external_id must be 1 to 200 letters, digits or . _ : -, and neither . nor ..";
     private static final String URL_RULE = "url must be an http or https address of at most " + Documents.MAX_URL + " characters";
 
+    /** How many passages a search returns when it does not say. */
+    private static final int PASSAGES = 10;
+    /** A question is a sentence or two, and all that is searched for is in its first words. */
+    private static final int MAX_QUERY = 2_000;
+
     private final Documents documents;
+    private final Retrieval retrieval;
     private final SentMessagesFilter sent;
     private final HttpServletRequest request;
 
-    KnowledgeController(Documents documents, SentMessagesFilter sent, HttpServletRequest request) {
+    KnowledgeController(Documents documents, Retrieval retrieval, SentMessagesFilter sent, HttpServletRequest request) {
         this.documents = documents;
+        this.retrieval = retrieval;
         this.sent = sent;
         this.request = request;
     }
@@ -72,6 +83,29 @@ class KnowledgeController implements KnowledgeApi {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
         return ResponseEntity.noContent().build();
+    }
+
+    /** It changes nothing, so an Idempotency-Key is passed by ({@link IdempotencyFilter}). */
+    @Override
+    public ResponseEntity<RetrieveResponse> retrieve(RetrieveRequest body, @Nullable String idempotencyKey, @Nullable String engineVersion,
+            @Nullable String traceparent, @Nullable String onBehalfOf) {
+        String query = body.getQuery();
+        if (query == null || query.isBlank() || query.codePointCount(0, query.length()) > MAX_QUERY) {
+            throw refused("query must have 1 to " + MAX_QUERY + " characters, and not spaces alone");
+        }
+        int limit = body.getLimit() == null ? PASSAGES : body.getLimit();
+        if (limit < 1 || limit > Retrieval.MAX_PASSAGES) {
+            throw refused("limit must be 1 to " + Retrieval.MAX_PASSAGES);
+        }
+        List<Passage> passages = retrieval.find(caller(), withoutNul("query", query), limit);
+        sent.holdPassages(request, passages);
+        return ResponseEntity.ok(new RetrieveResponse(passages.stream().map(KnowledgeController::shown).toList()));
+    }
+
+    private static aie.http.api.model.Passage shown(Passage passage) {
+        return new aie.http.api.model.Passage(passage.externalId(), passage.title(), passage.version(), passage.text())
+                .url(passage.url() == null ? null : URI.create(passage.url()))
+                .locale(passage.locale());
     }
 
     @ExceptionHandler(AboveCeiling.class)

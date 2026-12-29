@@ -21,6 +21,10 @@ public final class PgPool implements DatabasePort, AutoCloseable {
         this.database = new PgDatabase(pool, times.stuck(), pool.getMaximumPoolSize(), times.patience());
     }
 
+    PgDatabase database() {
+        return database;
+    }
+
     @Override
     public <T> T inTenantTx(String tenantId, Function<Tx, T> work) {
         return database.inTenantTx(tenantId, work);

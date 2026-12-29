@@ -9,6 +9,7 @@ import aie.http.api.model.Document;
 import aie.http.api.model.Job;
 import aie.http.api.model.Problem;
 import aie.modules.knowledge.api.Documents.Content;
+import aie.modules.knowledge.api.Retrieval.Passage;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -65,6 +66,7 @@ class KnowledgeControllerTest {
     void startWithoutDocumentsAndJobs() {
         TestApi.DOCUMENTS.reset();
         TestApi.JOBS.reset();
+        TestApi.RETRIEVAL.reset();
     }
 
     private static HttpResponse<String> send(String method, String path, String body, String... headers) throws Exception {
@@ -223,6 +225,39 @@ class KnowledgeControllerTest {
             written.countDown();
         }
         assertThat(send("PUT", FAQ, body).statusCode()).as("once they are written there is room again").isEqualTo(202);
+    }
+
+    @Test
+    void aSearchReturnsPassagesWithTheirSources() throws Exception {
+        TestApi.RETRIEVAL.passages = List.of(new Passage("faq:1", "Hours", "https://shop.example/hours", "en", 3, "From 10 to 19."),
+                new Passage("faq:2", "Parking", null, null, 1, "Free."));
+
+        HttpResponse<String> found = send("POST", "/v1/retrieve", "{\"query\":\"When do you open?\"}");
+
+        assertThat(found.statusCode()).as(found.body()).isEqualTo(200);
+        assertThat(JSON.readTree(found.body())).isEqualTo(JSON.readTree("""
+                {"passages": [
+                    {"external_id": "faq:1", "title": "Hours", "url": "https://shop.example/hours", "locale": "en", "version": 3,
+                        "content": "From 10 to 19."},
+                    {"external_id": "faq:2", "title": "Parking", "version": 1, "content": "Free."}]}
+                """));
+        send("POST", "/v1/retrieve", "{\"query\":\"q\",\"limit\":50}");
+        assertThat(TestApi.RETRIEVAL.calls).containsExactly("ten_test/app_test 10 When do you open?", "ten_test/app_test 50 q");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"query\":null}", "{\"query\":\"\"}", "{\"query\":\" \\n\"}", "{\"query\":\"a\\u0000\"}",
+            "{\"query\":\"q\",\"limit\":0}", "{\"query\":\"q\",\"limit\":51}", "{\"query\":\"q\",\"limit\":-1}",
+            "{\"query\":\"q\",\"limit\":\"5\"}", "{\"query\":\"q\",\"limit\":1.5}"})
+    void aSearchOutsideTheRulesIsRefused(String body) throws Exception {
+        assertThat(send("POST", "/v1/retrieve", body).statusCode()).isEqualTo(400);
+        assertThat(TestApi.RETRIEVAL.calls).isEmpty();
+    }
+
+    @Test
+    void aQuestionMayHaveTwoThousandCharacters() throws Exception {
+        assertThat(send("POST", "/v1/retrieve", "{\"query\":\"" + "😀".repeat(2_000) + "\"}").statusCode()).isEqualTo(200);
+        assertThat(send("POST", "/v1/retrieve", "{\"query\":\"" + "a".repeat(2_001) + "\"}").statusCode()).isEqualTo(400);
     }
 
     /** A slash cannot get into the ID by its code either, and dots alone name another path. */

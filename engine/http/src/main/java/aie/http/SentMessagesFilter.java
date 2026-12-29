@@ -1,6 +1,7 @@
 package aie.http;
 
 import aie.modules.conversation.api.Messages;
+import aie.modules.knowledge.api.Retrieval;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -25,9 +26,10 @@ import org.springframework.web.filter.OncePerRequestFilter;
  *
  * <p>A request takes room for the messages it has read, one or a page, as soon as it has read them, before it waits for
  * anything else; one that asks a question for the question, which it holds while its answer is written and sent; and one
- * that pushes a document for its text, which it holds while the database, slow as it may be, takes it (point 144). It holds
- * the room until it ends, however it ends. What it takes is what the messages take in memory, past the first
- * {@link #FREE} bytes: their texts, and {@link #MESSAGE} for each message read. One that finds no room is refused at once,
+ * that pushes a document for its text, which it holds while the database, slow as it may be, takes it (point 144); and one
+ * that searches for the passages it found (point 146). It holds the room until it ends, however it ends. What it takes is
+ * what the messages take in memory, past the first {@link #FREE} bytes: their texts, and {@link #MESSAGE} for each message
+ * read. One that finds no room is refused at once,
  * with 429 and Retry-After, before anything is asked, kept or sent. {@link Room} says whose room it takes: half is for
  * servers and half for visitors, with a share for each tenant's.
  *
@@ -105,6 +107,21 @@ class SentMessagesFilter extends OncePerRequestFilter {
      */
     void hold(HttpServletRequest request, String text) {
         hold(request, bytes(text));
+    }
+
+    /**
+     * Takes room for the passages of documents that the request has read, until it ends.
+     *
+     * @throws ErrorResponseException with 429 and Retry-After, when its share has none
+     */
+    void holdPassages(HttpServletRequest request, List<Retrieval.Passage> passages) {
+        hold(request, passages.stream().mapToLong(SentMessagesFilter::bytes).sum());
+    }
+
+    /** A passage takes as much as a message besides its text, and its title and address may be longer than that. */
+    private static long bytes(Retrieval.Passage passage) {
+        // The address is there twice: as it was read, and in the parts of a URI.
+        return MESSAGE + bytes(passage.text()) + bytes(passage.title()) + (passage.url() == null ? 0 : 2 * bytes(passage.url()));
     }
 
     /** Takes or gives back room, until the request holds what so many bytes take past the first {@link #FREE}. */

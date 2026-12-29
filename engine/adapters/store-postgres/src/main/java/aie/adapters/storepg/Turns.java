@@ -24,11 +24,17 @@ import java.util.function.Supplier;
  * tables of the keys leaves the tenants less than the other half. Of an odd number the lookups have one more, and so the
  * whole of one connection. Lookups that hang count as well: once they are half of the connections, the others come after
  * the tenants' transactions until the database ends them.
+ *
+ * <p>The searches of each tenant stand in a line of their own too, which uses a fifth of the connections at most, whatever
+ * is free (point 146). A search keeps the database itself at work, for half a second when the tenant has much, so many at
+ * once would slow down every tenant's transactions, and the tenant's own would wait behind them.
  */
 final class Turns {
 
     /** What the name of each line of lookups begins with. A tenant's line has the tenant's ID. */
     static final String LOOKUPS = "the lookups of ";
+    /** What the name of a tenant's line of searches begins with, before the tenant's ID. */
+    static final String SEARCHES = "the searches of ";
 
     private final int connections;
     /** Every line with a transaction that waits or runs. One goes to the end when it comes, and as a transaction of it ends. */
@@ -66,7 +72,7 @@ final class Turns {
 
     private void waitForTurn(String of, Transaction one, Duration waiting) {
         synchronized (this) {
-            lines.computeIfAbsent(of, any -> new Line(of.startsWith(LOOKUPS))).waiting.add(one);
+            lines.computeIfAbsent(of, any -> line(of)).waiting.add(one);
             handOut();
         }
         if (one.hasItsTurn()) {
@@ -80,6 +86,10 @@ final class Turns {
             Thread.currentThread().interrupt();
             throw new DatabaseBusyException("The wait for a connection was interrupted, so nothing of the transaction was done", e);
         }
+    }
+
+    private Line line(String of) {
+        return new Line(of.startsWith(LOOKUPS), of.startsWith(SEARCHES) ? Math.ceilDiv(connections, 5) : connections);
     }
 
     private synchronized String whyNone(String of) {
@@ -113,7 +123,7 @@ final class Turns {
         while (free > 0) {
             Line next = null;
             for (Line line : lines.values()) {
-                if (!line.waiting.isEmpty() && (next == null || goesBefore(line, next))) {
+                if (!line.waiting.isEmpty() && line.using < line.most && (next == null || goesBefore(line, next))) {
                     next = line;
                 }
             }
@@ -163,10 +173,13 @@ final class Turns {
         private final Queue<Transaction> waiting = new ArrayDeque<>();
         /** Whether it is one of lookups, and not a tenant's. */
         private final boolean lookups;
+        /** How many connections it uses at most. */
+        private final int most;
         private int using;
 
-        private Line(boolean lookups) {
+        private Line(boolean lookups, int most) {
             this.lookups = lookups;
+            this.most = most;
         }
 
         @Override

@@ -372,4 +372,19 @@ class IdempotencyTest {
 
         assertThat(rowsFor(once)).containsExactly(tenant + " " + application + " 201 {\"run\":1}");
     }
+
+    /**
+     * A search reads and changes nothing, so its key is not even looked at: a kept answer would still show a document that
+     * was removed since (point 146).
+     */
+    @Test
+    void aSearchKeepsNoAnswer() throws Exception {
+        String retry = newKey();
+
+        assertThat(post("/v1/retrieve", key, retry, "{\"query\":\"opening hours\"}").body()).isEqualTo("{\"passages\":[]}");
+        assertThat(post("/v1/retrieve", key, retry, "{\"query\":\"something else\"}").statusCode()).isEqualTo(200);
+
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.tenancy_idempotency_keys WHERE idempotency_key = '"
+                + retry + "'")).containsExactly("0");
+    }
 }
