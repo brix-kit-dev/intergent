@@ -1002,7 +1002,7 @@ flowchart LR
 
 | 规则 | 说明 |
 | --- | --- |
-| 要引入分词库 | JDK 自带的 `BreakIterator` 切不了中文，整句算一个词，日语也只按文字类型切。候选是 ICU4J、Lucene 的分析器、Sudachi，样机阶段选定（V-5） |
+| 要引入分词库 | JDK 自带的 `BreakIterator` 切不了中文，整句算一个词，日语也只按文字类型切。V-5 选定 Lucene 的二元切法 `CJKAnalyzer`，不带词典（[记录](verification/V-5.md)） |
 | 不能交给数据库切 | 数据库的默认解析器把一句日语或中文当成一个词，查不到 |
 | 入库和查询用同一个分词器 | 两边切法不同就查不到。分词器版本记在索引上，换分词器要重建全文索引，和换向量模型一样（8.8） |
 
@@ -1364,7 +1364,7 @@ S-8 来自两类教训。一是 LiteLLM：2026 年 3 月攻击者经 CI 里被�
 | V-2 | 金仓：向量语法、全文索引 | 用 Milvus 或 OpenSearch |
 | V-3 | db-scheduler 在金仓上运行，能否做到按租户限并发 | 换 Redis 队列 |
 | V-4 | Spring AI 对 Bedrock 日本配置、Vertex 东京、国产模型的流式和工具调用 | 该厂商改用官方 SDK 写适配器。结果：OpenAI 兼容、Anthropic 两路都不通过，都改用官方 SDK（2026-12-03、2026-12-07，[记录](verification/V-4.md)）；Bedrock、Vertex 不接（2026-12-07） |
-| V-5 | 分词库选型，以及它对日语、中文的检索质量 | 换分词库或 OpenSearch |
+| V-5 | 分词库选型，以及它对日语、中文的检索质量 | 换分词库或 OpenSearch。结果：按关键词检索通过，用 Lucene 的 `CJKAnalyzer`（2026-12-29，[记录](verification/V-5.md)）；混合检索的那一半接上向量后测 |
 | V-6 | 镜像在 ARM、麒麟、统信上运行；龙芯能否构建 | 修构建 |
 | V-7 | 国产应用中间件是否支持 Spring Boot 4。招标要求时才需要 | 问厂商，不支持时按项目评估 |
 
