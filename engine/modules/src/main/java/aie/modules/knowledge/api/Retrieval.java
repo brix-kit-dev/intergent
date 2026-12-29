@@ -10,8 +10,13 @@ public interface Retrieval {
     int MAX_PASSAGES = 50;
 
     /**
-     * The passages that fit the question best, the best first: none when nothing fits. They are of the caller's application
-     * alone, of what everyone may see, and of data that a model which answers may read.
+     * The passages that fit the question best, the best first, by what it means and by its words. What comes closest in
+     * meaning is among them, however little it has to do with the question. There are none in an application without
+     * documents, nor when the meaning cannot be used and no word is found. They are of the caller's application alone, of
+     * what everyone may see, and of data that a model which answers may read.
+     *
+     * <p>From here on the caller's log context holds the application's default data class under
+     * {@code LogContext.DATA_CLASS}, until whoever runs the request clears it, as with {@code Answers}.
      *
      * @param limit how many at most, 1 to {@link #MAX_PASSAGES}
      */

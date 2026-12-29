@@ -3,8 +3,11 @@ package aie.adapters.modelopenai;
 import aie.adapters.modeltokens.TokenCount;
 import aie.ports.EmbeddingPort;
 import aie.ports.ModelPort;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.openai.client.OpenAIClient;
 import com.openai.client.OpenAIClientImpl;
+import com.openai.core.ObjectMappers;
 import com.openai.core.RequestOptions;
 import com.openai.core.http.HttpResponse;
 import com.openai.errors.OpenAIException;
@@ -54,6 +57,9 @@ public final class OpenAiEmbeddings implements EmbeddingPort, AutoCloseable {
     /** The statuses that say the texts are at fault. Any other refusal is the model's or its deployment's, whatever texts come. */
     private static final Set<Integer> OF_THE_TEXTS = Set.of(400, 413, 422);
 
+    private static final String SAMPLE = "{\"object\":\"list\",\"model\":\"warm-up\",\"data\":[{\"object\":\"embedding\",\"index\":0,"
+            + "\"embedding\":[1.0]}],\"usage\":{\"prompt_tokens\":1,\"total_tokens\":1}}";
+
     private final String name;
     private final int dimensions;
     private final OpenAIClient client;
@@ -69,6 +75,20 @@ public final class OpenAiEmbeddings implements EmbeddingPort, AutoCloseable {
         this.client = new OpenAIClientImpl(OpenAiModel.options(
                 new StoppableHttpClient(OpenAiModel.http("openai-embed-")), OpenAiModel.checked(baseUrl))
                 .apiKey(OpenAiModel.keyIn(apiKey)).build());
+        warmUp();
+    }
+
+    /** As in {@link OpenAiModel}: the library is slow to write its first request and to read its first answer (V-4). */
+    private static void warmUp() {
+        TokenCount.of(".");
+        JsonMapper json = ObjectMappers.jsonMapper();
+        try {
+            json.writeValueAsString(EmbeddingCreateParams.builder().model("warm-up").input(EmbeddingCreateParams.Input.ofArrayOfStrings(
+                    List.of("."))).build()._body());
+            json.readValue(SAMPLE, CreateEmbeddingResponse.class).validate();
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("OpenAI's library cannot read an answer of its own API", e);
+        }
     }
 
     @Override

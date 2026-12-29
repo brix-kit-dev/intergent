@@ -88,7 +88,7 @@ class WorkerRole {
             Optional<Embeddings> embeddings = model.map(adapter -> Models.embeddings(pack, adapter,
                     new DatabaseAudit(database), new DatabaseMetering(database),
                     new DatabaseBudgets(database, pack.policy().timeZone(), defaultBudget, Clock.systemUTC()), telemetry,
-                    database::insideTx));
+                    ApiRole.DEFAULT_TENANT_CALLS, database::insideTx));
             DatabaseIdempotencyKeys keys = new DatabaseIdempotencyKeys(database);
             PgScheduler scheduler = PgScheduler.of(address, password, List.of(
                     new Recurring("remove-expired-idempotency-keys", KEYS_EVERY, () -> removed(keys.removeExpired()))),

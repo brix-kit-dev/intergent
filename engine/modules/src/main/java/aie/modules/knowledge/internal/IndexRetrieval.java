@@ -1,30 +1,47 @@
 package aie.modules.knowledge.internal;
 
+import aie.core.LogContext;
+import aie.core.gateway.api.Embeddings;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
+import aie.core.tenancy.api.Applications;
 import aie.core.trust.api.DataClass;
 import aie.modules.knowledge.api.Documents;
 import aie.modules.knowledge.api.Retrieval;
+import aie.ports.DatabaseException;
 import aie.ports.DatabasePort;
 import aie.ports.Row;
 import aie.ports.SearchPort;
 import aie.ports.SearchPort.Hit;
 import aie.ports.SearchPort.Which;
 import aie.ports.Tx;
+import aie.ports.VectorStorePort;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 
 /**
- * {@link Retrieval} by the search index. The index takes part in no transaction, so what it finds is looked up in the
+ * {@link Retrieval} by the words of a question and by what it means (blueprint 11.2). Each finds pieces of its own, which are
+ * merged by the places they take. A question without a vector, as while the model is down or the tenant's budget is spent, is
+ * searched for by its words, and so is a document that has no vectors yet (ADR-0006).
+ *
+ * <p>Neither index takes part in a transaction, so what they find is looked up in the
  * documents, and only what is of the version that is searchable now is returned: nothing of a removed document, nor of one
  * version beside another. What is not searchable is left out of the next search, however many pieces it has in the index.
  */
 public final class IndexRetrieval implements Retrieval {
+
+    private static final Logger LOG = LoggerFactory.getLogger(IndexRetrieval.class);
 
     private static final String READ = """
             SELECT hit.place, d.external_id, v.title, v.url, v.locale, v.version, c.content
@@ -38,40 +55,111 @@ public final class IndexRetrieval implements Retrieval {
             ORDER BY hit.place
             """;
     private static final String HIT = "(?::integer, ?, ?::integer, ?::integer)";
+    private static final String HAS_ANY = """
+            SELECT 1 AS one FROM knowledge_documents
+            WHERE tenant_id = ? AND application_id = ? AND searchable_version IS NOT NULL LIMIT 1
+            """;
     /** The versions that these documents have searchable now. */
     private static final String SEARCHABLE = """
             SELECT document_id, searchable_version FROM knowledge_documents
             WHERE tenant_id = ? AND application_id = ? AND document_id = ANY (string_to_array(?, ' '))
                 AND searchable_version IS NOT NULL
             """;
+    /** How many of the best pieces of each search count. */
+    private static final int CANDIDATES = 50;
+    /**
+     * A piece in place n of a search counts 1/(2 + n), which is how reciprocal rank fusion merges searches whose scores do
+     * not compare (Cormack and others, 2009), and what a question means counts twice as much as its words do. So the first
+     * piece that the words alone find, such as an article's number or a document that has no vectors yet, comes fourth or
+     * before. With the 60 that is usual, which is meant for lists of a thousand, it would come after all 50 that mean
+     * something. Over a shop's 90 questions the right document is among the first five 90 times, and 88 times with 60 (V-5).
+     */
+    private static final int RANK = 2;
+    private static final int OF_MEANING = 2;
+    /** How long a question waits for its vector. A model takes a fraction of a second. */
+    private static final Duration FOR_THE_VECTOR = Duration.ofSeconds(2);
     /** How many searches one question takes at most, and how long after the first one more may begin. */
     private static final int TRIES = 5;
     private static final Duration TRYING = Duration.ofSeconds(3);
 
     private final DatabasePort database;
+    private final Applications applications;
     private final SearchPort index;
+    private final VectorStorePort vectors;
+    private final Optional<Embeddings> embeddings;
     private final List<String> dataClasses;
 
-    /** @param ceiling the highest class that a model which answers may read */
-    public IndexRetrieval(DatabasePort database, SearchPort index, DataClass ceiling) {
+    /**
+     * @param index finds by words
+     * @param vectors finds by meaning
+     * @param embeddings makes the vector of a question, or empty where the region offers none
+     * @param ceiling the highest class that a model which answers may read
+     */
+    public IndexRetrieval(DatabasePort database, Applications applications, SearchPort index, VectorStorePort vectors,
+            Optional<Embeddings> embeddings, DataClass ceiling) {
         this.database = database;
+        this.applications = applications;
         this.index = index;
+        this.vectors = vectors;
+        this.embeddings = embeddings;
         this.dataClasses = Arrays.stream(DataClass.values()).filter(dataClass -> dataClass.compareTo(ceiling) <= 0)
                 .map(DataClass::wireName).toList();
     }
 
     @Override
     public List<Passage> find(Owner caller, String question, int limit) {
+        // Many applications have no documents, and their questions need no model.
+        if (database.inTenantTx(caller.tenantId(), tx -> tx.query(HAS_ANY, row -> row.number("one"), caller.tenantId(),
+                caller.applicationId())).isEmpty()) {
+            return List.of();
+        }
+        DataClass floor = applications.defaultDataClass(caller);
+        MDC.put(LogContext.DATA_CLASS, floor.wireName());
+        Optional<float[]> vector = embeddings.flatMap(made -> vector(made, caller, question, floor));
         long start = System.nanoTime();
         Looked looked = new Looked(List.of(), Set.of(), false);
         for (int tries = 0; !looked.whole() && tries < TRIES && System.nanoTime() - start < TRYING.toNanos(); tries++) {
             Set<Which> without = looked.unpublished();
-            List<Hit> hits = index.find(caller.tenantId(),
-                    new SearchPort.Question(caller.applicationId(), question, Documents.PUBLIC, dataClasses, without, limit));
+            List<Hit> byWords = index.find(caller.tenantId(), new SearchPort.Question(caller.applicationId(), question,
+                    Documents.PUBLIC, dataClasses, without, Math.max(limit, CANDIDATES)));
+            List<Hit> byMeaning = List.of();
+            if (vector.isPresent()) {
+                try {
+                    byMeaning = vectors.find(caller.tenantId(), new VectorStorePort.Question(caller.applicationId(),
+                            embeddings.orElseThrow().space(), vector.get(), Documents.PUBLIC, dataClasses, without,
+                            Math.max(limit, CANDIDATES)));
+                } catch (DatabaseException e) {
+                    LOG.warn("The vectors of {} could not be searched, so the words count alone: {}", caller.applicationId(), e.toString());
+                    vector = Optional.empty();
+                }
+            }
+            List<Hit> hits = merged(byWords, byMeaning, limit);
             looked = hits.isEmpty() && without.isEmpty() ? new Looked(List.of(), without, true)
                     : database.inTenantTx(caller.tenantId(), tx -> look(tx, caller, hits, without));
         }
         return looked.passages();
+    }
+
+    /** None when none can be made now, or may be. {@link Embeddings} logs why. */
+    private static Optional<float[]> vector(Embeddings made, Owner caller, String question, DataClass floor) {
+        return switch (made.ofQuestion(new Embeddings.Question(caller.tenantId(), caller.applicationId(), floor, question,
+                FOR_THE_VECTOR))) {
+            case Embeddings.Vectors of -> Optional.of(of.vectors().getFirst());
+            case Embeddings.NoVectors none -> Optional.empty();
+        };
+    }
+
+    /** The best of both searches. Of two that count as much, the one that the words found, or found first, comes first. */
+    static List<Hit> merged(List<Hit> byWords, List<Hit> byMeaning, int limit) {
+        Map<Hit, Double> counts = new LinkedHashMap<>();
+        for (int place = 0; place < byWords.size(); place++) {
+            counts.merge(byWords.get(place), 1.0 / (RANK + place + 1), Double::sum);
+        }
+        for (int place = 0; place < byMeaning.size(); place++) {
+            counts.merge(byMeaning.get(place), (double) OF_MEANING / (RANK + place + 1), Double::sum);
+        }
+        return counts.entrySet().stream().sorted(Map.Entry.<Hit, Double>comparingByValue().reversed()).limit(limit)
+                .map(Map.Entry::getKey).toList();
     }
 
     /**

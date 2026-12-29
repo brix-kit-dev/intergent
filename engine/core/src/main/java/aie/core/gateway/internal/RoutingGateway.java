@@ -28,16 +28,13 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
-import java.util.function.Supplier;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -147,12 +144,10 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     private final Metering metering;
     private final Budgets budgets;
     private final TelemetryPort telemetry;
-    /** How many model calls one tenant may have under way on this instance at once (M3-6-3). */
-    private final int tenantCalls;
-    /** The places each tenant holds among the calls under way here, for every tenant that holds any (M3-6-3). */
-    private final ConcurrentHashMap<String, Integer> placesHeld = new ConcurrentHashMap<>();
+    /** The calls that each tenant has under way on this instance, of as many as it may have at once (M3-6-3). */
+    private final Places places;
     /** The turn that each tenant's texts take to be read here, for every tenant that has any to read now (point 100). */
-    private final ConcurrentHashMap<String, Reading> reading = new ConcurrentHashMap<>();
+    private final TextTurns reading = new TextTurns();
     private final BooleanSupplier insideTx;
     /** How long an answer waits before it tries its model again (M3-12-2). */
     private final Backoff backoff;
@@ -238,10 +233,6 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         Objects.requireNonNull(budgets, "A gateway calls no model without budgets (M3-6-2, T-4)");
         Objects.requireNonNull(telemetry, "A gateway calls no model without a span for the call (M3-7-3-2)");
         Objects.requireNonNull(insideTx, "A gateway needs to know whether a call comes from inside a transaction");
-        if (tenantCalls < 1) {
-            throw new IllegalArgumentException("A tenant may have 1 model call or more under way at once, not " + tenantCalls
-                    + " (M3-6-3, T-4)");
-        }
         routes.forEach((task, route) -> Stream.concat(route.models().stream(), route.choices().stream()).forEach(model -> {
             if (!models.containsKey(model)) {
                 throw new IllegalArgumentException(
@@ -260,7 +251,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         this.metering = metering;
         this.budgets = budgets;
         this.telemetry = telemetry;
-        this.tenantCalls = tenantCalls;
+        this.places = new Places(tenantCalls);
         this.insideTx = insideTx;
         this.backoff = backoff;
         this.breakers = new Breakers(clock, this.models.keySet());
@@ -300,9 +291,9 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         if (text == null) {
             throw new IllegalArgumentException("The input check needs the text the end user said");
         }
-        if (!hold(caller.tenantId())) {
+        if (!places.take(caller.tenantId())) {
             LOG.info("The tenant {} has {} question(s) and model call(s) under way here, as many as it may have at once, so"
-                    + " its text gets no receipt now", caller.tenantId(), tenantCalls);
+                    + " its text gets no receipt now", caller.tenantId(), places.most());
             return new TooManyCalls();
         }
         Receipt receipt = null;
@@ -311,7 +302,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
             if (!allowsACall(caller, ownKeys, null)) {
                 return new OverBudget();
             }
-            return switch (inTurn(caller.tenantId(), () -> checks.input(task, text))) {
+            return switch (reading.inTurn(caller.tenantId(), () -> checks.input(task, text))) {
                 case Checks.Passed passed ->
                         receipt = new Receipt(this, caller, task, text, passed.dataClass(), ownKeys, telemetry.traceparent());
                 case Checks.Blocked blocked -> {
@@ -324,7 +315,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
             };
         } finally {
             if (receipt == null) {
-                giveBack(caller.tenantId());
+                places.giveBack(caller.tenantId());
             }
         }
     }
@@ -354,15 +345,15 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         Route route = routeOf(request);
         Receipt question = (Receipt) request.question();
         String tenantId = question.caller.tenantId();
-        if (!question.kept.compareAndSet(true, false) && !hold(tenantId)) {
-            throw new IllegalStateException("The tenant " + tenantId + " has " + tenantCalls + " question(s) and model call(s)"
+        if (!question.kept.compareAndSet(true, false) && !places.take(tenantId)) {
+            throw new IllegalStateException("The tenant " + tenantId + " has " + places.most() + " question(s) and model call(s)"
                     + " under way here, as many as it may have at once, so a later call with this receipt waits until one of"
                     + " them ends (M3-6-3)");
         }
         try {
             return answer(request, output, route, question);
         } finally {
-            giveBack(tenantId);
+            places.giveBack(tenantId);
         }
     }
 
@@ -867,9 +858,9 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         if (checker == null) {
             throw new IllegalArgumentException("No model here takes a tenant's key for the provider " + provider);
         }
-        if (!hold(tenantId)) {
+        if (!places.take(tenantId)) {
             LOG.info("The tenant {} has {} question(s) and model call(s) under way here, as many as it may have at once, so"
-                    + " its key for {} is not checked now", tenantId, tenantCalls, provider);
+                    + " its key for {} is not checked now", tenantId, places.most(), provider);
             return new TooManyCalls();
         }
         try {
@@ -891,30 +882,8 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
                 }
             };
         } finally {
-            giveBack(tenantId);
+            places.giveBack(tenantId);
         }
-    }
-
-    /**
-     * Takes one of the tenant's places among the calls under way here, if it has one free (M3-6-3). The map changes one
-     * tenant at a time, so two checks at once never take more places than the tenant has.
-     */
-    private boolean hold(String tenantId) {
-        boolean[] held = new boolean[1];
-        placesHeld.compute(tenantId, (tenant, places) -> {
-            int now = places == null ? 0 : places;
-            if (now >= tenantCalls) {
-                return places;
-            }
-            held[0] = true;
-            return now + 1;
-        });
-        return held[0];
-    }
-
-    /** Gives one of the tenant's places back; a tenant that holds none is no longer kept. */
-    private void giveBack(String tenantId) {
-        placesHeld.computeIfPresent(tenantId, (tenant, places) -> places <= 1 ? null : places - 1);
     }
 
     /** The request ID of the calling thread's log context, which its request's log lines carry, or null outside one. */
@@ -1166,7 +1135,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
 
     /** The turns as the model is shown them, with their personal data masked (M3-4-2), all of them read in one turn. */
     private List<ModelPort.Turn> masked(String tenantId, List<Turn> turns) {
-        List<String> texts = inTurn(tenantId, () -> checks.masked(turns.stream().map(Turn::text).toList()));
+        List<String> texts = reading.inTurn(tenantId, () -> checks.masked(turns.stream().map(Turn::text).toList()));
         List<ModelPort.Turn> shown = new ArrayList<>();
         for (int i = 0; i < turns.size(); i++) {
             shown.add(new ModelPort.Turn(switch (turns.get(i).role()) {
@@ -1177,41 +1146,9 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         return List.copyOf(shown);
     }
 
-    /**
-     * Reads a text of a tenant to check it, or its history to mask it, once nothing else of the tenant's is being read here
-     * (point 100). The checks read few at once, as each takes a processor for as long as it takes; so whatever a tenant's
-     * visitors send, and however long that takes to read, the tenant keeps one of those processors busy at most, and what
-     * the other tenants' visitors say is read meanwhile.
-     */
-    private <T> T inTurn(String tenantId, Supplier<T> text) {
-        Reading tenants = reading.compute(tenantId, (tenant, now) -> {
-            Reading joined = now == null ? new Reading() : now;
-            joined.texts++;
-            return joined;
-        });
-        try {
-            tenants.turn.lock();
-            try {
-                return text.get();
-            } finally {
-                tenants.turn.unlock();
-            }
-        } finally {
-            reading.computeIfPresent(tenantId, (tenant, now) -> --now.texts == 0 ? null : now);
-        }
-    }
-
     /** For how many tenants anything is read here, or waits to be. */
     int tenantsReading() {
-        return reading.size();
-    }
-
-    /** The turn a tenant's texts take to be read, and how many hold it or wait for it, which the map changes one by one. */
-    private static final class Reading {
-
-        /** Fair, so that each text is read in the order they came. */
-        private final ReentrantLock turn = new ReentrantLock(true);
-        private int texts;
+        return reading.tenants();
     }
 
     private static Usage usage(ModelPort.Usage usage) {
@@ -1274,7 +1211,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         @Override
         public void release() {
             if (kept.compareAndSet(true, false)) {
-                issuer.giveBack(caller.tenantId());
+                issuer.places.giveBack(caller.tenantId());
             }
         }
     }

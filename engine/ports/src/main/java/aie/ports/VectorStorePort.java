@@ -1,6 +1,9 @@
 package aie.ports;
 
+import aie.ports.SearchPort.Hit;
+import aie.ports.SearchPort.Which;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Keeps the vectors of the pieces of documents, by which a search finds what means the same in other words (blueprint
@@ -26,6 +29,30 @@ public interface VectorStorePort {
      * long as they are added in their order.
      */
     long last(String tenantId, String documentId, long version, String space);
+
+    /**
+     * The pieces of one application that the asker may see whose vectors are the closest to the question's, by the angle
+     * between them, the closest first. There is always a closest one, however little it has to do with the question.
+     */
+    List<Hit> find(String tenantId, Question question);
+
+    /**
+     * What is asked. All of it narrows the search itself, so that what the asker may not see takes no place among the hits.
+     *
+     * @param space the space of the question's vector, the only one that is searched
+     * @param reader who asks, as an acl names them
+     * @param dataClasses the names of the data classes to search
+     * @param without the versions to leave out, as the caller knows that they are not published
+     * @param limit how many hits at most
+     */
+    record Question(String applicationId, String space, float[] vector, String reader, List<String> dataClasses, Set<Which> without,
+            int limit) {
+
+        public Question {
+            dataClasses = List.copyOf(dataClasses);
+            without = Set.copyOf(without);
+        }
+    }
 
     /**
      * A version of a document.

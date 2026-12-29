@@ -1,12 +1,19 @@
 package aie.adapters.storepg;
 
 import aie.ports.DatabasePort;
+import aie.ports.SearchPort.Hit;
 import aie.ports.VectorStorePort;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.Collectors;
 
-/** Keeps the vectors in PostgreSQL with pgvector, of half precision, which finds as well in half the room. */
+/**
+ * Keeps the vectors in PostgreSQL with pgvector, of half precision, which finds as well in half the room.
+ *
+ * <p>A search compares the question with every piece of the application, of which there are 10,000 at the most (ADR-0006), so
+ * it finds the closest without fail. An index for vectors would find most of them, sooner, and only pays among far more.
+ */
 public final class PgVectors implements VectorStorePort {
 
     private static final String ADD = """
@@ -19,6 +26,14 @@ public final class PgVectors implements VectorStorePort {
     private static final String LAST = """
             SELECT coalesce(max(position), 0) AS last FROM knowledge_vectors
             WHERE tenant_id = ? AND document_id = ? AND version = ? AND space = ?
+            """;
+
+    private static final String FIND = """
+            SELECT document_id, version, position FROM knowledge_vectors
+            WHERE tenant_id = ? AND application_id = ? AND space = ? AND ? = ANY (acl)
+                AND data_class = ANY ((SELECT string_to_array(?, ' '))::text[])
+                AND document_id || '/' || version <> ALL ((SELECT string_to_array(?, ' '))::text[])
+            ORDER BY embedding OPERATOR(extensions.<=>) (SELECT ?::extensions.halfvec), document_id, version, position LIMIT ?
             """;
 
     private final PgDatabase database;
@@ -47,6 +62,16 @@ public final class PgVectors implements VectorStorePort {
     public long last(String tenantId, String documentId, long version, String space) {
         return database.inTenantTx(tenantId, tx -> tx.query(LAST, row -> row.number("last"), tenantId, documentId, version, space))
                 .getFirst();
+    }
+
+    @Override
+    public List<Hit> find(String tenantId, Question question) {
+        String without = question.without().stream().map(which -> which.documentId() + "/" + which.version())
+                .collect(Collectors.joining(" "));
+        return database.inSearchTx(tenantId, tx -> tx.query(FIND,
+                row -> new Hit(row.string("document_id"), row.number("version"), row.number("position")), tenantId,
+                question.applicationId(), question.space(), question.reader(), String.join(" ", question.dataClasses()), without,
+                text(question.vector()), question.limit()));
     }
 
     /** As pgvector reads it. */

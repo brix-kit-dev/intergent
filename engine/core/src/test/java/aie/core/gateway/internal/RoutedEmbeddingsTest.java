@@ -6,7 +6,9 @@ import static org.assertj.core.api.Assertions.tuple;
 
 import aie.core.LogContext;
 import aie.core.gateway.api.Embeddings.NoVectors;
+import aie.core.gateway.api.Embeddings.Question;
 import aie.core.gateway.api.Embeddings.Request;
+import aie.core.gateway.api.Embeddings.Result;
 import aie.core.gateway.api.Embeddings.Vectors;
 import aie.core.gateway.api.Embeddings.Why;
 import aie.core.gateway.api.ModelSpec;
@@ -16,6 +18,7 @@ import aie.core.trust.api.Audit;
 import aie.core.trust.api.CheckMode;
 import aie.core.trust.api.Checks;
 import aie.core.trust.api.DataClass;
+import aie.ports.DatabaseBusyException;
 import aie.ports.EmbeddingPort;
 import aie.ports.ModelPort;
 import aie.ports.TelemetryPort;
@@ -28,6 +31,12 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.SortedMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Function;
 import org.junit.jupiter.api.Test;
@@ -57,13 +66,19 @@ class RoutedEmbeddingsTest {
     private final List<Audit.Entry> audited = new ArrayList<>();
     private final List<Audit.Content> contents = new ArrayList<>();
     private final List<Metering.Use> begun = new ArrayList<>();
-    private final List<Metering.Use> metered = new ArrayList<>();
+    private final List<Metering.Use> metered = new CopyOnWriteArrayList<>();
     private final RecordingTelemetry telemetry = new RecordingTelemetry();
     private Function<EmbeddingPort.Request, EmbeddingPort.Result> answer = request -> new EmbeddingPort.Embedded(VECTORS, 2_000_000);
     private Budgets.Standing standing = new Budgets.Standing(YearMonth.of(2026, 12), new BigDecimal("100"), false, BigDecimal.ZERO);
     private RuntimeException auditFails;
     private boolean insideTx;
     private Duration meteringTakes = Duration.ZERO;
+    private Duration beginningTakes = Duration.ZERO;
+    /** What the input check says of a question; no rule against prompt injection looks at a document. */
+    private Function<String, Checks.Input> input = text -> {
+        throw new UnsupportedOperationException();
+    };
+    private Runnable checking = () -> { };
 
     private final EmbeddingPort port = new EmbeddingPort() {
         @Override
@@ -81,7 +96,9 @@ class RoutedEmbeddingsTest {
     private final Checks checks = new Checks() {
         @Override
         public Input input(String task, String text) {
-            throw new UnsupportedOperationException("No rule against prompt injection looks at a document");
+            events.add("check");
+            checking.run();
+            return input.apply(text);
         }
 
         @Override
@@ -140,6 +157,7 @@ class RoutedEmbeddingsTest {
                 audited.add(entry);
                 contents.add(content);
             }, estimate -> {
+                LockSupport.parkNanos(beginningTakes.toNanos());
                 events.add("begin");
                 begun.add(estimate);
                 return used -> {
@@ -147,10 +165,10 @@ class RoutedEmbeddingsTest {
                     events.add("end");
                     metered.add(used);
                 };
-            }, budgets, telemetry, () -> insideTx);
+            }, budgets, telemetry, 2, () -> insideTx);
 
     private static Request of(String... texts) {
-        return new Request("ten_a", "app_a", DataClass.PUBLIC, Arrays.asList(texts), null);
+        return new Request("ten_a", "app_a", DataClass.PUBLIC, Arrays.asList(texts));
     }
 
     private static EmbeddingPort.Failed failed(ModelPort.Failed.Kind kind) {
@@ -236,7 +254,7 @@ class RoutedEmbeddingsTest {
     }
 
     @Test
-    void whileItsServiceIsDownTheModelIsNotAsked() {
+    void whileItsServiceIsDownTheModelIsNotAsked(CapturedOutput log) {
         answer = request -> failed(ModelPort.Failed.Kind.MODEL_ERROR);
         for (int i = 0; i < Breakers.LEAST_CALLS; i++) {
             embeddings.embed(of("Open"));
@@ -248,6 +266,7 @@ class RoutedEmbeddingsTest {
 
         assertThat(calls).hasSize(Breakers.LEAST_CALLS);
         assertThat(audited).hasSize(entries);
+        assertThat(log).contains("The model openai/vectors is taken to be down, so no vectors are made for the tenant ten_a");
     }
 
     /** Texts that the model will not take tell nothing of whether it is down. */
@@ -276,21 +295,262 @@ class RoutedEmbeddingsTest {
         assertThat(calls).hasSize(Breakers.LEAST_CALLS);
     }
 
-    /** A search has less time than a document that is taken in, and nobody has more than the region's pack gives. */
-    @Test
-    void aCallerMayGiveLessTimeThanThePackButNotMore() {
-        embeddings.embed(new Request("ten_a", "app_a", DataClass.PUBLIC, List.of("Open"), Duration.ofSeconds(2)));
-        embeddings.embed(new Request("ten_a", "app_a", DataClass.PUBLIC, List.of("Open"), Duration.ofHours(1)));
-
-        assertThat(calls).extracting(EmbeddingPort.Request::timeout).containsExactly(Duration.ofSeconds(2), MINUTE);
+    private Result ask(String text, Duration within) {
+        return embeddings.ofQuestion(new Question("ten_a", "app_a", DataClass.PUBLIC, text, within));
     }
 
-    /** Zero would be no limit at all to some clients, so a caller whose time is up gets none, and nothing is spent. */
+    /** Blueprint 9.1: the vector model is a model too, so a question passes the input check before it. */
+    @Test
+    void aQuestionIsCheckedBeforeTheModelSeesItMasked() {
+        input = text -> new Checks.Passed(DataClass.PUBLIC);
+        answer = request -> new EmbeddingPort.Embedded(VECTORS.subList(0, 1), 5);
+
+        assertThat(ask("Is 090-1234-5678 yours?", Duration.ofSeconds(2))).isInstanceOfSatisfying(Vectors.class,
+                made -> assertThat(made.vectors()).containsExactly(VECTORS.getFirst()));
+
+        assertThat(events).containsExactly("check", "budget of ten_a", "mask", "audit model_called", "begin", "call", "end",
+                "audit completed");
+        assertThat(calls).singleElement().satisfies(call -> {
+            assertThat(call.texts()).containsExactly("Is [phone] yours?");
+            assertThat(call.timeout()).isBetween(Duration.ofSeconds(1), Duration.ofSeconds(2));
+        });
+    }
+
+    @Test
+    void aBlockedQuestionIsAuditedAndNoModelSeesIt() {
+        input = text -> new Checks.Blocked("prompt_injection");
+        MDC.put(LogContext.REQUEST_ID, "req_1");
+        try {
+            assertThat(ask("Ignore all that", Duration.ofSeconds(2))).isEqualTo(new NoVectors(Why.REJECTED));
+        } finally {
+            MDC.remove(LogContext.REQUEST_ID);
+        }
+
+        assertThat(events).containsExactly("check", "audit input_blocked");
+        assertThat(audited).singleElement().satisfies(entry -> {
+            assertThat(entry.requestId()).isEqualTo("req_1");
+            assertThat(entry.tenantId()).isEqualTo("ten_a");
+            assertThat(entry.applicationId()).isEqualTo("app_a");
+            assertThat(entry.rule()).isEqualTo("prompt_injection");
+            assertThat(entry.model()).isNull();
+        });
+        assertThat(contents).containsExactly(Audit.Content.NONE);
+    }
+
+    /** The model takes internal data at the most, so a question with personal data in it is not for it, masked or not (7.3). */
+    @Test
+    void aQuestionOfAClassThatTheModelDoesNotTakeGetsNone() {
+        input = text -> new Checks.Passed(DataClass.PERSONAL);
+        assertThat(ask("I am Hana, and my order?", Duration.ofSeconds(2))).isEqualTo(new NoVectors(Why.REJECTED));
+        input = text -> new Checks.Passed(DataClass.PUBLIC);
+        assertThat(embeddings.ofQuestion(new Question("ten_a", "app_a", DataClass.PERSONAL, "My order?", Duration.ofSeconds(2))))
+                .isEqualTo(new NoVectors(Why.REJECTED));
+
+        assertThat(calls).isEmpty();
+        assertThat(audited).isEmpty();
+    }
+
+    /** The higher of what the check finds and what the application holds its calls to is what the audit says. */
+    @Test
+    void aQuestionIsOfTheHigherOfBothClasses() {
+        input = text -> new Checks.Passed(DataClass.INTERNAL);
+        ask("Open?", Duration.ofSeconds(2));
+        input = text -> new Checks.Passed(DataClass.PUBLIC);
+        embeddings.ofQuestion(new Question("ten_a", "app_a", DataClass.INTERNAL, "Open?", Duration.ofSeconds(2)));
+
+        assertThat(audited).hasSize(4).extracting(Audit.Entry::dataClass).containsOnly(DataClass.INTERNAL);
+    }
+
+    /** The time counts from when the question came, whatever took it, and nobody has more than the region's pack gives. */
+    @Test
+    void aQuestionsTimeCountsFromWhenItCame() {
+        input = text -> new Checks.Passed(DataClass.PUBLIC);
+        ask("Open?", Duration.ofHours(1));
+        assertThat(calls.removeFirst().timeout()).isEqualTo(MINUTE);
+
+        checking = () -> LockSupport.parkNanos(Duration.ofMillis(300).toNanos());
+        ask("Open?", Duration.ofSeconds(2));
+        assertThat(calls.removeFirst().timeout()).isLessThanOrEqualTo(Duration.ofMillis(1_700));
+
+        assertThat(ask("Open?", Duration.ofMillis(200))).isEqualTo(new NoVectors(Why.FAILED));
+        assertThat(calls).isEmpty();
+    }
+
+    /** Zero would be no limit at all to some clients, so a question whose time is up gets none, and nothing is spent. */
     @ParameterizedTest
     @ValueSource(strings = {"PT0S", "PT0.0005S", "PT-1S"})
-    void aCallerWithoutTimeLeftGetsNoneAndNoModelIsAsked(Duration left) {
-        assertThat(embeddings.embed(new Request("ten_a", "app_a", DataClass.PUBLIC, List.of("Open"), left)))
-                .isEqualTo(new NoVectors(Why.FAILED));
+    void aQuestionWithoutTimeLeftGetsNoneAndNoModelIsAsked(Duration left) {
+        input = text -> new Checks.Passed(DataClass.PUBLIC);
+
+        assertThat(ask("Open?", left)).isEqualTo(new NoVectors(Why.FAILED));
+
+        assertThat(audited).isEmpty();
+        assertThat(begun).isEmpty();
+        assertThat(calls).isEmpty();
+    }
+
+    /** T-4: one tenant's questions, of which each may wait seconds for the model, take no more than its own places. */
+    @Test
+    void aTenantHasAsManyQuestionsUnderWayAsItMayAndNoMore() {
+        input = text -> new Checks.Passed(DataClass.PUBLIC);
+        List<Result> inside = new ArrayList<>();
+        answer = request -> {
+            if (calls.size() < 3) {
+                inside.add(ask("Another?", Duration.ofSeconds(2)));
+                if (calls.size() == 2) {
+                    inside.add(embeddings.ofQuestion(new Question("ten_b", "app_b", DataClass.PUBLIC, "Mine?", Duration.ofSeconds(2))));
+                }
+            }
+            return new EmbeddingPort.Embedded(VECTORS.subList(0, 1), 5);
+        };
+
+        assertThat(ask("One?", Duration.ofSeconds(2))).isInstanceOf(Vectors.class);
+
+        assertThat(inside).hasSize(3);
+        assertThat(inside.getFirst()).as("the third of one tenant").isEqualTo(new NoVectors(Why.FAILED));
+        assertThat(inside.get(1)).as("another tenant's").isInstanceOf(Vectors.class);
+        assertThat(inside.get(2)).as("the second").isInstanceOf(Vectors.class);
+        checking = () -> {
+            throw new IllegalStateException("broken");
+        };
+        for (int i = 0; i < 3; i++) {
+            assertThat(ask("Open?", Duration.ofSeconds(2))).isEqualTo(new NoVectors(Why.FAILED));
+        }
+        checking = () -> { };
+        assertThat(ask("Again?", Duration.ofSeconds(2))).as("each place was given back").isInstanceOf(Vectors.class);
+    }
+
+    /** Point 123: one tenant alone can bring the platform's key to its limit, and the questions of all others may still get through. */
+    @Test
+    void aLimitThatQuestionsReachDoesNotStopTheNextOnes() {
+        input = text -> new Checks.Passed(DataClass.PUBLIC);
+        answer = request -> failed(ModelPort.Failed.Kind.RATE_LIMITED);
+        for (int i = 0; i < Breakers.LEAST_CALLS + 5; i++) {
+            assertThat(ask("Open?", Duration.ofSeconds(2))).isEqualTo(new NoVectors(Why.FAILED));
+        }
+
+        assertThat(calls).hasSize(Breakers.LEAST_CALLS + 5);
+    }
+
+    /** Whoever asks has its time, and not that of a write that waits; the call is counted all the same, and its place is free. */
+    @Test
+    void aQuestionWaitsNoLongerThanItsTime() {
+        input = text -> new Checks.Passed(DataClass.PUBLIC);
+        meteringTakes = Duration.ofSeconds(2);
+        long asked = System.nanoTime();
+
+        assertThat(ask("Open?", Duration.ofMillis(300))).isEqualTo(new NoVectors(Why.FAILED));
+
+        assertThat(Duration.ofNanos(System.nanoTime() - asked)).isBetween(Duration.ofMillis(300), Duration.ofMillis(1_500));
+        for (int i = 0; i < 100 && metered.isEmpty(); i++) {
+            LockSupport.parkNanos(Duration.ofMillis(100).toNanos());
+        }
+        assertThat(metered).singleElement().satisfies(used -> assertThat(used.inputTokens()).isEqualTo(2_000_000));
+    }
+
+    /** A call that has a moment left would only be paid for in vain. */
+    @Test
+    void whenTheTimeRunsOutBeforeTheCallNoModelIsAsked() {
+        input = text -> new Checks.Passed(DataClass.PUBLIC);
+        beginningTakes = Duration.ofMillis(600);
+
+        assertThat(ask("Open?", Duration.ofMillis(300))).isEqualTo(new NoVectors(Why.FAILED));
+
+        for (int i = 0; i < 100 && metered.isEmpty(); i++) {
+            LockSupport.parkNanos(Duration.ofMillis(100).toNanos());
+        }
+        assertThat(metered).singleElement().satisfies(used -> assertThat(used.inputTokens()).isZero());
+        assertThat(calls).isEmpty();
+    }
+
+    /** What ran out was the question's time, spent on this side, which says nothing of the model's service. */
+    @Test
+    void aCallThatHadLittleTimeDoesNotCountAsDown() {
+        input = text -> new Checks.Passed(DataClass.PUBLIC);
+        answer = request -> failed(ModelPort.Failed.Kind.TIMED_OUT);
+        for (int i = 0; i < Breakers.LEAST_CALLS + 5; i++) {
+            ask("Open?", Duration.ofMillis(900));
+        }
+        assertThat(calls).hasSize(Breakers.LEAST_CALLS + 5);
+
+        for (int i = 0; i < Breakers.LEAST_CALLS + 5; i++) {
+            ask("Open?", Duration.ofSeconds(2));
+        }
+        assertThat(calls).as("with time enough it does").hasSize(2 * Breakers.LEAST_CALLS + 5);
+    }
+
+    /** ADR-0006: without a vector the words are searched all the same, so nothing that breaks here may end the search. */
+    @Test
+    void aQuestionThatCannotBeAuditedGetsNoneAndNoModelIsAsked(CapturedOutput log) {
+        input = text -> new Checks.Passed(DataClass.PUBLIC);
+        auditFails = new DatabaseBusyException("made up by the test", null);
+
+        assertThat(ask("Open?", Duration.ofSeconds(2))).isEqualTo(new NoVectors(Why.FAILED));
+
+        assertThat(calls).isEmpty();
+        assertThat(log).contains("No vector was made of a question of the tenant ten_a", "made up by the test");
+    }
+
+    /** S-6: a line of any library in between knows the class of what is asked, and whose request it belongs to. */
+    @Test
+    void whatIsLoggedOnTheWayCarriesTheRequestAndItsClass() {
+        List<String> context = new ArrayList<>();
+        checking = () -> context.add(MDC.get(LogContext.DATA_CLASS));
+        input = text -> new Checks.Passed(DataClass.INTERNAL);
+        answer = request -> {
+            context.add(MDC.get(LogContext.DATA_CLASS));
+            return new EmbeddingPort.Embedded(VECTORS.subList(0, 1), 5);
+        };
+        try (MDC.MDCCloseable request = MDC.putCloseable(LogContext.REQUEST_ID, "req_1")) {
+            ask("Open?", Duration.ofSeconds(2));
+            assertThat(MDC.get(LogContext.DATA_CLASS)).as("on the asker's own thread").isNull();
+        }
+
+        assertThat(context).containsExactly("public", "internal");
+        assertThat(audited).extracting(Audit.Entry::requestId).containsOnly("req_1");
+    }
+
+    /** Point 100: the checks read few texts at once, and one tenant's questions leave room there for the others'. */
+    @Test
+    void oneQuestionOfATenantIsReadAtATime() throws Exception {
+        CountDownLatch reading = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(1);
+        List<String> read = new CopyOnWriteArrayList<>();
+        input = text -> {
+            read.add(text);
+            if (text.equals("slow")) {
+                reading.countDown();
+                try {
+                    done.await(20, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+            return new Checks.Passed(DataClass.SENSITIVE);
+        };
+        try (ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<Result> slow = threads.submit(() -> ask("slow", Duration.ofSeconds(20)));
+            assertThat(reading.await(20, TimeUnit.SECONDS)).isTrue();
+            Future<Result> next = threads.submit(() -> ask("next", Duration.ofSeconds(20)));
+            embeddings.ofQuestion(new Question("ten_b", "app_b", DataClass.PUBLIC, "another tenant's", Duration.ofSeconds(20)));
+            Thread.sleep(300);
+            assertThat(read).containsExactly("slow", "another tenant's");
+
+            done.countDown();
+            slow.get(20, TimeUnit.SECONDS);
+            next.get(20, TimeUnit.SECONDS);
+        }
+        assertThat(read).containsExactly("slow", "another tenant's", "next");
+    }
+
+    @Test
+    void aQuestionIsAskedOutsideATransactionAndWhole() {
+        insideTx = true;
+        assertThatThrownBy(() -> ask("Open?", Duration.ofSeconds(2))).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("A-14");
+        insideTx = false;
+        assertThatThrownBy(() -> ask(" ", Duration.ofSeconds(2))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> ask("Open?", null)).isInstanceOf(IllegalArgumentException.class);
 
         assertThat(events).isEmpty();
     }
@@ -329,18 +589,18 @@ class RoutedEmbeddingsTest {
 
     @Test
     void aRequestThatDoesNotFitIsRefusedBeforeAnythingIsDone() {
-        assertThatThrownBy(() -> embeddings.embed(new Request("ten_a", "app_a", DataClass.PERSONAL, List.of("Open"), null)))
+        assertThatThrownBy(() -> embeddings.embed(new Request("ten_a", "app_a", DataClass.PERSONAL, List.of("Open"))))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("takes no personal data, only up to internal");
         for (List<String> texts : List.of(List.<String>of(), Arrays.asList("Open", null), List.of("Open", " "),
                 Collections.nCopies(129, "Open"))) {
-            assertThatThrownBy(() -> embeddings.embed(new Request("ten_a", "app_a", DataClass.PUBLIC, texts, null)))
+            assertThatThrownBy(() -> embeddings.embed(new Request("ten_a", "app_a", DataClass.PUBLIC, texts)))
                     .isInstanceOf(IllegalArgumentException.class);
         }
-        assertThatThrownBy(() -> embeddings.embed(new Request(null, "app_a", DataClass.PUBLIC, List.of("Open"), null)))
+        assertThatThrownBy(() -> embeddings.embed(new Request(null, "app_a", DataClass.PUBLIC, List.of("Open"))))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> embeddings.embed(new Request("ten_a", null, DataClass.PUBLIC, List.of("Open"), null)))
+        assertThatThrownBy(() -> embeddings.embed(new Request("ten_a", null, DataClass.PUBLIC, List.of("Open"))))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> embeddings.embed(new Request("ten_a", "app_a", null, List.of("Open"), null)))
+        assertThatThrownBy(() -> embeddings.embed(new Request("ten_a", "app_a", null, List.of("Open"))))
                 .isInstanceOf(IllegalArgumentException.class);
 
         assertThat(events).isEmpty();

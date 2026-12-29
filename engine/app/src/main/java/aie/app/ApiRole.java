@@ -5,10 +5,14 @@ import aie.adapters.storepg.PgJobs;
 import aie.adapters.storepg.PgSearch;
 import aie.adapters.storepg.PgPool;
 import aie.adapters.storepg.PgRuntime;
+import aie.adapters.storepg.PgVectors;
 import aie.adapters.telemetryotel.OtelTelemetry;
+import aie.core.gateway.api.Embeddings;
 import aie.core.gateway.internal.RoutingGateway;
 import aie.core.jobs.api.Jobs;
 import aie.core.jobs.internal.DatabaseJobs;
+import aie.core.metering.api.Budgets;
+import aie.core.metering.api.Metering;
 import aie.core.metering.internal.DatabaseBudgets;
 import aie.core.metering.api.UsageReports;
 import aie.core.metering.internal.DatabaseMetering;
@@ -36,6 +40,7 @@ import aie.core.tenancy.internal.DatabaseLowerTenants;
 import aie.core.tenancy.internal.DatabaseModelChoices;
 import aie.core.tenancy.internal.DatabaseModelKeys;
 import aie.core.tenancy.internal.DatabaseSiteKeyLookup;
+import aie.core.trust.api.Audit;
 import aie.core.trust.api.DataClass;
 import aie.core.trust.api.TaskGate;
 import aie.core.trust.internal.DatabaseAudit;
@@ -58,6 +63,7 @@ import aie.ports.TelemetryPort;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
@@ -164,10 +170,13 @@ class ApiRole {
             // whose refusals it notes (point 53-5-4-3).
             ModelKeys modelKeys = new DatabaseModelKeys(database, modelKeysMasterKey, previousModelKeysMasterKey);
             ModelChoices modelChoices = new DatabaseModelChoices(database);
-            RoutingGateway gateway = Models.gateway(pack, adapters, RoutingGateway.Keys.of(modelKeys, modelChoices),
-                    new DatabaseAudit(database, auditMasterKey), new DatabaseMetering(database),
-                    new DatabaseBudgets(database, pack.policy().timeZone(), defaultBudget, Clock.systemUTC()),
-                    telemetry, tenantCalls, database::insideTx);
+            Audit audit = new DatabaseAudit(database, auditMasterKey);
+            Metering metering = new DatabaseMetering(database);
+            Budgets budgets = new DatabaseBudgets(database, pack.policy().timeZone(), defaultBudget, Clock.systemUTC());
+            RoutingGateway gateway = Models.gateway(pack, adapters, RoutingGateway.Keys.of(modelKeys, modelChoices), audit, metering,
+                    budgets, telemetry, tenantCalls, database::insideTx);
+            Optional<Embeddings> embeddings = adapters.vectors().map(adapter -> Models.embeddings(pack, adapter, audit, metering,
+                    budgets, telemetry, tenantCalls, database::insideTx));
             return serve(context -> {
                 context.registerBean(TelemetryPort.class, () -> telemetry);
                 context.registerBean(Tracing.class, () -> new PortTracing(telemetry));
@@ -203,7 +212,8 @@ class ApiRole {
                 // A document that no model which answers may read could never be used, so it is refused as it comes.
                 DataClass ceiling = gateway.ceiling(Answers.TASK);
                 context.registerBean(Documents.class, () -> new DatabaseDocuments(database, jobs, applications, ceiling));
-                context.registerBean(Retrieval.class, () -> new IndexRetrieval(database, new PgSearch(database), ceiling));
+                context.registerBean(Retrieval.class, () -> new IndexRetrieval(database, applications,
+                        new PgSearch(database), new PgVectors(database), embeddings, ceiling));
                 EventSignals signals = new LocalEventSignals();
                 Messages messages = new DatabaseMessages(database, signals);
                 context.registerBean(EventSignals.class, () -> signals);

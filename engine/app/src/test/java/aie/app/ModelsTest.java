@@ -892,7 +892,7 @@ class ModelsTest {
         Set<Thread> made = new HashSet<>(TestApi.libraryTimers());
         made.removeAll(before);
 
-        assertThat(made).as("one for each model that a route calls or lets choose").hasSize(4);
+        assertThat(made).as("one for each model that a route calls or lets choose, and the one that makes vectors").hasSize(5);
         adapters.close();
         assertThat(TestApi.allEnd(made)).isTrue();
 
@@ -916,14 +916,15 @@ class ModelsTest {
         List<String> closed = new ArrayList<>();
         Closing a = new Closing("a", closed, true);
         Models.Adapters adapters = new Models.Adapters(Map.of("a", a, "b", new Closing("b", closed, false), "fake", new FakeModel()),
-                Map.of("anthropic", a, "openai", new Closing("c", closed, false), "other", new Closing("c", closed, false)));
+                Map.of("anthropic", a, "openai", new Closing("c", closed, false), "other", new Closing("c", closed, false)),
+                Optional.of(new ClosingVectors(closed)));
 
         assertThatThrownBy(adapters::close).isInstanceOf(IllegalStateException.class)
                 .satisfies(failed -> assertThat(failed.getSuppressed()).extracting(Throwable::getMessage)
                         .containsExactly("a would not close"));
         // Point 53-4-2-1: a routed adapter that checks keys too is closed once, and each adapter that only checks keys is
         // closed as well, even one that equals another.
-        assertThat(closed).containsExactlyInAnyOrder("a", "b", "c", "c");
+        assertThat(closed).containsExactlyInAnyOrder("a", "b", "c", "c", "vectors");
     }
 
     /**
@@ -935,8 +936,8 @@ class ModelsTest {
         List<String> closed = new ArrayList<>();
         IllegalArgumentException failure = new IllegalArgumentException("The pool did not open");
 
-        new Models.Adapters(Map.of("a", new Closing("a", closed, true)), Map.of("anthropic", new Closing("b", closed, false)))
-                .closeAfter(failure);
+        new Models.Adapters(Map.of("a", new Closing("a", closed, true)), Map.of("anthropic", new Closing("b", closed, false)),
+                Optional.empty()).closeAfter(failure);
 
         assertThat(closed).containsExactlyInAnyOrder("a", "b");
         assertThat(failure).hasMessage("The pool did not open");
@@ -944,7 +945,7 @@ class ModelsTest {
             assertThat(closing).hasMessage("A model adapter did not close");
             assertThat(closing.getSuppressed()).extracting(Throwable::getMessage).containsExactly("a would not close");
         });
-        new Models.Adapters(Map.of("b", new Closing("b", closed, false)), Map.of()).closeAfter(failure);
+        new Models.Adapters(Map.of("b", new Closing("b", closed, false)), Map.of(), Optional.empty()).closeAfter(failure);
         assertThat(failure.getSuppressed()).hasSize(1);
     }
 
@@ -1234,7 +1235,7 @@ class ModelsTest {
     void aPacksVectorsComeFromTheAdapterOfItsModel() throws IOException {
         List<Metering.Use> metered = new CopyOnWriteArrayList<>();
         Metering metering = estimate -> metered::add;
-        Embeddings.Request request = new Embeddings.Request("ten_a", "app_a", DataClass.PUBLIC, List.of("Open from nine"), null);
+        Embeddings.Request request = new Embeddings.Request("ten_a", "app_a", DataClass.PUBLIC, List.of("Open from nine"));
         try (StandInOpenAi api = new StandInOpenAi()) {
             Function<String, Optional<String>> given = name -> Optional.ofNullable(settings(api.baseUrl(), base64(KEY),
                     NOWHERE, base64(CLAUDE_KEY)).get(name));
@@ -1242,7 +1243,7 @@ class ModelsTest {
             EmbeddingPort adapter = Models.vectorAdapter(jp, given, new EnvironmentSecrets(given)).orElseThrow();
             try (OpenAiEmbeddings closing = (OpenAiEmbeddings) adapter) {
                 Embeddings embeddings = Models.embeddings(jp, adapter, NO_AUDIT, metering, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
-                        () -> false);
+                        TestApi.TENANT_CALLS, () -> false);
                 assertThat(embeddings.space()).isEqualTo("openai/text-embedding-3-large/1024");
                 assertThat(embeddings.ceiling()).isEqualTo(DataClass.INTERNAL);
                 assertThat(embeddings.embed(request)).isInstanceOfSatisfying(Embeddings.Vectors.class,
@@ -1255,7 +1256,8 @@ class ModelsTest {
             });
         }
         EmbeddingPort fake = Models.vectorAdapter(DEV, TestApi.NO_SETTINGS, TestApi.NO_SECRETS).orElseThrow();
-        Embeddings embeddings = Models.embeddings(DEV, fake, NO_AUDIT, metering, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY, () -> false);
+        Embeddings embeddings = Models.embeddings(DEV, fake, NO_AUDIT, metering, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY,
+                TestApi.TENANT_CALLS, () -> false);
         assertThat(embeddings.space()).isEqualTo("fake/embedding/1024");
         assertThat(embeddings.embed(request)).isInstanceOf(Embeddings.Vectors.class);
 
@@ -1366,6 +1368,25 @@ class ModelsTest {
             if (fails) {
                 throw new IllegalStateException(name + " would not close");
             }
+        }
+    }
+
+    /** An adapter of a model that makes vectors, which notes that it was closed. */
+    private record ClosingVectors(List<String> closed) implements EmbeddingPort, AutoCloseable {
+
+        @Override
+        public int dimensions() {
+            throw new UnsupportedOperationException("No test calls it");
+        }
+
+        @Override
+        public EmbeddingPort.Result embed(EmbeddingPort.Request request) {
+            throw new UnsupportedOperationException("No test calls it");
+        }
+
+        @Override
+        public void close() {
+            closed.add("vectors");
         }
     }
 }

@@ -936,10 +936,15 @@ paths:
       summary: Search the documents, for what they say on a question.
       description: |
         Returns the passages of the application's documents that fit the question best, as an answer to a visitor would draw
-        on them: of what everyone may see, and of data that a model which answers may read. Finding nothing is an empty list.
+        on them: of what everyone may see, and of data that a model which answers may read.
 
-        Of a long question 64 words count, or as many pairs of characters where a language has no spaces, so ask in a sentence
-        or two.
+        It searches by what the question means and by its words. What comes closest in meaning is among the passages, however
+        little it has to do with the question, so a passage is no sign that the documents hold an answer. When the meaning cannot
+        be used, as when the tenant's budget is spent or the question holds personal data, only the words are searched, and
+        then finding nothing is an empty list. So is a search of an application without documents.
+
+        Of a long question 64 words count in the search by words, or as many pairs of characters where a language has no
+        spaces, so ask in a sentence or two.
 
         It changes nothing, so repeat it freely. An `Idempotency-Key` has no effect: each request searches anew.
       tags: [knowledge]

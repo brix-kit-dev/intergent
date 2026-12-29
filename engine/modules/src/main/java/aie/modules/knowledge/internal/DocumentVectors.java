@@ -104,7 +104,7 @@ public final class DocumentVectors implements JobHandler {
         }
         // A piece alone often does not say what it is about, such as the hours of which shop.
         List<String> texts = pieces.stream().map(piece -> version.title() + "\n" + piece).toList();
-        switch (embeddings.embed(new Embeddings.Request(tenantId, of.applicationId(), version.dataClass(), texts, null))) {
+        switch (embeddings.embed(new Embeddings.Request(tenantId, of.applicationId(), version.dataClass(), texts))) {
             case Embeddings.Vectors made -> {
                 try {
                     store.add(tenantId, of, embeddings.space(), last + 1, made.vectors());

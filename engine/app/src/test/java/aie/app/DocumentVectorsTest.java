@@ -85,6 +85,11 @@ class DocumentVectorsTest {
             asked.add(request);
             return model.apply(request);
         }
+
+        @Override
+        public Result ofQuestion(Question question) {
+            throw new UnsupportedOperationException("Only a search asks");
+        }
     };
     private final DocumentVectors vectors = new DocumentVectors(database, jobs, embeddings, new PgVectors(database));
     /** Each sentence is a piece of its own, so that a test says how many there are. */

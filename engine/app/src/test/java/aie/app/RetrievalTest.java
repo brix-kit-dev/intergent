@@ -7,11 +7,15 @@ import aie.adapters.modeltokens.TokenCount;
 import aie.adapters.storepg.PgPool;
 import aie.adapters.storepg.PgRuntime;
 import aie.adapters.storepg.PgSearch;
+import aie.adapters.storepg.PgVectors;
 import aie.adapters.storepg.TestDatabase;
+import aie.core.LogContext;
+import aie.core.gateway.api.Embeddings;
 import aie.core.jobs.api.JobHandler;
 import aie.core.jobs.api.Jobs;
 import aie.core.jobs.internal.DatabaseJobs;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
+import aie.core.tenancy.api.Applications;
 import aie.core.tenancy.internal.DatabaseApplications;
 import aie.core.trust.api.DataClass;
 import aie.modules.knowledge.api.Documents;
@@ -22,18 +26,23 @@ import aie.modules.knowledge.api.Retrieval;
 import aie.modules.knowledge.api.Retrieval.Passage;
 import aie.modules.knowledge.internal.DatabaseDocuments;
 import aie.modules.knowledge.internal.DocumentIngestion;
+import aie.modules.knowledge.internal.DocumentVectors;
 import aie.modules.knowledge.internal.IndexRetrieval;
+import aie.ports.DatabaseBusyException;
 import aie.ports.SearchPort;
+import aie.ports.SearchPort.Hit;
+import aie.ports.VectorStorePort;
 import java.io.IOException;
-import java.net.URISyntaxException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import java.util.Objects;
 import java.util.Random;
+import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -41,6 +50,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.MDC;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -53,6 +63,7 @@ class RetrievalTest {
     private static final Owner SAME_TENANT = new Owner("key_a2", "ten_a", "app_a2");
     private static final Owner OTHER_TENANT = new Owner("key_b", "ten_b", "app_b");
     private static final String ID = "faq:returns";
+    private static final Path SHOP = Path.of("src/test/resources/shop");
 
     @Container
     private static final PostgreSQLContainer DATABASE = TestDatabase.container();
@@ -64,7 +75,43 @@ class RetrievalTest {
     private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead) -> { });
     private final Documents documents = new DatabaseDocuments(database, jobs, new DatabaseApplications(database), DataClass.SENSITIVE);
     private final DocumentIngestion ingestion = new DocumentIngestion(database, index, TokenCount::of, Optional.empty());
-    private final Retrieval retrieval = new IndexRetrieval(database, index, DataClass.INTERNAL);
+    private final Applications applications = new DatabaseApplications(database);
+    /** By words alone, as where the region offers no vectors. */
+    private final Retrieval retrieval = byWords(index, DataClass.INTERNAL);
+    /** What a text means here: the vector it gets, or null for none. */
+    private Function<String, float[]> meaning = text -> null;
+    private final List<Embeddings.Question> asked = new ArrayList<>();
+    private String space = "test/vectors/2";
+    private final Embeddings embeddings = new Embeddings() {
+        @Override
+        public String space() {
+            return space;
+        }
+
+        @Override
+        public DataClass ceiling() {
+            return DataClass.SENSITIVE;
+        }
+
+        @Override
+        public Result embed(Request request) {
+            return new Vectors(request.texts().stream().map(meaning).toList());
+        }
+
+        @Override
+        public Result ofQuestion(Question question) {
+            assertThat(database.insideTx()).isFalse();
+            asked.add(question);
+            float[] vector = meaning.apply(question.text());
+            return vector == null ? new NoVectors(Why.FAILED) : new Vectors(List.of(vector));
+        }
+    };
+    private final PgVectors vectors = new PgVectors(database);
+    private final Retrieval byBoth = new IndexRetrieval(database, applications, index, vectors, Optional.of(embeddings), DataClass.INTERNAL);
+
+    private Retrieval byWords(SearchPort index, DataClass ceiling) {
+        return new IndexRetrieval(database, applications, index, vectors, Optional.empty(), ceiling);
+    }
 
     @BeforeAll
     static void createRolesAndMigrate() throws IOException, InterruptedException {
@@ -107,6 +154,26 @@ class RetrievalTest {
         Document pushed = push(caller, id, content(title, text, DataClass.PUBLIC));
         assertThat(ingestion.run(caller.tenantId(), pushed.jobId())).isEqualTo(JobHandler.Outcome.DONE);
         return pushed;
+    }
+
+    /** Pushes a document, takes it in, and makes its vectors with {@link #meaning}. */
+    private Document addWithVectors(Owner caller, String id, Content content, Embeddings model) {
+        List<String> next = new ArrayList<>();
+        Jobs following = new DatabaseJobs(database, (tenantId, jobId, ahead) -> next.add(jobId));
+        DocumentVectors job = new DocumentVectors(database, following, model, vectors);
+        Document pushed = push(caller, id, content);
+        assertThat(new DocumentIngestion(database, index, TokenCount::of, Optional.of(job)).run(caller.tenantId(), pushed.jobId()))
+                .isEqualTo(JobHandler.Outcome.DONE);
+        assertThat(job.run(caller.tenantId(), next.getFirst())).isEqualTo(JobHandler.Outcome.DONE);
+        return pushed;
+    }
+
+    private Document addWithVectors(Owner caller, String id, String title, String text) {
+        return addWithVectors(caller, id, content(title, text, DataClass.PUBLIC), embeddings);
+    }
+
+    private static List<String> ids(Retrieval retrieval, Owner caller, String question, int limit) {
+        return retrieval.find(caller, question, limit).stream().map(Passage::externalId).toList();
     }
 
     private List<String> found(Owner caller, String question) {
@@ -179,8 +246,8 @@ class RetrievalTest {
         ingestion.run("ten_a", internal.jobId());
 
         assertThat(retrieval.find(CALLER, "returns", 1)).extracting(Passage::externalId).containsExactly("internal");
-        assertThat(new IndexRetrieval(database, index, DataClass.PUBLIC).find(CALLER, "returns", 10)).isEmpty();
-        assertThat(new IndexRetrieval(database, index, DataClass.PERSONAL).find(CALLER, "returns", 10)).hasSize(6);
+        assertThat(byWords(index, DataClass.PUBLIC).find(CALLER, "returns", 10)).isEmpty();
+        assertThat(byWords(index, DataClass.PERSONAL).find(CALLER, "returns", 10)).hasSize(6);
     }
 
     /**
@@ -212,7 +279,7 @@ class RetrievalTest {
             add(CALLER, ID, "Returns", "new: returns");
         };
 
-        assertThat(new IndexRetrieval(database, slow, DataClass.INTERNAL).find(CALLER, "returns", 10)).extracting(Passage::text)
+        assertThat(byWords(slow, DataClass.INTERNAL).find(CALLER, "returns", 10)).extracting(Passage::text)
                 .containsExactly("new: returns");
     }
 
@@ -247,7 +314,7 @@ class RetrievalTest {
                 return index.find(tenantId, question);
             }
         };
-        assertThat(new IndexRetrieval(database, slow, DataClass.INTERNAL).find(CALLER, "returns", 10)).extracting(Passage::text)
+        assertThat(byWords(slow, DataClass.INTERNAL).find(CALLER, "returns", 10)).extracting(Passage::text)
                 .containsExactly("new: returns returns");
         assertThat(left).startsWith(0, 1, 0);
     }
@@ -303,30 +370,250 @@ class RetrievalTest {
         assertThat(retrieval.find(CALLER, "発送はいつですか。".repeat(3_500), Retrieval.MAX_PASSAGES)).hasSize(Retrieval.MAX_PASSAGES);
     }
 
-    /** V-5: for 90 questions to a shop's 30 documents, the document with the answer is among the first five at least 72 times. */
+    /** East for what is said of hours, north for the rest: a stand-in for what a model knows of meanings. */
+    private static float[] eastForHours(String text) {
+        return text.matches("(?s).*(Hours|closed|late).*") ? new float[] {1, 0.1F} : new float[] {0.1F, 1};
+    }
+
+    /** Point 149: the question shares no word with the document that answers it. */
     @Test
-    void aShopsQuestionsFindTheirDocuments() throws IOException, URISyntaxException {
-        Path shop = Path.of(Objects.requireNonNull(RetrievalTest.class.getResource("/shop")).toURI());
-        try (Stream<Path> files = Files.walk(shop)) {
-            for (Path file : files.filter(path -> path.toString().endsWith(".md")).toList()) {
-                String[] parts = Files.readString(file).split("\n", 2);
-                add(CALLER, file.getParent().getFileName() + ":" + file.getFileName().toString().replace(".md", ""),
-                        parts[0].replaceFirst("^#+ *", ""), parts[1]);
-            }
+    void whatMeansTheSameIsFoundInOtherWords() {
+        meaning = RetrievalTest::eastForHours;
+        addWithVectors(CALLER, "hours", "Hours", "We are here from 10 to 19.");
+        addWithVectors(CALLER, "gifts", "Gift wrapping", "Wrapping takes a day.");
+
+        assertThat(ids(retrieval, CALLER, "too late?", 10)).isEmpty();
+        assertThat(ids(byBoth, CALLER, "too late?", 10)).as("the closest first, and however far, the rest").containsExactly("hours", "gifts");
+        assertThat(ids(byBoth, CALLER, "too late?", 1)).containsExactly("hours");
+        assertThat(asked).hasSize(2).allSatisfy(question -> {
+            assertThat(question.tenantId()).isEqualTo("ten_a");
+            assertThat(question.applicationId()).isEqualTo("app_a");
+            assertThat(question.dataClass()).as("the application's own").isEqualTo(DataClass.INTERNAL);
+            assertThat(question.within()).isEqualTo(Duration.ofSeconds(2));
+        });
+    }
+
+    /** A piece that both searches find comes before one that either finds alone. */
+    @Test
+    void whatBothSearchesFindComesFirst() {
+        meaning = RetrievalTest::eastForHours;
+        addWithVectors(CALLER, "both", "Hours", "Is the shop open late? Until 19.");
+        addWithVectors(CALLER, "meaning", "Hours", "We are here from 10.");
+        addWithVectors(CALLER, "words", "Shipping", "The shop ships until noon, and is open to is the open.");
+
+        assertThat(ids(byBoth, CALLER, "is the shop open late", 10).getFirst()).isEqualTo("both");
+        assertThat(ids(byBoth, CALLER, "is the shop open late", 10)).containsExactlyInAnyOrder("both", "meaning", "words");
+    }
+
+    /** ADR-0006: without a vector, as when the budget is spent or the model is down, the words are searched all the same. */
+    @Test
+    void aQuestionWithoutAVectorIsSearchedForByItsWords() {
+        meaning = RetrievalTest::eastForHours;
+        addWithVectors(CALLER, "hours", "Hours", "We are here from 10 to 19.");
+        addWithVectors(CALLER, "gifts", "Gift wrapping", "Wrapping takes a day.");
+        meaning = text -> null;
+
+        assertThat(ids(byBoth, CALLER, "wrapping", 10)).containsExactly("gifts");
+        assertThat(ids(byBoth, CALLER, "too late?", 10)).isEmpty();
+    }
+
+    /** Most applications may have none, and each of their visitors' questions would cost a call. */
+    @Test
+    void anApplicationWithoutDocumentsAsksForNoVector() {
+        meaning = RetrievalTest::eastForHours;
+        addWithVectors(SAME_TENANT, "hours", "Hours", "We are here from 10 to 19.");
+        push(CALLER, ID, content("Hours", "Not taken in yet.", DataClass.PUBLIC));
+
+        assertThat(byBoth.find(CALLER, "too late?", 10)).isEmpty();
+        assertThat(asked).isEmpty();
+    }
+
+    /** A document whose vectors are still to be made is found by its words meanwhile, beside those that have theirs. */
+    @Test
+    void aDocumentWithoutVectorsIsFoundByItsWords() {
+        meaning = RetrievalTest::eastForHours;
+        addWithVectors(CALLER, "hours", "Hours", "We are here from 10 to 19.");
+        add(CALLER, "gifts", "Gift wrapping", "Wrapping takes a day.");
+
+        assertThat(ids(byBoth, CALLER, "wrapping", 10)).as("what it means counts more than its words").containsExactly("hours", "gifts");
+        assertThat(ids(byBoth, CALLER, "too late?", 10)).containsExactly("hours");
+    }
+
+    /**
+     * As many pieces mean something as there are, so what the words alone find, such as an article's number, or the only
+     * document that was just changed and has no vectors yet, needs a place of its own among them.
+     */
+    @Test
+    void whatTheWordsAloneFindIsAmongTheFirstFiveOfManyThatMeanSomething() {
+        meaning = text -> new float[] {1, 0.1F};
+        for (int i = 0; i < 60; i++) {
+            addWithVectors(CALLER, "other-" + i, "Other", "Something else.");
         }
-        List<String> missed = new ArrayList<>();
-        int questions = 0;
-        for (String line : Files.readAllLines(shop.resolve("questions.tsv"))) {
-            String[] question = line.split("\t");
-            questions++;
-            if (retrieval.find(CALLER, question[2], Retrieval.MAX_PASSAGES).stream().map(Passage::externalId).distinct().limit(5)
-                    .noneMatch(question[0].replace('/', ':')::equals)) {
-                missed.add(line);
+        add(CALLER, "part", "Spare part", "The kettle's lid is ZX-9000.");
+
+        assertThat(ids(byBoth, CALLER, "ZX-9000", 5)).hasSize(5).contains("part");
+    }
+
+    /** ADR-0006, when the vectors cannot be searched, as while the database is busy: what the words found is not lost. */
+    @Test
+    void whileTheVectorsCannotBeSearchedTheWordsAre() {
+        meaning = RetrievalTest::eastForHours;
+        addWithVectors(CALLER, "hours", "Hours", "We are here from 10 to 19.");
+        addWithVectors(CALLER, "gifts", "Gift wrapping", "Wrapping takes a day.");
+        List<VectorStorePort.Question> searched = new ArrayList<>();
+        VectorStorePort broken = new VectorStorePort() {
+            @Override
+            public void add(String tenantId, Version version, String space, long first, List<float[]> vectors) {
+                throw new UnsupportedOperationException();
             }
+
+            @Override
+            public long last(String tenantId, String documentId, long version, String space) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public List<Hit> find(String tenantId, Question question) {
+                searched.add(question);
+                throw new DatabaseBusyException("made up by the test", null);
+            }
+        };
+
+        // A document that goes while it is found has the words searched once more.
+        Between leaving = new Between(index, () -> { }, () -> { });
+        add(CALLER, "leaving", "Wrapping", "Wrapping paper.");
+        leaving.afterFind = () -> documents.remove(CALLER, "leaving");
+
+        assertThat(ids(new IndexRetrieval(database, applications, leaving, broken, Optional.of(embeddings), DataClass.INTERNAL), CALLER,
+                "wrapping", 10)).containsExactly("gifts");
+        assertThat(searched).as("the vectors are tried once, as each try may wait").hasSize(1);
+    }
+
+    /** S-6: from here on the lines of the request say its class, as an answer's do, since its words are looked for by SQL. */
+    @Test
+    void theLogContextSaysTheClassOfTheSearch() {
+        add(CALLER, "gifts", "Gift wrapping", "Wrapping takes a day.");
+        try {
+            retrieval.find(CALLER, "wrapping", 10);
+
+            assertThat(MDC.get(LogContext.DATA_CLASS)).isEqualTo("internal");
+        } finally {
+            MDC.remove(LogContext.DATA_CLASS);
+        }
+    }
+
+    /** Blueprint 8.8: the vectors of another model say nothing about this one's, and may be of another length. */
+    @Test
+    void onlyVectorsOfTheQuestionsOwnSpaceAreCompared() {
+        meaning = RetrievalTest::eastForHours;
+        addWithVectors(CALLER, "hours", "Hours", "We are here from 10 to 19.");
+        space = "test/other/3";
+        meaning = text -> new float[] {1, 0, 0};
+
+        assertThat(ids(byBoth, CALLER, "too late?", 10)).isEmpty();
+        addWithVectors(CALLER, "gifts", "Gift wrapping", "Wrapping takes a day.");
+        assertThat(ids(byBoth, CALLER, "too late?", 10)).containsExactly("gifts");
+    }
+
+    /** T-3 for the vectors: every document means the same as the question, and each asker still finds its own alone. */
+    @Test
+    void aSearchByMeaningFindsNothingOfAnotherTenant() {
+        meaning = text -> new float[] {1, 0};
+        addWithVectors(CALLER, ID, "Returns", "ALPHA");
+        for (int i = 0; i < 12; i++) {
+            addWithVectors(SAME_TENANT, i == 0 ? ID : "copy-" + i, "Returns", "BRAVO");
+            addWithVectors(OTHER_TENANT, i == 0 ? ID : "copy-" + i, "Returns", "CHARLIE");
         }
 
-        assertThat(questions).isEqualTo(90);
-        assertThat(missed).hasSizeLessThanOrEqualTo(18);
+        assertThat(byBoth.find(CALLER, "Send it back", 10)).extracting(Passage::text).containsExactly("ALPHA");
+        assertThat(byBoth.find(CALLER, "Send it back", 1)).extracting(Passage::text).containsExactly("ALPHA");
+        assertThat(byBoth.find(SAME_TENANT, "Send it back", 10)).hasSize(10).extracting(Passage::text).containsOnly("BRAVO");
+        assertThat(byBoth.find(OTHER_TENANT, "Send it back", 10)).hasSize(10).extracting(Passage::text).containsOnly("CHARLIE");
+        assertThat(byBoth.find(new Owner("key_x", "ten_a", "app_b"), "Send it back", 10)).as("another tenant's application").isEmpty();
+        assertThat(vectors.find("ten_a", new VectorStorePort.Question("app_b", space, new float[] {1, 0}, Documents.PUBLIC,
+                List.of("public"), Set.of(), 10))).isEmpty();
+
+        documents.remove(CALLER, ID);
+        assertThat(byBoth.find(CALLER, "Send it back", 10)).isEmpty();
+    }
+
+    /** What the asker may not have takes no place among the closest either. */
+    @Test
+    void aSearchByMeaningLeavesOutWhatTheAskerMayNotHave() throws SQLException {
+        meaning = text -> text.startsWith("Shipping") ? new float[] {1, 1} : new float[] {1, 0};
+        for (int i = 0; i < 5; i++) {
+            addWithVectors(CALLER, "secret-" + i, content("Returns", "secret", DataClass.PERSONAL), embeddings);
+            addWithVectors(CALLER, "staff-" + i, "Returns", "staff");
+        }
+        TestDatabase.asAdmin(DATABASE, """
+                UPDATE engine.knowledge_vectors v SET acl = '{staff}' FROM engine.knowledge_documents d
+                WHERE d.document_id = v.document_id AND d.external_id LIKE 'staff-%'
+                """);
+        addWithVectors(CALLER, "internal", content("Shipping", "By ship.", DataClass.INTERNAL), embeddings);
+
+        assertThat(ids(byBoth, CALLER, "Send it back", 1)).containsExactly("internal");
+        assertThat(ids(byBoth, CALLER, "Send it back", 10)).containsExactly("internal");
+    }
+
+    /** A new version is found by its words from when it is published, and what the version before it meant counts no more. */
+    @Test
+    void theMeaningOfAVersionThatWasReplacedCountsNoMore() {
+        meaning = RetrievalTest::eastForHours;
+        addWithVectors(CALLER, ID, "Hours", "old: from 10 to 19");
+        add(CALLER, ID, "Hours", "new: from 11 to 20");
+
+        assertThat(byBoth.find(CALLER, "too late?", 10)).isEmpty();
+        assertThat(byBoth.find(CALLER, "from 10 to 19", 10)).extracting(Passage::text).containsExactly("new: from 11 to 20");
+    }
+
+    /** V-5: for 90 questions to a shop's 30 documents, the document with the answer is among the first five at least 72 times. */
+    @Test
+    void aShopsQuestionsFindTheirDocuments() throws IOException {
+        for (String[] document : shop()) {
+            add(CALLER, document[0], document[1], document[2]);
+        }
+
+        assertThat(missed(retrieval)).hasSizeLessThanOrEqualTo(18);
+    }
+
+    /**
+     * V-5 with what the documents mean (point 149), by vectors that the model of jp made: at least 86 times. The gateway
+     * masks and checks here as it does in the api.
+     */
+    @Test
+    void aShopsQuestionsFindTheirDocumentsInOtherWords() throws IOException {
+        Embeddings model = Models.embeddings(RegionPacks.read("jp"), new RecordedVectors(), (entry, content) -> { },
+                estimate -> used -> { }, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY, TestApi.TENANT_CALLS, database::insideTx);
+        for (String[] document : shop()) {
+            addWithVectors(CALLER, document[0], content(document[1], document[2], DataClass.PUBLIC), model);
+        }
+
+        assertThat(missed(new IndexRetrieval(database, applications, index, vectors, Optional.of(model), DataClass.INTERNAL)))
+                .hasSizeLessThanOrEqualTo(4);
+    }
+
+    /** The shop's documents, each its ID, its title and its text. */
+    private static List<String[]> shop() throws IOException {
+        List<String[]> documents = new ArrayList<>();
+        try (Stream<Path> files = Files.walk(SHOP)) {
+            for (Path file : files.filter(path -> path.toString().endsWith(".md")).sorted().toList()) {
+                String[] parts = Files.readString(file).split("\n", 2);
+                documents.add(new String[] {file.getParent().getFileName() + ":" + file.getFileName().toString().replace(".md", ""),
+                        parts[0].replaceFirst("^#+ *", ""), parts[1]});
+            }
+        }
+        return documents;
+    }
+
+    /** The shop's questions that do not find the document with their answer among the first five. */
+    private static List<String> missed(Retrieval retrieval) throws IOException {
+        List<String> questions = Files.readAllLines(SHOP.resolve("questions.tsv"));
+        assertThat(questions).hasSize(90);
+        return questions.stream().filter(line -> {
+            String[] question = line.split("\t");
+            return ids(retrieval, CALLER, question[2], Retrieval.MAX_PASSAGES).stream().distinct().limit(5)
+                    .noneMatch(question[0].replace('/', ':')::equals);
+        }).toList();
     }
 
     /** The index, with something that happens just before a version is added, after it was, and after a search. */

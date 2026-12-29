@@ -118,8 +118,10 @@ final class Models {
      * @param byModel each routed model's adapter
      * @param keyCheckers by the provider, such as anthropic: the adapter of a routed model of its deployment, or one that
      *     only checks keys
+     * @param vectors the adapter of the model that makes vectors, or empty for a pack that offers none (point 149)
      */
-    record Adapters(Map<String, ModelPort> byModel, Map<String, ModelPort.KeyChecker> keyCheckers) implements AutoCloseable {
+    record Adapters(Map<String, ModelPort> byModel, Map<String, ModelPort.KeyChecker> keyCheckers, Optional<EmbeddingPort> vectors)
+            implements AutoCloseable {
 
         Adapters {
             byModel = Map.copyOf(byModel);
@@ -138,6 +140,7 @@ final class Models {
             Set<Object> adapters = Collections.newSetFromMap(new IdentityHashMap<>());
             adapters.addAll(byModel.values());
             adapters.addAll(keyCheckers.values());
+            vectors.ifPresent(adapters::add);
             for (Object adapter : adapters) {
                 if (adapter instanceof AutoCloseable closeable) {
                     try {
@@ -238,11 +241,11 @@ final class Models {
                 checkers.put(provider, adapter.checking(ids.getFirst(), pack.options().getOrDefault(ids.getFirst(), Map.of()),
                         settings));
             });
+            return new Adapters(made, checkers, vectorAdapter(pack, settings, secrets));
         } catch (RuntimeException e) {
-            new Adapters(made, checkers).closeAfter(e);
+            new Adapters(made, checkers, Optional.empty()).closeAfter(e);
             throw e;
         }
-        return new Adapters(made, checkers);
     }
 
     /**
@@ -281,7 +284,7 @@ final class Models {
 
     /**
      * The adapter of the model that makes the vectors of a pack that offers them (point 148), made with its deployment's
-     * settings, or empty. The role closes it as it stops, if it can be closed.
+     * settings, or empty. The worker needs it alone, and closes it as it stops, if it can be closed.
      *
      * @throws IllegalArgumentException naming the variable of a setting that is missing or wrong, never its value
      */
@@ -293,13 +296,14 @@ final class Models {
     /**
      * The gateway's vectors of a pack that offers them, behind the same checks, audit, metering and budgets as {@link #gateway}.
      *
-     * @param adapter from {@link #vectorAdapter}
+     * @param adapter from {@link #vectorAdapter} or {@link Adapters#vectors}
+     * @param tenantCalls how many questions one tenant may have under way to it on this instance at once
      */
     static Embeddings embeddings(RegionPack pack, EmbeddingPort adapter, Audit audit, Metering metering, Budgets budgets,
-            TelemetryPort telemetry, BooleanSupplier insideTx) {
+            TelemetryPort telemetry, int tenantCalls, BooleanSupplier insideTx) {
         RegionPack.Vectors vectors = pack.vectors().orElseThrow();
         return new RoutedEmbeddings(pack.models().get(vectors.model()), adapter, vectors.timeout(), checks(), audit, metering, budgets,
-                telemetry, insideTx);
+                telemetry, tenantCalls, insideTx);
     }
 
     /** The engine's own stand-in for a model that makes vectors. */

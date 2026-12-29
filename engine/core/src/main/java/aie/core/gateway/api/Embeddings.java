@@ -36,16 +36,34 @@ public interface Embeddings {
     Result embed(Request request);
 
     /**
+     * The vector of a question that a search is to find passages for, or none, and then the search does without. What an end
+     * user may have said is checked before any model is shown it (blueprint 9.1): a question that the check blocks gets
+     * none, and one that holds personal data is of that class at least. Nor does one of a class above {@link #ceiling()}, or
+     * a tenant that has as many of these calls under way on this instance as it may.
+     *
+     * @throws IllegalArgumentException for a question without a tenant, an application, a class, a text or a time
+     * @throws IllegalStateException inside a database transaction (A-14)
+     */
+    Result ofQuestion(Question question);
+
+    /**
+     * A question to search by.
+     *
+     * @param dataClass the class of what it was asked in, which its own text may raise
+     * @param within how long whoever asks can wait for the vector, the checks and the budget before the call included
+     */
+    record Question(String tenantId, String applicationId, DataClass dataClass, String text, Duration within) {
+    }
+
+    /**
      * What to turn into vectors.
      *
      * @param dataClass the class that the host gave what the texts are from. It stands, whatever personal data is found in
      *     them: a shop's page holds its telephone number (ADR-0006). The model is shown none of that, as it is masked.
      * @param texts passages of a document, each short enough for the model. No rule against prompt injection looks at them,
      *     as a model that makes vectors follows no instructions.
-     * @param within the longest the model may take, if that is less than the region's pack gives it; with less than a
-     *     millisecond left none is asked
      */
-    record Request(String tenantId, String applicationId, DataClass dataClass, List<String> texts, Duration within) {
+    record Request(String tenantId, String applicationId, DataClass dataClass, List<String> texts) {
     }
 
     /** What came of it. */
@@ -64,9 +82,14 @@ public interface Embeddings {
     enum Why {
         /** The tenant has spent its budget of the month, so no model was asked. */
         OVER_BUDGET,
-        /** The model failed, or has failed so often lately that it was not asked, or there was no time. A later call may do. */
+        /**
+         * The model failed, or has failed so often lately that it was not asked, or there was no time or no
+         * place for the call. A later one may do.
+         */
         FAILED,
-        /** The model would not take these texts. It will not take them the next time either. */
+        /**
+         * The model would not take these texts, or may not see them. It will not the next time either.
+         */
         REJECTED
     }
 }
