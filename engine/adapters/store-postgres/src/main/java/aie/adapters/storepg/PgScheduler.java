@@ -1,0 +1,109 @@
+package aie.adapters.storepg;
+
+import aie.ports.DatabaseException;
+import com.github.kagkarlsson.scheduler.Scheduler;
+import com.github.kagkarlsson.scheduler.task.helper.RecurringTask;
+import com.github.kagkarlsson.scheduler.task.helper.Tasks;
+import com.github.kagkarlsson.scheduler.task.schedule.FixedDelay;
+import com.zaxxer.hikari.HikariDataSource;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
+import java.util.List;
+
+/**
+ * What the worker runs again and again (point 20). db-scheduler keeps in the database when each task runs next, so of
+ * several workers one runs it, and another takes over from one that died.
+ *
+ * <p>A worker that went silent may still be at work when another takes over, so a task must bear being run twice at once.
+ */
+public final class PgScheduler implements AutoCloseable {
+
+    static final String TABLE = "jobs_scheduled_tasks";
+
+    /** The scheduler's own statements are few and short: it looks for what is due, and says that it is alive. */
+    private static final int CONNECTIONS = 2;
+    /** How often a worker says that it is alive, and how many times it may miss that before another takes its task over. */
+    private static final Duration HEARTBEAT = Duration.ofSeconds(30);
+    private static final int MISSED_HEARTBEATS = 4;
+    /** How long a task under way may go on once the worker stops. Then its thread is interrupted. */
+    private static final Duration STOPPING = Duration.ofSeconds(10);
+
+    private final HikariDataSource connections;
+    private final Scheduler scheduler;
+    private final List<RecurringTask<Void>> tasks;
+
+    /**
+     * A task that runs at once on a database that never saw it, and then each time so long after it last ended. One that
+     * fails is logged, and runs again at its next time.
+     */
+    public record Recurring(String name, Duration every, Runnable work) {
+    }
+
+    private PgScheduler(HikariDataSource connections, Scheduler scheduler, List<RecurringTask<Void>> tasks) {
+        this.connections = connections;
+        this.scheduler = scheduler;
+        this.tasks = tasks;
+    }
+
+    /** For these tasks, as engine_app, once it has passed the self-check of blueprint 7.6 and found the scheduler's table. */
+    public static PgScheduler of(String url, String appPassword, List<Recurring> recurring) {
+        List<RecurringTask<Void>> tasks = recurring.stream().map(PgScheduler::task).toList();
+        HikariDataSource connections = PgRuntime.connections(url, appPassword, CONNECTIONS, "scheduler", PgTimes.RUNTIME);
+        try {
+            check(connections);
+            return new PgScheduler(connections, Scheduler.create(connections)
+                    .startTasks(tasks)
+                    .tableName(TABLE)
+                    .threads(tasks.size())
+                    .heartbeatInterval(HEARTBEAT)
+                    .missedHeartbeatsLimit(MISSED_HEARTBEATS)
+                    .shutdownMaxWait(STOPPING)
+                    .build(), tasks);
+        } catch (RuntimeException e) {
+            connections.close();
+            throw e;
+        }
+    }
+
+    /**
+     * Runs the tasks from now on. A database that did not take one of them is refused: the scheduler itself only logs that
+     * and goes on, and the task would never run.
+     */
+    public void start() {
+        scheduler.start();
+        for (RecurringTask<Void> task : tasks) {
+            if (!kept(task)) {
+                throw new DatabaseException("The task " + task.getName() + " is not in the table " + TABLE, null);
+            }
+        }
+    }
+
+    private boolean kept(RecurringTask<Void> task) {
+        try {
+            return scheduler.getScheduledExecution(task.getDefaultTaskInstance()).isPresent();
+        } catch (RuntimeException e) {
+            throw new DatabaseException("The scheduled tasks cannot be read: " + e.getMessage(), e);
+        }
+    }
+
+    private static RecurringTask<Void> task(Recurring task) {
+        return Tasks.recurring(task.name(), FixedDelay.of(task.every())).execute((instance, context) -> task.work().run());
+    }
+
+    private static void check(HikariDataSource connections) {
+        try (Connection connection = connections.getConnection(); Statement statement = connection.createStatement()) {
+            statement.executeQuery("SELECT FROM " + TABLE + " LIMIT 1");
+        } catch (SQLException e) {
+            throw new DatabaseException("The scheduled tasks cannot be read, has migrate run? " + e.getMessage(), e);
+        }
+    }
+
+    /** Runs nothing more, and waits a while for what is under way. */
+    @Override
+    public void close() {
+        scheduler.stop();
+        connections.close();
+    }
+}

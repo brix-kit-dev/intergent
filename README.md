@@ -22,6 +22,7 @@ mvn verify
 - `migrate` 应用的脚本数，每个模块都和源码里一样多；再跑一次，一个也不应用。
 - `admin create-tenant` 在标准输出只打印新租户号。
 - `api` 通过启动自检，`/healthz` 返回 200，没带密钥的调用得到 401；收到 SIGTERM 后退出，退出码 143。
+- `worker` 清掉过期的幂等键，留下没过期的；收到 SIGTERM 后退出，退出码 143。
 
 其他测试用的是 Maven 的类路径，看不出 jar 里缺了什么，比如 Flyway 在嵌套 jar 里找不到脚本。所以它排在打包之后的 integration-test 阶段，`mvn test` 不跑它。它用 JUnit 标签 `packaged-jar` 和打包前的测试分开，守卫会检查这个执行项还在。单独跑：
 
@@ -71,7 +72,7 @@ deploy/dev/migrate.sh
 
 ## 数据库迁移
 
-迁移脚本放在所属模块的目录里，如 `engine/core/src/main/resources/db/migration/tenancy`。目录名就是模块名，新模块加目录就行，不用登记。每个模块有自己的历史表 `flyway_history_<模块>`，所以版本号互不影响，模块拆走时脚本和历史一起带走。现在有四个模块：`tenancy`、`conversation`、`trust` 和 `metering`。`conversation` 的脚本在 `engine/modules/src/main/resources/db/migration/conversation`，`trust` 的在 `engine/core/src/main/resources/db/migration/trust`（M3-5-1），`metering` 的在 `engine/core/src/main/resources/db/migration/metering`（M3-6-1），都从 `V1` 编号。
+迁移脚本放在所属模块的目录里，如 `engine/core/src/main/resources/db/migration/tenancy`。目录名就是模块名，新模块加目录就行，不用登记。每个模块有自己的历史表 `flyway_history_<模块>`，所以版本号互不影响，模块拆走时脚本和历史一起带走。现在有五个模块：`tenancy`、`conversation`、`trust`、`metering` 和 `jobs`。`conversation` 的脚本在 `engine/modules/src/main/resources/db/migration/conversation`，`trust` 的在 `engine/core/src/main/resources/db/migration/trust`（M3-5-1），`metering` 的在 `engine/core/src/main/resources/db/migration/metering`（M3-6-1），`jobs` 的在 `engine/core/src/main/resources/db/migration/jobs`（第 20 点），都从 `V1` 编号。
 
 真实单元这样运行，部署时跑一次：
 
@@ -114,7 +115,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_OWNER_PASSWO
 
 **改已有的系统函数：** 函数归 `engine_system` 所有，`engine_owner` 改不了它。照 [V6__revoke_api_keys.sql](engine/core/src/main/resources/db/migration/tenancy/V6__revoke_api_keys.sql) 写：先临时授予 schema 的 `CREATE`，`SET ROLE engine_system` 后用 `CREATE OR REPLACE` 改写，再 `RESET ROLE`，收回授权。`CREATE OR REPLACE` 保留所有者和 `EXECUTE` 授权，但 `SECURITY DEFINER` 和 `search_path` 要重新写上，漏了目录检查会失败。函数读到新列时，记得给 `engine_system` 加这一列的读权限。
 
-现有五个系统函数，`engine_system` 只能读它们用到的列，而且只能读不能写：
+现有六个系统函数，`engine_system` 只能读它们用到的列，而且只能读不能写：
 
 | 函数 | 做什么 | 读哪些列 |
 | --- | --- | --- |
@@ -122,6 +123,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_OWNER_PASSWO
 | `tenancy_api_key_works` | 按密钥号回答一把密钥还能不能用，只答是或不是。密钥要建另一把时再查它自己一次，因为请求可能来得很慢，途中它被吊销了（第 89 点）。平台替下级租户建时，它是上级租户的密钥，下级租户的事务看不到 | 密钥表三列 |
 | `tenancy_find_lower_applications` | 判断一个租户是不是调用方的直接下级，并列出它在某个环境的应用，给 `On-Behalf-Of` 用 | 租户表两列、应用表三列 |
 | `tenancy_find_site_key` | 按哈希找到正在使用的站点键属于哪个租户和应用，再说明请求的来源在不在它的名单里。来源名单本身不出数据库。已吊销的找不到，和没发过的一样 | 站点键表六列 |
+| `tenancy_find_tenants_with_expired_keys` | 列出有过期幂等键的租户，`worker` 再一个租户一个租户地清理（第 20 点）。只给租户号 | 幂等键表两列 |
 | `tenancy_find_tenants_to_rewrap` | 列出还有在用的模型密钥不是给定主密钥加密的租户，`admin rewrap-model-keys` 再一个租户一个租户地重新加密（第 53-3 点）。只给租户号：不给应用、厂商和密钥，也不说是哪把主密钥加密的 | 模型密钥表两列 |
 
 测试函数自己固定的 `search_path` 时，要先给 `engine_app` 临时放开建临时表的权限。[create-roles.sql](deploy/db/create-roles.sql) 已经收回了这个权限，这是第一层防护；不放开的话，测到的只是这一层。
@@ -328,14 +330,14 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 | 是 `engine_system` 的成员 | 这个角色能跨租户读 |
 | 连不上数据库、密码不对、一直没有回应（约 20 秒后放弃） | 查不了就不能当成合规 |
 
-`worker`、`admin` 实现时也要先过这道检查。
+`worker` 和 `admin` 也先过这道检查。
 
 | 角色 | 现状 |
 | --- | --- |
 | `api` | 先检查会话签名密钥、审计主密钥、模型密钥的主密钥、默认每月预算和路由用到的模型的地址、密钥，再过启动自检、建连接池，然后提供 HTTP 服务，目前有 `/healthz`、新建和吊销密钥 |
 | `migrate` | 运行数据库迁移，完成后退出 |
 | `admin` | 开通租户和应用，完成后退出，见[开通租户](#开通租户) |
-| `worker` | 还没实现，打印提示后退出 |
+| `worker` | 先过启动自检，再按时做没有请求在等的事，见[后台进程](#后台进程) |
 
 `/healthz` 给运维探活用，不属于公开 API。
 
@@ -346,8 +348,28 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 | 0 | 正常结束 |
 | 1 | 启动失败，如端口被占用；会话签名密钥、审计主密钥、模型密钥的主密钥、默认每月预算、模型的地址或密钥不合格；启动自检不通过；迁移失败 |
 | 2 | 角色参数不对：没给、给了多个或不认识；`admin` 的命令或选项不对 |
-| 3 | 角色还没实现 |
 | 143 | 收到 SIGTERM，处理完请求后退出 |
+
+## 后台进程
+
+`worker` 按时做没有请求在等的事（第 20 点）。它不开端口，只要数据库地址和 `engine_app` 的密码：
+
+```bash
+ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD=... java -jar engine.jar --role=worker
+```
+
+开发环境用 `deploy/dev/worker.sh`。
+
+| 任务 | 多久一次 | 做什么 |
+| --- | --- | --- |
+| `remove-expired-idempotency-keys` | 1 小时 | 删掉过期的幂等键，一个租户一个租户地做，每个事务最多 1,000 个 |
+
+- **调度：** 用 [db-scheduler](https://github.com/kagkarlsson/db-scheduler)（Apache-2.0），每个任务下次什么时候做，记在系统表 `jobs_scheduled_tasks` 里。第一次启动马上做一遍。
+- **开几个都行：** 每个任务同一时刻只有一个 `worker` 在做。做的那个死了，2 分钟没有心跳以后，别的接着做。它也可能只是卡住，所以任务必须经得起两个同时做。
+- **失败：** 记一条警告日志，到下一次再做。一个租户的清理失败，别的租户照做。连着失败了几次、上次成功是什么时候，看 `jobs_scheduled_tasks` 的 `consecutive_failures` 和 `last_success`。
+- **停机：** 收到 SIGTERM 不再开始新的，手上的最多再做 10 秒，然后被打断；没做完的下次接着做。
+- **先跑 `migrate`：** 数据库里没有调度表，或者任务记不进去，就拒绝启动，退出码 1。
+- **表里的行没了，或者下次的时间错了：** 重启一个 `worker` 就会补上、改对。
 
 ## 开通租户
 
@@ -1644,7 +1666,7 @@ const answer = await fetch("https://引擎地址/v1/anonymous-sessions", {
   - 提问被拒了（400、404、406、415、422）：把拒绝存到键上，消息号清掉，重试原样拿到同样的拒绝，24 小时内都是；要重新问就换新键。402、403、429、503 和 500 不存，键照旧指着这个号。重试已经来过以后，第一次的请求才被拒的，也不存，因为重试可能正在问（`locked_until` 改成 `-infinity`）；重试自己被拒的也不存。所以没收到回答，或者收到 401、402、403、408、429、500、503，客户端用同一个键再发，照样只问一次。
   - 消息在会话模块里，所以键只存号，不建外键（`A-4`）。超过 24 小时被接管时，换一个新号。表自己也守着：记了消息号的行，必须是 200、没有正文。
   - 流改走不缓存的原始响应，一条条发出去：过滤器在请求属性 `IdempotencyFilter.STREAMING` 里给控制器一个回调，消息号在 `IdempotencyFilter.ANSWER` 里。
-- **还没做：** 过期记录的清理是第 20 点，在那之前表只增不减。
+- **过期的键：** `worker` 每小时清理一次（第 20 点），见[后台进程](#后台进程)。清理前后没有区别：过期的键本来就不算数，再带来时当新请求处理。
 
 结果和业务数据不在同一个事务里，因为事务不跨模块。进程刚做完业务、还没存结果就死了的话，接管的那次会再执行一遍。 存结果的那一步失败时，回答照样发给调用方，并记一条错误日志；5 分钟后的重试会再执行一遍。
 

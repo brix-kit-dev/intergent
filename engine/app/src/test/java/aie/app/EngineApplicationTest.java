@@ -3,8 +3,6 @@ package aie.app;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 
 class EngineApplicationTest {
 
@@ -16,12 +14,5 @@ class EngineApplicationTest {
     @Test
     void anUnknownRoleIsAUsageError() {
         assertThat(EngineApplication.launch(new String[] {"--role=nope"})).isEqualTo(EngineApplication.EXIT_USAGE);
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"worker"})
-    void rolesWithoutAnImplementationSaySo(String role) {
-        assertThat(EngineApplication.launch(new String[] {"--role=" + role}))
-                .isEqualTo(EngineApplication.EXIT_NOT_IMPLEMENTED);
     }
 }

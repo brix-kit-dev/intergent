@@ -100,7 +100,7 @@ public final class TestDatabase {
         }
     }
 
-    private static Path repository() {
+    static Path repository() {
         try {
             Path testClasses = Path.of(TestDatabase.class.getProtectionDomain().getCodeSource().getLocation().toURI());
             return testClasses.getParent().getParent().getParent().getParent().getParent();

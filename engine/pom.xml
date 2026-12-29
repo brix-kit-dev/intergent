@@ -32,6 +32,7 @@
         <anthropic-java.version>3.14.0</anthropic-java.version>
         <libphonenumber.version>9.0.46</libphonenumber.version>
         <jtokkit.version>1.1.0</jtokkit.version>
+        <db-scheduler.version>17.3.0</db-scheduler.version>
 
         <maven-clean-plugin.version>3.5.0</maven-clean-plugin.version>
         <maven-resources-plugin.version>3.5.0</maven-resources-plugin.version>
@@ -78,6 +79,11 @@
                 <groupId>com.knuddels</groupId>
                 <artifactId>jtokkit</artifactId>
                 <version>${jtokkit.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.github.kagkarlsson</groupId>
+                <artifactId>db-scheduler</artifactId>
+                <version>${db-scheduler.version}</version>
             </dependency>
             <dependency>
                 <groupId>aie</groupId>

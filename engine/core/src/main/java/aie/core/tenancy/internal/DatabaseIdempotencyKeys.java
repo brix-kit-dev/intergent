@@ -1,6 +1,7 @@
 package aie.core.tenancy.internal;
 
 import aie.core.tenancy.api.IdempotencyKeys;
+import aie.ports.DatabaseException;
 import aie.ports.DatabasePort;
 import aie.ports.Row;
 import aie.ports.Tx;
@@ -66,6 +67,21 @@ public final class DatabaseIdempotencyKeys implements IdempotencyKeys {
     private static final String RELEASE = """
             DELETE FROM tenancy_idempotency_keys
             WHERE tenant_id = ? AND application_id = ? AND idempotency_key = ? AND response_status IS NULL
+            """;
+
+    private static final String TENANTS_WITH_EXPIRED = "SELECT tenant_id FROM tenancy_find_tenants_with_expired_keys()";
+    /** How many expired keys go in one transaction, so that none holds many of them locked for long. */
+    private static final int BATCH = 1_000;
+    /** A key that a retry is taking over just now is locked, and its day starts again, so it is passed over. */
+    private static final String REMOVE_EXPIRED = """
+            WITH expired AS MATERIALIZED (
+                SELECT tenant_id, application_id, idempotency_key
+                FROM tenancy_idempotency_keys
+                WHERE tenant_id = ? AND expires_at <= now()
+                LIMIT ?
+                FOR UPDATE SKIP LOCKED)
+            DELETE FROM tenancy_idempotency_keys k USING expired e
+            WHERE k.tenant_id = e.tenant_id AND k.application_id = e.application_id AND k.idempotency_key = e.idempotency_key
             """;
 
     private final DatabasePort database;
@@ -147,6 +163,36 @@ public final class DatabaseIdempotencyKeys implements IdempotencyKeys {
         // database stays busy, and the request did nothing, so a retry after that runs it once (point 106).
         database.inTenantTx(key.tenantId(), DatabasePort.UNDER_WAY,
                 tx -> tx.update(RELEASE, key.tenantId(), key.applicationId(), key.value()));
+    }
+
+    /**
+     * Removes the keys whose day is over, tenant by tenant, and returns how many (point 20). Such a key counts no longer: a
+     * request that brings it again starts over, whether it is still there or not. An interrupted thread stops between two
+     * batches, and the next run goes on from there. A tenant whose keys cannot be removed stops no other's.
+     *
+     * @throws DatabaseException after all the others are done, if some tenant's keys could not be removed
+     */
+    public int removeExpired() {
+        int removed = 0;
+        int failed = 0;
+        DatabaseException first = null;
+        for (String tenantId : database.inSystemTx("expired keys", tx -> tx.query(TENANTS_WITH_EXPIRED, row -> row.string("tenant_id")))) {
+            try {
+                int batch = BATCH;
+                while (batch == BATCH && !Thread.currentThread().isInterrupted()) {
+                    batch = database.inTenantTx(tenantId, tx -> tx.update(REMOVE_EXPIRED, tenantId, BATCH));
+                    removed += batch;
+                }
+            } catch (DatabaseException e) {
+                failed++;
+                first = first == null ? e : first;
+            }
+        }
+        if (first != null) {
+            throw new DatabaseException("The expired keys of " + failed + " tenant(s) could not be removed; " + removed
+                    + " keys of others were", first);
+        }
+        return removed;
     }
 
     /** What a key holds. An answer that is a message has its ID, and no body. */

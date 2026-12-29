@@ -5,7 +5,6 @@ public final class EngineApplication {
 
     static final int EXIT_FAILED = 1;
     static final int EXIT_USAGE = 2;
-    static final int EXIT_NOT_IMPLEMENTED = 3;
 
     private EngineApplication() {
     }
@@ -41,7 +40,7 @@ public final class EngineApplication {
             case API -> ApiRole.run(args);
             case MIGRATE -> MigrateRole.run(args);
             case ADMIN -> AdminRole.run(args);
-            case WORKER -> notImplemented(role);
+            case WORKER -> WorkerRole.run(args);
         };
     }
 
@@ -49,10 +48,5 @@ public final class EngineApplication {
     static int failed(String why) {
         System.err.println(RedactingEncoder.redacted(why));
         return EXIT_FAILED;
-    }
-
-    private static int notImplemented(EngineRole role) {
-        System.err.println("Role " + role.argument() + " is not implemented yet.");
-        return EXIT_NOT_IMPLEMENTED;
     }
 }

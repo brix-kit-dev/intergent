@@ -1,6 +1,7 @@
 package aie.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import aie.adapters.storepg.TestDatabase;
 import java.io.IOException;
@@ -15,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -177,6 +179,32 @@ class PackagedJarIT {
         }
         assertThat(api.process().waitFor(30, TimeUnit.SECONDS)).as(() -> api.describe()).isTrue();
         assertThat(api.process().exitValue()).as(() -> api.describe()).isEqualTo(143);
+    }
+
+    /**
+     * Point 20: the worker role removes an idempotency key that has expired, with no request that asks for it, keeps the
+     * others, and stops on SIGTERM.
+     */
+    @Test
+    void theJarRemovesExpiredKeysAsAWorkerAndStopsOnSigterm() throws IOException, InterruptedException, SQLException {
+        TestDatabase.asAdmin(DATABASE, """
+                INSERT INTO engine.tenancy_tenants (tenant_id, cell_id) VALUES ('ten_worker', 'ci');
+                INSERT INTO engine.tenancy_applications (application_id, tenant_id, environment, api_version, default_data_class)
+                VALUES ('app_worker', 'ten_worker', 'test', '2026-11-05', 'internal');
+                INSERT INTO engine.tenancy_idempotency_keys (tenant_id, application_id, idempotency_key, fingerprint, expires_at)
+                VALUES ('ten_worker', 'app_worker', 'old', 'f', now() - interval '1 second'),
+                       ('ten_worker', 'app_worker', 'new', 'f', now() + interval '1 hour');
+                """);
+        Started worker = start(Map.of("ENGINE_APP_PASSWORD", TestDatabase.APP_PASSWORD), "--role=worker");
+        try {
+            await().atMost(API_START_TIMEOUT).failFast("the worker ended", () -> !worker.process().isAlive()).untilAsserted(() ->
+                    assertThat(TestDatabase.firstColumn(DATABASE, "SELECT idempotency_key FROM engine.tenancy_idempotency_keys"))
+                            .containsExactly("new"));
+        } finally {
+            worker.process().destroy();
+        }
+        assertThat(worker.process().waitFor(30, TimeUnit.SECONDS)).as(worker::describe).isTrue();
+        assertThat(worker.process().exitValue()).as(worker::describe).isEqualTo(143);
     }
 
     /**

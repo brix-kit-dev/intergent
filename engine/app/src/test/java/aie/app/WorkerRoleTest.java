@@ -1,0 +1,161 @@
+package aie.app;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+
+import aie.adapters.storepg.TestDatabase;
+import java.io.IOException;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
+import java.util.List;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+/** The worker role as it runs, on the real scripts (point 20). */
+@Testcontainers
+@ExtendWith(OutputCaptureExtension.class)
+class WorkerRoleTest {
+
+    @Container
+    private static final PostgreSQLContainer DATABASE = TestDatabase.container();
+
+    private static final Duration SOON = Duration.ofSeconds(15);
+    private static final String KEYS = "SELECT idempotency_key FROM engine.tenancy_idempotency_keys ORDER BY 1";
+
+    @BeforeAll
+    static void createRoles() throws IOException, InterruptedException {
+        assertThat(TestDatabase.createRoles(
+                        DATABASE, "owner_password=" + TestDatabase.OWNER_PASSWORD, "app_password=" + TestDatabase.APP_PASSWORD)
+                .getExitCode()).isZero();
+        assertThat(WorkerRole.run(arguments())).as("before migrate has run").isEqualTo(EngineApplication.EXIT_FAILED);
+        assertThat(MigrateRole.run(
+                        "--engine.database.url=" + DATABASE.getJdbcUrl(), "--engine.owner.password=" + TestDatabase.OWNER_PASSWORD))
+                .isZero();
+    }
+
+    @BeforeEach
+    void startWithOneExpiredKeyOfTwo() throws SQLException {
+        TestDatabase.asAdmin(DATABASE, """
+                TRUNCATE engine.tenancy_tenants CASCADE;
+                TRUNCATE engine.jobs_scheduled_tasks;
+                INSERT INTO engine.tenancy_tenants (tenant_id, cell_id) VALUES ('ten_a', 'jp1');
+                INSERT INTO engine.tenancy_applications (application_id, tenant_id, environment, api_version, default_data_class)
+                VALUES ('app_a', 'ten_a', 'test', '2026-11-05', 'internal');
+                """);
+        addKey("new", "1 hour");
+        addKey("old", "-1 second");
+    }
+
+    @Test
+    void aWorkerRemovesExpiredKeysAndSaysHowMany(CapturedOutput output) {
+        try (ConfigurableApplicationContext worker = WorkerRole.start(arguments())) {
+            await().atMost(SOON).untilAsserted(() -> assertThat(keys()).containsExactly("new"));
+            await().atMost(SOON).untilAsserted(() -> assertThat(output).contains("Removed 1 expired idempotency keys"));
+        }
+    }
+
+    /** A run that fails, here for a grant that is gone, is logged, and the next one does the work. */
+    @Test
+    void aRunThatFailsIsLoggedAndTheNextOneWorks(CapturedOutput output) throws SQLException {
+        TestDatabase.asAdmin(DATABASE, "REVOKE DELETE ON engine.tenancy_idempotency_keys FROM engine_app");
+        try (ConfigurableApplicationContext worker = WorkerRole.start(arguments())) {
+            await().atMost(SOON).untilAsserted(() -> assertThat(column("consecutive_failures")).containsExactly("1"));
+            assertThat(output).contains("remove-expired-idempotency-keys").contains("permission denied");
+            assertThat(keys()).containsExactly("new", "old");
+
+            TestDatabase.asAdmin(DATABASE, "GRANT DELETE ON engine.tenancy_idempotency_keys TO engine_app");
+            TestDatabase.asAdmin(DATABASE, "UPDATE engine.jobs_scheduled_tasks SET execution_time = now()");
+
+            await().atMost(SOON).untilAsserted(() -> assertThat(keys()).containsExactly("new"));
+        } finally {
+            TestDatabase.asAdmin(DATABASE, "GRANT DELETE ON engine.tenancy_idempotency_keys TO engine_app");
+        }
+    }
+
+    /** A task that the database did not take would never run, and nobody would know: such a worker refuses the start. */
+    @Test
+    void aWorkerWhoseTasksCannotBeKeptIsRefused(CapturedOutput output) throws SQLException {
+        try (Connection migration = TestDatabase.admin(DATABASE); Statement lock = migration.createStatement()) {
+            migration.setAutoCommit(false);
+            lock.execute("LOCK TABLE engine.jobs_scheduled_tasks IN SHARE ROW EXCLUSIVE MODE");
+
+            assertThat(WorkerRole.run(arguments())).isEqualTo(EngineApplication.EXIT_FAILED);
+        }
+        assertThat(output.getErr()).contains("Startup refused: The task remove-expired-idempotency-keys");
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT pid FROM pg_stat_activity WHERE usename = 'engine_app'")).isEmpty();
+    }
+
+    /** What a worker that died was at is taken over by another, once it has been silent for long enough. */
+    @Test
+    void theTaskOfADeadWorkerIsTakenOver() throws SQLException {
+        TestDatabase.asAdmin(DATABASE, """
+                INSERT INTO engine.jobs_scheduled_tasks (task_name, task_instance, execution_time, picked, picked_by, last_heartbeat,
+                    version)
+                VALUES ('remove-expired-idempotency-keys', 'recurring', now() - interval '3 minutes', true, 'gone',
+                    now() - interval '3 minutes', 1)
+                """);
+        try (ConfigurableApplicationContext worker = WorkerRole.start(arguments())) {
+            await().atMost(SOON.multipliedBy(3)).untilAsserted(() -> assertThat(keys()).containsExactly("new"));
+        }
+    }
+
+    /** Blueprint 7.6: a role that may not serve traffic never starts, and the message says why. */
+    @Test
+    void aRoleThatReadsAcrossTenantsIsRefused(CapturedOutput output) throws SQLException {
+        TestDatabase.asAdmin(DATABASE, "GRANT engine_system TO engine_app");
+        try {
+            assertThat(WorkerRole.run(arguments())).isEqualTo(EngineApplication.EXIT_FAILED);
+        } finally {
+            TestDatabase.asAdmin(DATABASE, "REVOKE engine_system FROM engine_app");
+        }
+        assertThat(output.getErr()).contains("Startup refused: engine_app may not serve traffic: it belongs to engine_system");
+        assertThat(keys()).containsExactly("new", "old");
+    }
+
+    /** A worker that is told to stop does so soon, though its task waits for a lock, and leaves no connection behind. */
+    @Test
+    void aWorkerStopsSoonThoughItsTaskWaitsForALock() throws SQLException {
+        try (Connection migration = TestDatabase.admin(DATABASE); Statement lock = migration.createStatement()) {
+            migration.setAutoCommit(false);
+            lock.execute("LOCK TABLE engine.tenancy_idempotency_keys");
+            ConfigurableApplicationContext worker = WorkerRole.start(arguments());
+            await().atMost(SOON).untilAsserted(() -> assertThat(column("picked")).containsExactly("t"));
+
+            long asked = System.nanoTime();
+            worker.close();
+
+            assertThat(Duration.ofNanos(System.nanoTime() - asked)).isLessThan(Duration.ofSeconds(20));
+            assertThat(TestDatabase.firstColumn(DATABASE, "SELECT pid FROM pg_stat_activity WHERE usename = 'engine_app'")).isEmpty();
+        }
+    }
+
+    private static void addKey(String key, String expiresIn) throws SQLException {
+        TestDatabase.asAdmin(DATABASE, """
+                INSERT INTO engine.tenancy_idempotency_keys (tenant_id, application_id, idempotency_key, fingerprint, expires_at)
+                VALUES ('ten_a', 'app_a', '%s', 'f', now() + interval '%s')
+                """.formatted(key, expiresIn));
+    }
+
+    private static List<String> keys() throws SQLException {
+        return TestDatabase.firstColumn(DATABASE, KEYS);
+    }
+
+    private static List<String> column(String name) throws SQLException {
+        return TestDatabase.firstColumn(DATABASE, "SELECT " + name + " FROM engine.jobs_scheduled_tasks");
+    }
+
+    private static String[] arguments() {
+        return new String[] {"--role=worker", "--engine.database.url=" + DATABASE.getJdbcUrl(),
+                "--engine.app.password=" + TestDatabase.APP_PASSWORD};
+    }
+}

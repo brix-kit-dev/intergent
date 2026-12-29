@@ -55,7 +55,7 @@ class IdempotencyKeysTest {
     @Container
     private static final PostgreSQLContainer DATABASE = TestDatabase.container();
 
-    private static IdempotencyKeys keys;
+    private static DatabaseIdempotencyKeys keys;
 
     @BeforeAll
     static void createRolesAndMigrate() throws IOException, InterruptedException {
@@ -79,6 +79,87 @@ class IdempotencyKeysTest {
                        ('app_a2', 'ten_a', 'test', '2026-11-05', 'internal'),
                        ('app_b', 'ten_b', 'test', '2026-11-05', 'internal');
                 """);
+    }
+
+    /**
+     * Point 20: the keys whose day is over go, in every tenant, however many a tenant has, and no other, finished or not.
+     */
+    @Test
+    void expiredKeysAreRemovedInEveryTenant() throws SQLException {
+        int many = 1_001; // One more than a transaction removes.
+        TestDatabase.asAdmin(DATABASE, """
+                INSERT INTO engine.tenancy_idempotency_keys (tenant_id, application_id, idempotency_key, fingerprint, expires_at)
+                SELECT 'ten_a', 'app_a', 'old_' || n, 'f', now() - interval '1 second' FROM generate_series(1, %d) n;
+                INSERT INTO engine.tenancy_idempotency_keys (tenant_id, application_id, idempotency_key, fingerprint, response_status,
+                    response_body, expires_at)
+                VALUES ('ten_a', 'app_a2', 'a_new', 'f', NULL, NULL, now() + interval '1 minute'),
+                       ('ten_b', 'app_b', 'b_old', 'f', 201, '{}', now() - interval '1 day'),
+                       ('ten_b', 'app_b', 'b_new', 'f', 201, '{}', now() + interval '1 minute');
+                """.formatted(many));
+
+        assertThat(keys.removeExpired()).isEqualTo(many + 1);
+
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT idempotency_key FROM engine.tenancy_idempotency_keys ORDER BY 1"))
+                .containsExactly("a_new", "b_new");
+        assertThat(keys.removeExpired()).isZero();
+    }
+
+    /** Point 20: a tenant whose keys cannot be removed keeps no other tenant's, and the run still counts as failed. */
+    @Test
+    void aTenantWhoseKeysCannotBeRemovedStopsNoOther() throws SQLException {
+        TestDatabase.asAdmin(DATABASE, """
+                INSERT INTO engine.tenancy_idempotency_keys (tenant_id, application_id, idempotency_key, fingerprint, expires_at)
+                VALUES ('ten_a', 'app_a', 'a_old', 'f', now() - interval '1 second'),
+                       ('ten_b', 'app_b', 'b_old', 'f', now() - interval '1 second');
+                CREATE FUNCTION engine.refuse() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE ''not this one''; END';
+                CREATE TRIGGER refuse BEFORE DELETE ON engine.tenancy_idempotency_keys
+                    FOR EACH ROW WHEN (OLD.tenant_id = 'ten_a') EXECUTE FUNCTION engine.refuse();
+                """);
+        try {
+            assertThatThrownBy(keys::removeExpired).isInstanceOf(DatabaseException.class)
+                    .hasMessageContaining("1 tenant").hasStackTraceContaining("not this one");
+        } finally {
+            TestDatabase.asAdmin(DATABASE, "DROP FUNCTION engine.refuse CASCADE");
+        }
+
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT idempotency_key FROM engine.tenancy_idempotency_keys"))
+                .containsExactly("a_old");
+    }
+
+    /**
+     * Point 20: a retry that takes an expired key over just as the worker comes keeps it: the worker passes over a key that
+     * is locked, without waiting, and finds its day started again the next time.
+     */
+    @Test
+    void anExpiredKeyThatIsTakenOverMeanwhileStays() throws SQLException {
+        keys.claim(KEY, REQUEST);
+        change("expires_at = now() - interval '1 second'");
+        try (Connection retry = TestDatabase.admin(DATABASE)) {
+            retry.setAutoCommit(false);
+            try (Statement takeOver = retry.createStatement()) {
+                takeOver.executeUpdate("UPDATE engine.tenancy_idempotency_keys SET expires_at = now() + interval '24 hours'");
+            }
+
+            assertThat(keys.removeExpired()).isZero();
+
+            retry.commit();
+        }
+        assertThat(keys.removeExpired()).isZero();
+        assertThat(keys.claim(KEY, REQUEST)).isEqualTo(IN_USE);
+    }
+
+    /** Red line T-5: the system function tells tenants only, and nobody but engine_app may call it. */
+    @Test
+    void theSearchForExpiredKeysTellsTenantsOnly() throws SQLException {
+        assertThat(TestDatabase.firstColumn(DATABASE, """
+                SELECT pg_get_function_result(p.oid) || ' ' || (SELECT string_agg(g.grantee::regrole::text, ',' ORDER BY g.grantee::regrole::text)
+                    FROM aclexplode(p.proacl) g)
+                FROM pg_proc p WHERE p.proname = 'tenancy_find_tenants_with_expired_keys'
+                """)).containsExactly("TABLE(tenant_id text) engine_app,engine_system");
+        assertThat(TestDatabase.firstColumn(DATABASE, """
+                SELECT column_name FROM information_schema.column_privileges
+                WHERE table_name = 'tenancy_idempotency_keys' AND grantee = 'engine_system' ORDER BY 1
+                """)).containsExactly("expires_at", "tenant_id");
     }
 
     private static void change(String assignment) throws SQLException {

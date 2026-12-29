@@ -30,16 +30,21 @@ public final class PgRuntime {
 
     /** With other times, so that a test need not wait as long. */
     static PgPool pool(String url, String appPassword, int size, PgTimes times) {
+        return new PgPool(connections(url, appPassword, size, PgConnections.RUNTIME_ROLE, times), times);
+    }
+
+    /** At most {@code size} connections as engine_app, once it has passed the self-check. The log calls them by this name. */
+    static HikariDataSource connections(String url, String appPassword, int size, String name, PgTimes times) {
         PgSelfCheck.run(url, appPassword);
         HikariConfig config = new HikariConfig();
         config.setDataSource(runtimeConnections(url, appPassword, times));
         config.setMaximumPoolSize(size);
-        config.setPoolName(PgConnections.RUNTIME_ROLE);
+        config.setPoolName(name);
         config.setConnectionTimeout(times.patience().toMillis());
         // A connection that lay idle is asked whether it is alive before it is given out: half the wait is for that, so
         // that a dead one leaves time to give out another.
         config.setValidationTimeout(times.patience().toMillis() / 2);
-        return new PgPool(new HikariDataSource(config), times);
+        return new HikariDataSource(config);
     }
 
     /**

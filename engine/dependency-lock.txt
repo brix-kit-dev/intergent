@@ -80,6 +80,7 @@ ba6d68eeab3a1cc13a77a8ade2197ff9a32aa1cffeac72847d49badd82e1b9ce  com/fasterxml/
 57fe22dec659de0655357fad0582ef7c8b2fe5a8906a6f1ff1bcbbd1e4554846  com/fasterxml/jackson/jackson-bom/2.21.5/jackson-bom-2.21.5.pom
 631d736d529d19bfa25054d8b9a44264587bd8d2449ae8ac18c71f0ef2d2f244  com/fasterxml/jackson/jackson-bom/2.22.0/jackson-bom-2.22.0.pom
 b366aa5fd26958e2308a4807e5d42b14706b001b3ccbf138e31b8698dc0ac0ec  com/fasterxml/jackson/jackson-bom/2.22.1/jackson-bom-2.22.1.pom
+0c71e3304202a1740a36b861152a99f24594b663273dfb1c6cfae960de823711  com/fasterxml/jackson/jackson-bom/2.23.0/jackson-bom-2.23.0.pom
 c1b0a13d8cfe63b40b0fae8458b99463169ed0c60f7fc963ef3f05257150cbe8  com/fasterxml/jackson/jackson-parent/2.11/jackson-parent-2.11.pom
 3e1fe340a00f269c7d77388938f6ff0060feb1d3d2b766ab84c7fbd3f7174cc2  com/fasterxml/jackson/jackson-parent/2.14-rc2/jackson-parent-2.14-rc2.pom
 aee6de4a97283b040e43f4dad575e7b74796cd984d89276f7ec7567380c8a29d  com/fasterxml/jackson/jackson-parent/2.17/jackson-parent-2.17.pom
@@ -88,6 +89,7 @@ d0822fac1a0226844b8ad445c920c49a4f619169d09b1010a7dfeed19910998c  com/fasterxml/
 6cd934b4d15d7f3ee138d97b23ccb8062a9de42257ed87a556cee4d4dbef5b1a  com/fasterxml/jackson/jackson-parent/2.19/jackson-parent-2.19.pom
 3851df627faeb46887b956104630b74a8bbb5f7de22e974cf15982e20e0373de  com/fasterxml/jackson/jackson-parent/2.21/jackson-parent-2.21.pom
 7d45a7efb69df207bed7cc54b87a0bb012f10952c095570a273b49485da0d129  com/fasterxml/jackson/jackson-parent/2.22/jackson-parent-2.22.pom
+d76a8ea1b84a07ec38cad9a7f040984535e5cda96c78143c4b572a181e7d8862  com/fasterxml/jackson/jackson-parent/2.23/jackson-parent-2.23.pom
 6f45bbe434458d2ad1f5ea16c6abf67e7abea374b2c9ae5689cf4dd27c16c8b9  com/fasterxml/jackson/module/jackson-module-kotlin/2.21.5/jackson-module-kotlin-2.21.5.jar
 2188127f8f78dffdcaf64da959dd551e4b10785acc147ef33ecf14a679f0a78c  com/fasterxml/jackson/module/jackson-module-kotlin/2.21.5/jackson-module-kotlin-2.21.5.pom
 381838b5f1e9fa99c82756abebc0ccd20bc7d93750117ce9d16c4a750e1e66c5  com/fasterxml/jackson/module/jackson-modules-java8/2.21.5/jackson-modules-java8-2.21.5.pom
@@ -101,6 +103,7 @@ db0b9a526a9e303c63ba9b5849689c61fb389247fa7231054b90e0bf00b4311e  com/fasterxml/
 141e38f072e7bd87406863c744637a63d25fe63a98c103d39b835e74fcc16e9d  com/fasterxml/oss-parent/74/oss-parent-74.pom
 fcbbf1c18c9047e6917d384f2064e21b42a58fc85fb0523a9e2e015eff7c619d  com/fasterxml/oss-parent/75/oss-parent-75.pom
 9206b7dd67fb138036576c3dfca947a2a8f3e2c4d2d9c1f2d1dea519b3a4dae1  com/fasterxml/oss-parent/79/oss-parent-79.pom
+60d146cc543ea96e3df6eb544527365d7a9e6fba1c93307192c19c8ebd46b1a7  com/fasterxml/oss-parent/81/oss-parent-81.pom
 ca70c90a5d1ce1511880ce9c93d4ad22108f61111d3daf91eb52762b571bd179  com/github/ben-manes/caffeine/caffeine/3.2.3/caffeine-3.2.3.jar
 9f704f9083797b4f7d0c1d5c855d34cd268d544cf06b4283d5ce4288acfc9ee0  com/github/ben-manes/caffeine/caffeine/3.2.3/caffeine-3.2.3.pom
 b13b074bf04578a39100417087446648a079e2d626cd841f9794e34e68a6e8ec  com/github/curious-odd-man/rgxgen/1.4/rgxgen-1.4.jar
@@ -138,6 +141,9 @@ f5c0d834f80680205626dcbea7d8bd79076022401e65784b70e5b06700ba54a9  com/github/jav
 fc3029f24624e98bd60b5a4699210f3f560a394893429cd06ccad844e8f8d415  com/github/jknack/handlebars/4.3.1/handlebars-4.3.1.pom
 5a11fc657e997d6dad26c3a295135a583447aa4a0fa01f424a3d98e137191d30  com/github/joschi/jackson/jackson-datatype-threetenbp/2.18.2/jackson-datatype-threetenbp-2.18.2.jar
 d0f9a7625b6433767084567b5f7d7432abee647c17fdbfd6c45cb1e3362f45c5  com/github/joschi/jackson/jackson-datatype-threetenbp/2.18.2/jackson-datatype-threetenbp-2.18.2.pom
+d33019ba3fc034449f7fcff5bd54a668f42d6aa893e2ab5936b2799467527987  com/github/kagkarlsson/db-scheduler-parent/17.3.0/db-scheduler-parent-17.3.0.pom
+6f23b058c180545e9596d0df1bfbab9d780292170de90b81a923b79a470456d5  com/github/kagkarlsson/db-scheduler/17.3.0/db-scheduler-17.3.0.jar
+c5159b6cc13d6dc7b9a781e2591155df47082f50a8155d805f2ff82ede032232  com/github/kagkarlsson/db-scheduler/17.3.0/db-scheduler-17.3.0.pom
 8f8ce233c335e08e113a3f9579de1046fb19927e82468b1bbebcd6cba8760b81  com/github/mifmif/generex/1.0.2/generex-1.0.2.jar
 47640994fcd4e3a1194adb27d2cfe4110208eea942c204834d96a294256de614  com/github/mifmif/generex/1.0.2/generex-1.0.2.pom
 a88e0edc7e30b49de928fbc34d967a72d059861805549d136604e2d7c178562b  com/github/victools/jsonschema-generator-bom/4.38.0/jsonschema-generator-bom-4.38.0.pom
@@ -262,6 +268,7 @@ a24475f6ccfe1cc7a4fe9e34e05ce687b0ce0c6e8cb781e0eced3b186482c61e  dk/brics/autom
 3757b7eb4573d9ae04dfb562a8f6bd5aab4a65b883df544a4f36094d7cfe23bf  dk/brics/automaton/automaton/1.11-8/automaton-1.11-8.pom
 58cc1c0c0e6dc3aa28a6b8f6c8cc1cbdbdc47843cfba282d07f694c2b1af4f8b  io/grpc/grpc-bom/1.83.1/grpc-bom-1.83.1.pom
 fe5cf39403f24296f899f014b25196a670bd8f62ff1c8761782d50c1c4e2b4cc  io/micrometer/micrometer-bom/1.17.1/micrometer-bom-1.17.1.pom
+34c57536c851cc435911f3505467c65c12ba19878102c8be68b578d18948b7a5  io/micrometer/micrometer-bom/1.17.2/micrometer-bom-1.17.2.pom
 cd1ad64a94650a2ed3988a4ab48c9a7fad40c4986a81e328194dd757b5170273  io/micrometer/micrometer-commons/1.16.7/micrometer-commons-1.16.7.jar
 dcae888435f6938ea96c7fa748e59b0590c776ecd8c92d2fdaf6e0be461d504c  io/micrometer/micrometer-commons/1.16.7/micrometer-commons-1.16.7.pom
 f2cee6ef046e72eec8128474c7f58c6217173b45ae373c30de0289f2a56ab0fd  io/micrometer/micrometer-commons/1.17.1/micrometer-commons-1.17.1.jar
@@ -349,6 +356,7 @@ b8711d130ab24a33de7f9c5fe38161d797bb3e8af7cacaa78a15e190440e97b0  io/swagger/swa
 f292bf9f9524509962817a659e02fd123914127753dccf86537a7ab4798d923e  io/swagger/swagger-project/1.6.16/swagger-project-1.6.16.pom
 a026b36dbdcee2c3ade9d35aef1f644d97477065fac54333f23867db0bac6e67  io/zipkin/brave/brave-bom/6.3.1/brave-bom-6.3.1.pom
 9ded09773b9bfded5117c2d92b7db3356b3f89c0173948e02bbdbb9d0a7e0dc9  io/zipkin/reporter2/zipkin-reporter-bom/3.5.3/zipkin-reporter-bom-3.5.3.pom
+2e6979ff343182ffe10f30160edba59f0e2a9e164339668bca7eb154e37fe2ed  io/zonky/test/postgres/embedded-postgres-binaries-bom/18.6.0/embedded-postgres-binaries-bom-18.6.0.pom
 a187a939103aef5849a7af84bd7e27be2d120c410af291437375ffe061f4f09d  jakarta/activation/jakarta.activation-api/1.2.2/jakarta.activation-api-1.2.2.jar
 5e50fe938068471f504a7efc4071823425b520eabc6f80c72d935ebd54683091  jakarta/activation/jakarta.activation-api/1.2.2/jakarta.activation-api-1.2.2.pom
 c9db52100ce6c8aac95cc39075f95720d2e561b11f8051b81c121ad4effd7004  jakarta/activation/jakarta.activation-api/2.1.4/jakarta.activation-api-2.1.4.jar
@@ -717,6 +725,7 @@ cd14aaa869991f82021c585d570d31ff342bcba58bb44233b70193771b96487b  org/junit/juni
 b163c1cfc8fc1fd58b457a00d586c04c46e986d75904e9ca54c03a97d65b496c  org/junit/junit-bom/5.9.1/junit-bom-5.9.1.pom
 4d0329cd9e72f2420e5ca15724cbfe6ffa6e5fd2888361516271190fdc342ed7  org/junit/junit-bom/5.9.3/junit-bom-5.9.3.pom
 a655b6a5dc00d1bebc91fb2b15c0c7e8aeac9d6bdcf879595505370e27530287  org/junit/junit-bom/6.0.3/junit-bom-6.0.3.pom
+a9000043610a3e90c852e779a6b1a8eb724a9f312cf5f7ddd57862b010c65dc8  org/junit/junit-bom/6.1.3/junit-bom-6.1.3.pom
 d655d7e6f0c7ae07f10a2f3bbaaebb6d30e9b26204a068ad9e9b3950aa28792c  org/junit/jupiter/junit-jupiter-api/6.0.3/junit-jupiter-api-6.0.3.jar
 766c80fb318e1600ebf6c9a921de801887b1548aa282d6ad69188b7608d56d47  org/junit/jupiter/junit-jupiter-api/6.0.3/junit-jupiter-api-6.0.3.pom
 1e2fab61ad27ea08fc7c70dd9677cf8c6d1ae5434d42dcfdd633b12c7e7c04d0  org/junit/jupiter/junit-jupiter-engine/6.0.3/junit-jupiter-engine-6.0.3.jar
@@ -739,6 +748,7 @@ dccf2c1fa0a977c53ad094ad859bfdddd524d97594b76307ad787de71985757f  org/junit/plat
 4d39e03f2093776f4193071c8cdf198136b96166c7b43b5e37e7d6156b9d98ed  org/junit/platform/junit-platform-launcher/6.0.3/junit-platform-launcher-6.0.3.pom
 d8531a746c988f7f68ed5f188cdea945006aea993ec5df9e524e0d27d61491da  org/mockito/mockito-bom/4.11.0/mockito-bom-4.11.0.pom
 0af961e05dbd5d694ca59c7c99f37246527fe500e99293de65be3330438fd195  org/mockito/mockito-bom/5.23.0/mockito-bom-5.23.0.pom
+69d46a47d89b4897cda8d2238db2caa777f0eb27f9a86333d78658d6234c6fd0  org/mockito/mockito-bom/5.24.0/mockito-bom-5.24.0.pom
 ae295bebd5d11fab97ab297815dc7617188b86003cbce3dfd5c0d5c3a6cc4a0c  org/mockito/mockito-core/5.23.0/mockito-core-5.23.0.jar
 c02e2900b9277adbfe12756d7d0b9472e6b9e5972ae1f28d19a41aa6513777e3  org/mockito/mockito-core/5.23.0/mockito-core-5.23.0.pom
 65938526fdc311bb3a1c0015eb1c8a0be81515aa998f22b9f4e92f1b668e4f63  org/mockito/mockito-junit-jupiter/5.23.0/mockito-junit-jupiter-5.23.0.jar
@@ -915,3 +925,4 @@ d05c1f9f436866306d26b8f482ce49507d2a5f5e0816e3a07f35096b9f83e1ba  tools/jackson/
 936e8997b549de56212543c2abf9e91fba0946be514afa956d714c2dc29ea2c8  tools/jackson/core/jackson-databind/3.1.5/jackson-databind-3.1.5.pom
 0313762c0c54afaf85b4c0f86165814ccbe7d4e70b3e13ae34bd1517708eceb9  tools/jackson/jackson-base/3.1.5/jackson-base-3.1.5.pom
 14fdbdcbb6a6023cadbffaadc878d66c5cf94f51c8162b9ffefc257e742412f4  tools/jackson/jackson-bom/3.1.5/jackson-bom-3.1.5.pom
+2b9878a22e7e8b60d5ee2ea8d3260b63992face0dc0ccfb54717a62a662155a4  tools/jackson/jackson-bom/3.3.0/jackson-bom-3.3.0.pom
