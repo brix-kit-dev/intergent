@@ -10,6 +10,7 @@ import aie.modules.knowledge.api.Documents;
 import aie.modules.knowledge.api.Documents.Content;
 import aie.modules.knowledge.api.Documents.Document;
 import aie.modules.knowledge.api.Documents.Pushed;
+import aie.modules.knowledge.api.PageReader;
 import aie.modules.knowledge.api.Retrieval;
 import aie.modules.knowledge.api.Retrieval.Passage;
 import jakarta.servlet.http.HttpServletRequest;
@@ -44,12 +45,14 @@ class KnowledgeController implements KnowledgeApi {
 
     private final Documents documents;
     private final Retrieval retrieval;
+    private final PageReader pages;
     private final SentMessagesFilter sent;
     private final HttpServletRequest request;
 
-    KnowledgeController(Documents documents, Retrieval retrieval, SentMessagesFilter sent, HttpServletRequest request) {
+    KnowledgeController(Documents documents, Retrieval retrieval, PageReader pages, SentMessagesFilter sent, HttpServletRequest request) {
         this.documents = documents;
         this.retrieval = retrieval;
+        this.pages = pages;
         this.sent = sent;
         this.request = request;
     }
@@ -59,7 +62,7 @@ class KnowledgeController implements KnowledgeApi {
     public ResponseEntity<aie.http.api.model.Document> putDocument(String externalId, PutDocumentRequest body,
             @Nullable String engineVersion, @Nullable String traceparent, @Nullable String onBehalfOf) {
         String id = externalId(externalId);
-        Content content = new Content(title(body.getTitle()), text(body.getContent()), url(body.getUrl()),
+        Content content = new Content(title(body.getTitle()), text(body.getContent(), body.getFormat()), url(body.getUrl()),
                 SessionRequests.locale(body.getLocale()), dataClass(body.getDataClass()), acl(body.getAcl()));
         sent.hold(request, content.text());
         return switch (documents.push(caller(), id, content)) {
@@ -146,11 +149,20 @@ class KnowledgeController implements KnowledgeApi {
         return withoutNul("title", title);
     }
 
-    private static String text(@Nullable String content) {
+    /** Text and Markdown as they came, and of a page its text. */
+    private String text(@Nullable String content, PutDocumentRequest.@Nullable FormatEnum format) {
         if (content == null || content.isBlank()) {
             throw refused("content must have at least 1 character, and not spaces alone");
         }
-        return withoutNul("content", content);
+        String text = withoutNul("content", content);
+        if (format != PutDocumentRequest.FormatEnum.HTML) {
+            return text;
+        }
+        String read = pages.read(text);
+        if (read.isEmpty()) {
+            throw refused("content is a page without text, as one that a script fills in the browser. Push what it shows");
+        }
+        return read;
     }
 
     private static String withoutNul(String field, String value) {

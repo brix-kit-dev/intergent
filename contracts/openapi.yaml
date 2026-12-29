@@ -1992,8 +1992,17 @@ components:
           maxLength: 300
         content:
           type: string
-          description: The document's whole text, as plain text. The request may be at most 1 MiB.
+          description: The whole document, in the format that `format` names. The request may be at most 1 MiB.
           minLength: 1
+        format:
+          type: string
+          description: |
+            What `content` is written in. `text` and `markdown` are kept as they are, comments included. Of `html`, a page or a part
+            of one, the engine keeps what someone who opens it reads: of a page that marks its `<main>` part that alone, with its
+            headings, lists and tables as text and the `alt` texts of its pictures, and never its scripts, styles, menus, buttons
+            and hidden parts. A page that says nothing until its scripts run is refused.
+          enum: [text, markdown, html]
+          default: text
         url:
           type: string
           description: Where people can read the document, as an http or https address. A citation links to it.

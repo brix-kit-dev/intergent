@@ -91,6 +91,39 @@ class KnowledgeControllerTest {
         assertThat(TestApi.DOCUMENTS.calls).isEmpty();
     }
 
+    /** Point 150: what is kept, searched and quoted is what a page says, and not how it is written. */
+    @Test
+    void ofAPageItsTextIsKept() throws Exception {
+        HttpResponse<String> response = send("PUT", FAQ, """
+                {"title":"営業時間","format":"html","content":"<nav>メニュー</nav><main><h1>営業時間</h1><p>10時から<b>19時</b>です。</p><script>a()</script></main>"}
+                """);
+
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(202);
+        assertThat(TestApi.DOCUMENTS.pushed.text()).isEqualTo("# 営業時間\n\n10時から19時です。");
+    }
+
+    /** Neither is taken for a page: a manual may well tell of tags. */
+    @ParameterizedTest
+    @ValueSource(strings = {"", ",\"format\":\"text\"", ",\"format\":\"markdown\"", ",\"format\":null"})
+    void textAndMarkdownAreKeptAsTheyCame(String format) throws Exception {
+        HttpResponse<String> response = send("PUT", FAQ, """
+                {"title":"Tags","content":"## Bold\\n<b>x</b> &amp; <!-- so -->"%s}""".formatted(format));
+
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(202);
+        assertThat(TestApi.DOCUMENTS.pushed.text()).isEqualTo("## Bold\n<b>x</b> &amp; <!-- so -->");
+    }
+
+    @Test
+    void aPageWithoutTextAndAnotherFormatAreRefused() throws Exception {
+        refused("""
+                {"title":"Shop","format":"html","content":"<div id=app></div><script src=app.js></script>"}""",
+                "content is a page without text, as one that a script fills in the browser. Push what it shows");
+        refused("""
+                {"title":"Shop","format":"pdf","content":"%PDF-1.7"}""", "format must be one of: text, markdown, html");
+        refused("""
+                {"title":"Shop","format":"html","content":" "}""", CONTENT_RULE);
+    }
+
     @Test
     void aPushedDocumentIsKeptAsItCameAndCanBeRead() throws Exception {
         HttpResponse<String> response = send("PUT", FAQ, """
@@ -188,7 +221,7 @@ class KnowledgeControllerTest {
         refused("{\"title\":\"t\",\"content\":\"c\",\"acl\":[null]}", "acl must be [\"public\"]");
         refused("{\"title\":\"t\",\"content\":\"c\",\"data_class\":\"secret\"}",
                 "data_class must be one of: public, internal, personal, sensitive");
-        refused("{\"title\":\"t\",\"content\":\"c\",\"format\":\"html\"}", "format is not a field of this request");
+        refused("{\"title\":\"t\",\"content\":\"c\",\"version\":2}", "version is not a field of this request");
     }
 
     /** A citation shows the address as a link in a visitor's browser, so nothing but a web page's may come in. */

@@ -280,6 +280,7 @@ af6167ebad3cf1c2eef590a5e567d5342245b8aa2b0ded93ca04fffc466225cc  io/micrometer/
 34fd5628eda9c82d41842f5b11e7cc5a9503cbf44fe73f50ce84eab9b050242c  io/micrometer/micrometer-tracing-bom/1.7.1/micrometer-tracing-bom-1.7.1.pom
 4b1eac8791c931a33d9e2fb8c083432552cf87469db419b7d2434178e34f070c  io/netty/netty-bom/4.2.12.Final/netty-bom-4.2.12.Final.pom
 0951aa35bdcbf6dbc87af75a67e9af43c01687ed571f77c2e9195417c3afe969  io/netty/netty-bom/4.2.17.Final/netty-bom-4.2.17.Final.pom
+78cd415dcfdcd550d781c64c9a03b73ec73dc34ca65fb9e567b6b84e4dfe41a3  io/netty/netty-bom/4.2.19.Final/netty-bom-4.2.19.Final.pom
 d58143928c049233653e6bf1282ff8a767ebdd5e6a82b3f336158c30e40b431d  io/opentelemetry/opentelemetry-api/1.62.0/opentelemetry-api-1.62.0.jar
 6d69339f6ac9afe87be1e018597bf088b9fe53194de7bd30c69a4d905954004a  io/opentelemetry/opentelemetry-api/1.62.0/opentelemetry-api-1.62.0.pom
 44fcba73912b950d3ec88129e38e03c181b975f5b5ee73d7bab7866a4b376c50  io/opentelemetry/opentelemetry-bom/1.49.0/opentelemetry-bom-1.49.0.pom
@@ -704,6 +705,8 @@ d2b8b9d649cbdbcfb21e91cb53b4da46dd34d22d757a8f88c1d1650030f820eb  org/jetbrains/
 faf0c6538e53ddc0499a63664d8e763c216580b2e18e722ccbdf1b431a6afe26  org/jetbrains/kotlinx/kotlinx-coroutines-bom/1.10.2/kotlinx-coroutines-bom-1.10.2.pom
 3be221b6da86dcda51cac6c4b2404b89e95ab09cc8d06a05689be2ef36735dec  org/jetbrains/kotlinx/kotlinx-serialization-bom/1.11.0/kotlinx-serialization-bom-1.11.0.pom
 bebdffd7ef2143f5562c18287868a6c8d156ea71a39a1a0b23d9dfcd154097ea  org/jooq/jooq-bom/3.21.7/jooq-bom-3.21.7.pom
+fabbb4aaf7fb5340aed0613826ecd110427999d765d8e0367cedde2950d7097c  org/jsoup/jsoup/1.24.1/jsoup-1.24.1.jar
+387f01e1aae255a30fecae1b8377ec58a9e3bdc60008bfe934137101a4c95225  org/jsoup/jsoup/1.24.1/jsoup-1.24.1.pom
 1fad6e6be7557781e4d33729d49ae1cdc8fdda6fe477bb0cc68ce351eafdfbab  org/jspecify/jspecify/1.0.0/jspecify-1.0.0.jar
 cdab929a3b95211f43d2090c5e2d0dfe8465960e378bc32b35841dab324433a6  org/jspecify/jspecify/1.0.0/jspecify-1.0.0.pom
 070d75f261fe4c5b8202508366715f7f2d4660f88c8ef7e6d3575e48c9683b66  org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar

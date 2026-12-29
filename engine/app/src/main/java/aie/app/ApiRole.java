@@ -1,5 +1,6 @@
 package aie.app;
 
+import aie.adapters.pagetext.PageText;
 import aie.adapters.secretsenv.EnvironmentSecrets;
 import aie.adapters.storepg.PgJobs;
 import aie.adapters.storepg.PgSearch;
@@ -54,6 +55,7 @@ import aie.modules.conversation.internal.DatabaseMessages;
 import aie.modules.conversation.internal.GeneratingAnswers;
 import aie.modules.conversation.internal.LocalEventSignals;
 import aie.modules.knowledge.api.Documents;
+import aie.modules.knowledge.api.PageReader;
 import aie.modules.knowledge.api.Retrieval;
 import aie.modules.knowledge.internal.DatabaseDocuments;
 import aie.modules.knowledge.internal.IndexRetrieval;
@@ -212,6 +214,7 @@ class ApiRole {
                 // A document that no model which answers may read could never be used, so it is refused as it comes.
                 DataClass ceiling = gateway.ceiling(Answers.TASK);
                 context.registerBean(Documents.class, () -> new DatabaseDocuments(database, jobs, applications, ceiling));
+                context.registerBean(PageReader.class, () -> PageText::of);
                 context.registerBean(Retrieval.class, () -> new IndexRetrieval(database, applications,
                         new PgSearch(database), new PgVectors(database), embeddings, ceiling));
                 EventSignals signals = new LocalEventSignals();

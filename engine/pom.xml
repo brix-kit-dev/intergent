@@ -34,6 +34,7 @@
         <jtokkit.version>1.1.0</jtokkit.version>
         <db-scheduler.version>17.3.0</db-scheduler.version>
         <lucene.version>10.6.1</lucene.version>
+        <jsoup.version>1.24.1</jsoup.version>
 
         <maven-clean-plugin.version>3.5.0</maven-clean-plugin.version>
         <maven-resources-plugin.version>3.5.0</maven-resources-plugin.version>
@@ -92,6 +93,11 @@
                 <version>${lucene.version}</version>
             </dependency>
             <dependency>
+                <groupId>org.jsoup</groupId>
+                <artifactId>jsoup</artifactId>
+                <version>${jsoup.version}</version>
+            </dependency>
+            <dependency>
                 <groupId>aie</groupId>
                 <artifactId>engine-ports</artifactId>
                 <version>${project.version}</version>
@@ -140,6 +146,11 @@
             <dependency>
                 <groupId>aie</groupId>
                 <artifactId>engine-adapter-model-tokens</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>aie</groupId>
+                <artifactId>engine-adapter-page-text</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

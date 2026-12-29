@@ -1,5 +1,6 @@
 package aie.app;
 
+import aie.adapters.pagetext.PageText;
 import aie.adapters.telemetryotel.OtelTelemetry;
 import aie.core.gateway.api.Gateway;
 import aie.core.gateway.api.ModelKeyChecks;
@@ -38,6 +39,7 @@ import aie.modules.conversation.api.Conversations;
 import aie.modules.conversation.api.EventSignals;
 import aie.modules.conversation.api.Messages;
 import aie.modules.knowledge.api.Documents;
+import aie.modules.knowledge.api.PageReader;
 import aie.modules.knowledge.api.Retrieval;
 import aie.ports.DatabaseBusyException;
 import aie.ports.DatabasePort;
@@ -720,6 +722,7 @@ final class TestApi {
             context.registerBean(ModelChoices.class, () -> MODEL_CHOICES);
             context.registerBean(ModelOffers.class, () -> MODEL_OFFERS);
             context.registerBean(Documents.class, () -> DOCUMENTS);
+            context.registerBean(PageReader.class, () -> PageText::of);
             context.registerBean(Jobs.class, () -> JOBS);
             context.registerBean(Retrieval.class, () -> RETRIEVAL);
             context.registerBean(StreamLimit.class, () -> streams);

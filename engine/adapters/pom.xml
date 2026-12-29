@@ -19,6 +19,7 @@
         <module>model-fake</module>
         <module>model-openai</module>
         <module>model-tokens</module>
+        <module>page-text</module>
         <module>moderation-rules</module>
         <module>redaction-rules</module>
         <module>secrets-env</module>
