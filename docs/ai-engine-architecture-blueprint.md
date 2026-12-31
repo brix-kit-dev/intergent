@@ -1,8 +1,8 @@
 # Intergent AI 引擎架构设计蓝图
 
-> **版本**: v1.7（已冻结）
-> **日期**: 2026-12-30
-> **状态**: 已冻结。Q-1 到 Q-5 已全部确认，所有单向门都已定下。单向门和红线的变更按 17.3 走 ADR，从 v0.4 到 v1.0 的每一点改动见提交历史。v1.1 的改动见 [ADR-0001](adr/0001-internal-error-code.md)，v1.2 的改动见 [ADR-0002](adr/0002-tenant-model-keys.md)，v1.3 的改动见 [ADR-0003](adr/0003-busy-database.md)，v1.4 的改动见 [ADR-0004](adr/0004-same-answer-for-a-retry.md)，v1.5 的改动见 [ADR-0005](adr/0005-stricter-rules-before-release.md)，v1.6 的改动见 [ADR-0006](adr/0006-knowledge-rules.md)，v1.7 的改动见它的“补充”一节
+> **版本**: v1.8（已冻结）
+> **日期**: 2026-12-31
+> **状态**: 已冻结。Q-1 到 Q-5 已全部确认，所有单向门都已定下。单向门和红线的变更按 17.3 走 ADR，从 v0.4 到 v1.0 的每一点改动见提交历史。v1.1 的改动见 [ADR-0001](adr/0001-internal-error-code.md)，v1.2 的改动见 [ADR-0002](adr/0002-tenant-model-keys.md)，v1.3 的改动见 [ADR-0003](adr/0003-busy-database.md)，v1.4 的改动见 [ADR-0004](adr/0004-same-answer-for-a-retry.md)，v1.5 的改动见 [ADR-0005](adr/0005-stricter-rules-before-release.md)，v1.6 的改动见 [ADR-0006](adr/0006-knowledge-rules.md)，v1.7 的改动见它的“补充”一节，v1.8 的改动见 [ADR-0007](adr/0007-general-knowledge-base.md)
 > **权限**: 本文件不授权任何代码改动、远端操作或部署
 > **关联**: [AI 产品平台技术方案](ai-product-platform-technical-plan.md)（为什么做、做什么）、[AI 客服方案](ai-customer-service-module-development-guide.md)（第一个产品）。这两份还没有放进本仓库
 
@@ -109,10 +109,12 @@
 | 模型密钥 | 租户在模型厂商开的 API 密钥。放在应用上，只用在区域包让收的部署上（8.3）。和引擎发给宿主的 API 密钥是两回事 |
 | 端口 | 引擎内部的能力契约，如 `ModelPort` |
 | 适配器 | 端口的实现，如 Claude 适配器 |
-| 任务 | 业务对模型的需求，如 `customer_chat`。业务代码只说任务，不说模型 |
+| 任务 | 业务对模型的需求，如 `assistant_chat`。业务代码只说任务，不说模型 |
+| 助手 | 应用里的一个客服或问答角色，由宿主设：名字、说明、查哪些库、谁能用 |
+| 库 | 应用里的一组文档，有自己的号。一个应用可以有几个 |
 | 数据等级 | `public`、`internal`、`personal`、`sensitive` |
 | 有效等级 | 一次模型调用实际适用的数据等级，见 7.3 |
-| 系统路径 | 知道租户之前或跨租户的少数路径，只负责找到租户，见 7.6 |
+| 系统路径 | 知道租户之前或跨租户的少数路径，只负责找到租户，例外只有一个，见 7.6 |
 | 宿主动作 | 宿主声明的、引擎可以回调的能力，如查订单 |
 
 ### 2.2 约束清单
@@ -127,7 +129,7 @@
 | **C-6** | 写入可安全重试 | 有副作用的接口支持幂等键 |
 | **C-7** | 数据等级只升不降 | 请求可以提高等级，不能低于应用的默认等级。内容等级更高时按内容算，见 7.3 |
 | **C-8** | 区域差异只在区域包 | 代码里没有地区判断 |
-| **C-9** | 一个镜像，多种角色 | `api`、`worker`、`migrate`、`admin` 靠启动参数区分 |
+| **C-9** | 一个镜像，多种角色 | `api`、`worker`、`migrate`、`admin` 靠启动参数区分。解析文件另用一个容器，直接用 Apache Tika 的现成镜像，里面没有引擎的代码（ADR-0007） |
 | **C-10** | 计算无状态 | 状态都在数据库、缓存、文件存储里，实例可以随时替换 |
 | **C-11** | 外部调用必有超时 | 模型、宿主、存储，一律有超时 |
 | **C-12** | 单元之间无运行时连接 | 只有代码发布单向流动 |
@@ -148,8 +150,7 @@ flowchart LR
         ANY["任意自研系统"]
     end
     subgraph products["产品层"]
-        CS["AI 客服"]
-        KB["企业知识库"]
+        CS["助手<br/>AI 客服、员工问答"]
         TR["文档翻译 / 医疗翻译"]
     end
     ENG["AI 引擎<br/>独立部署"]
@@ -162,7 +163,6 @@ flowchart LR
     BX -->|"AiCapability"| TR
     ANY -->|"REST / SDK"| ENG
     CS --> ENG
-    KB --> ENG
     TR --> ENG
     ENG -->|"宿主动作回调"| hosts
     ENG --> M1
@@ -174,7 +174,7 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    L6["产品层<br/>AI 客服 / 知识库 / 翻译 / 医疗"]
+    L6["产品层<br/>助手（客服、员工问答）/ 翻译 / 医疗"]
     L5["接入层<br/>SDK / 聊天组件 / 连接器 / MCP"]
     L4["接口层<br/>REST / SSE / 鉴权 / 限流"]
     L3["能力模块<br/>conversation / knowledge / document / action"]
@@ -217,6 +217,7 @@ flowchart TB
         DB[("PostgreSQL 或金仓<br/>业务表 / 向量 / 作业 / Outbox")]
         RD[("Redis 协议<br/>限流 / 缓存")]
         OB[("S3 接口<br/>文件")]
+        TK["解析容器 Tika<br/>不能上网，没有密钥"]
         PY["Python 附加容器（可选）<br/>本地 OCR / 语音"]
     end
     MODEL["模型服务"]
@@ -227,6 +228,7 @@ flowchart TB
     API --> OB
     WK --> DB
     WK --> OB
+    WK --> TK
     WK --> PY
     API --> MODEL
     WK --> MODEL
@@ -235,7 +237,7 @@ flowchart TB
     EG["出站代理"] --> HOST
 ```
 
-Dev 阶段的依赖只有一个镜像、一个数据库、一个 Redis、一个文件存储和一个出站代理，本地开发可以再减掉 Redis 和代理。
+Dev 阶段的依赖只有一个镜像、一个数据库、一个 Redis、一个文件存储、一个出站代理和一个解析文件的容器，本地开发可以再减掉 Redis 和代理。
 
 ### 3.4 仓库结构
 
@@ -288,9 +290,10 @@ deploy/            镜像、Compose、Helm、ECS 配置
 | --- | --- | --- | --- |
 | `ModelPort` | 文本和视觉生成，含流式和工具调用 | Anthropic、Google、OpenAI 兼容、模拟模型 | 任何新厂商 |
 | `EmbeddingPort` | 文本转向量 | voyage、OpenAI 兼容 | 本地 BGE-M3 |
-| `RerankPort` | 重排序 | 空实现或 voyage | 本地模型 |
+| `RerankPort` | 重排序 | 空实现；已接的模型厂商的小模型，考分够好才打开 | 本地模型、专门的厂商 |
 | `SpeechPort` | 语音转写 | 暂不实现 | Scribe、Chirp、国产服务 |
-| `OcrPort` | 文档识别和版面解析 | 视觉模型 | Python 附加容器 |
+| `ParserPort` | 把文件变成文字、标题、表格和页码，把页面画成图；扫描件先在这里认字（9.2） | Apache Tika 加 Tesseract，单独的容器 | Docling |
+| `OcrPort` | 用模型认扫描件里的字，只认数据等级是 `public` 的，考过更准才打开（9.2） | 视觉模型 | Python 附加容器 |
 | `DatabasePort` | 事务、租户上下文、SQL 执行 | PostgreSQL，`JdbcClient` | 金仓、其他 PostgreSQL 系产品 |
 | `VectorStorePort` | 向量写入和检索 | pgvector | 金仓向量、Milvus、Qdrant |
 | `SearchPort` | 全文检索 | 数据库全文索引 | OpenSearch |
@@ -327,10 +330,10 @@ deploy/            镜像、Compose、Helm、ECS 配置
 | `trust` | L2 | 入站出站检查、策略、审计 | 审计记录 | 做 |
 | `jobs` | L2 | 作业调度 | 作业 | 做 |
 | `events` | L2 | Outbox 和 Webhook | Outbox、回调配置 | 做 |
-| `conversation` | L3 | 会话、流式回答、流程执行 | 会话、消息 | 做 |
-| `knowledge` | L3 | 入库、检索、引用 | 文档、片段、向量 | 做 |
+| `conversation` | L3 | 会话、流式回答、流程执行、助手 | 会话、消息、助手、好评差评 | 做 |
+| `knowledge` | L3 | 入库、检索、引用 | 库、文档、上传的文件、片段、向量 | 做 |
 | `action` | L3 | 宿主动作的注册和调用 | 动作声明 | 只读动作 |
-| `document` | L3 | 解析、翻译流水线 | 文档作业结果 | 后续 |
+| `document` | L3 | 解析、翻译流水线 | 文档作业结果 | 解析在 M4.5 做，翻译后续 |
 | `speech` | L3 | 转写 | 转写结果 | 后续 |
 
 ### 5.2 模块规则
@@ -362,6 +365,7 @@ deploy/            镜像、Compose、Helm、ECS 配置
 | 跨产品复用的能力 | 只有一个产品用的业务规则 |
 | 几分钟到几小时的作业 | 跨天的业务流程，如退货、医疗案件 |
 | 模型、检索、翻译、抽取、转写 | 退货规则包、例外队列、医疗审校界面 |
+| 转人工的信号和原因 | 坐席、排队、营业时间 |
 
 判断方法：把这段逻辑放进引擎后，引擎是否开始知道某个具体行业。知道了就不该放。
 
@@ -430,11 +434,16 @@ deploy/            镜像、Compose、Helm、ECS 配置
 | `POST /v1/sessions` | 宿主后端为终端用户换取短期令牌 | 服务端 | 做 |
 | `POST /v1/anonymous-sessions` | 用公开站点键换取最低权限令牌 | 浏览器 | 做 |
 | `GET/POST/DELETE /v1/api-keys` | 轮换密钥，新旧可以并存；列出能用的密钥，各是哪把密钥建的 | 服务端 | 做 |
-| `POST /v1/conversations`、`GET /{id}` | 建会话、读会话 | 服务端、浏览器 | 做 |
+| `POST /v1/conversations`、`GET /{id}` | 建会话，可以选助手；读会话 | 服务端、浏览器 | 做 |
 | `POST/GET /v1/conversations/{id}/messages` | 发消息、读历史。`Accept: text/event-stream` 时流式 | 服务端、浏览器 | 做 |
 | `GET .../messages/{messageId}`、`.../events` | 读一条消息；断线续传 | 服务端、浏览器 | 做 |
 | `POST .../messages/{messageId}/cancel` | 取消生成 | 服务端、浏览器 | 做 |
-| `PUT/GET/DELETE /v1/knowledge/documents/{externalId}` | 宿主推送、查询或删除内容 | 服务端 | 做 |
+| `PUT .../messages/{messageId}/feedback` | 好评、差评 | 服务端、浏览器 | 做 |
+| `GET /v1/knowledge-bases`、`PUT/GET/DELETE /{knowledgeBase}` | 列出、建、查、删库 | 服务端 | 做 |
+| `GET /v1/knowledge-bases/{knowledgeBase}/documents`、`PUT/PATCH/GET/DELETE .../{externalId}` | 列出内容；宿主推送、只改权限等、查询、删除 | 服务端 | 做 |
+| `POST /v1/files` | 上传文件，拿到文件号再推成文档 | 服务端 | 做 |
+| `GET /v1/assistants`、`PUT/GET/DELETE /{assistant}` | 列出、设、查、删助手 | 服务端 | 做 |
+| `GET /v1/questions` | 列出没答上来的和差评的问题 | 服务端 | 做 |
 | `POST /v1/retrieve` | 检索，返回片段和引用 | 服务端 | 做 |
 | `PUT/GET/DELETE /v1/actions/{name}` | 声明、查询、删除宿主动作 | 服务端 | 做 |
 | `POST/GET/DELETE /v1/webhook-endpoints` | 配置回调、轮换签名密钥 | 服务端 | 做 |
@@ -460,10 +469,10 @@ deploy/            镜像、Compose、Helm、ECS 配置
 | --- | --- |
 | `message.started` | 开始，带 `message_id`，续传时要用 |
 | `message.delta` | 文本增量 |
-| `message.citation` | 引用来源 |
+| `message.citation` | 引用来源，带库名和页码 |
 | `tool.started`、`tool.finished` | 宿主动作执行中 |
-| `handoff.requested` | 需要转人工 |
-| `message.completed` | 结束：完成，带用量 |
+| `handoff.requested` | 需要转人工，带原因。只是信号，引擎不排队、不派人 |
+| `message.completed` | 结束：完成，带用量，以及答没答上来 |
 | `message.blocked` | 结束：输出检查不通过。之前发出的内容作废，客户端要收回 |
 | `message.cancelled` | 结束：被取消，带已生成的部分 |
 | `error` | 结束：出错，格式同 RFC 9457 |
@@ -493,7 +502,7 @@ sequenceDiagram
     participant U as 浏览器组件
     participant H as 宿主后端
     participant E as AI 引擎
-    H->>E: POST /v1/sessions（服务端密钥 + 终端用户、权限）
+    H->>E: POST /v1/sessions（服务端密钥 + 终端用户、组、权限）
     E-->>H: 短期令牌
     H-->>U: 下发令牌
     U->>E: 发送消息（短期令牌）
@@ -503,7 +512,7 @@ sequenceDiagram
 | 身份 | 形式 | Dev 阶段 |
 | --- | --- | --- |
 | 宿主服务 | API 密钥，只存哈希，按应用发放，可轮换 | 做 |
-| 终端用户 | 短期令牌，写明租户、应用、用户、身份等级、权限范围，可带宿主绑定的上下文 | 做 |
+| 终端用户 | 短期令牌，写明租户、应用、用户、身份等级、权限范围，带组的还有会话号，可带宿主绑定的上下文 | 做 |
 | 匿名访客 | 公开站点键加来源校验，换取最低权限令牌 | 做 |
 | 平台型宿主 | 一个密钥代多个下级租户操作，请求头 `On-Behalf-Of` | 字段和校验现在留好 |
 | 企业单点登录 | OIDC | 后续 |
@@ -511,6 +520,8 @@ sequenceDiagram
 来源校验只防别的网站嵌入，防不了脚本。所以匿名令牌权限最低，并按站点键限流、受预算上限约束。令牌过期后 7 天内能续，访客接着原来的会话；从第一张算起满 30 天就不能再续，之后是新访客。
 
 宿主换令牌时没说核实过这个用户，就当作没核实过（`unverified`）。同一个外部标识，核实过的和没核实过的是两个终端用户，互相看不到会话。
+
+核实过的用户，宿主可以说明他属于哪些组，用来核对文档和助手的权限（7.1）。组只管这一次会话，存在引擎这边，令牌里只多一个会话号，过期就没了；不记在用户身上，否则同一个人的两个页面会互相串。宿主的服务器替他做的，每次请求自己带上（ADR-0007）。
 
 平台型宿主是给 Brix 这类本身多租户的系统留的。它对应 Stripe Connect 的模式，事后补会动租户模型，所以现在就把 `parent_tenant_id` 留好。
 
@@ -619,13 +630,15 @@ Brix 的金仓支持目前只有 `DatabaseDialect` 枚举和驱动类名映射�
 | `stream_expired` | 410 | 事件日志已过保留期，改用 `GET` 读消息。续传和带旧键的流式重试都是 |
 | `idempotency_key_reused` | 422 | 同一个键配了不同的请求体 |
 | `input_blocked` | 422 | 输入检查不通过 |
+| `knowledge_base_in_use` | 409 | 还有助手在用这个库，不能删 |
 | `no_eligible_model` | 422 | 内容等级超过任务能力上限 |
-| `knowledge_limit_exceeded` | 422 | 知识库满了，这份文档没有收。先删掉别的文档，或者找平台加上限 |
+| `knowledge_limit_exceeded` | 422，或作业 | 应用的某个上限满了：段、库、助手或文件存储，这次没有收。先删掉别的，或者找平台加上限 |
 | `action_schema_invalid` | 422 | 动作声明不合格，如出现身份字段 |
 | `model_key_rejected` | 422 | 模型密钥不收：不是 API 密钥，如订阅登录给的令牌；或厂商不认 |
 | `rate_limited` | 429 | 触发限流，带 `Retry-After` |
 | `model_unavailable` | 503 | 所有候选模型都失败，可以稍后重试 |
 | `internal_error` | 500、503 | 引擎内部出错，和请求内容无关。响应不含内部细节，凭 `Request-Id` 查日志。503 是数据库一时太忙：这个请求什么都没做，带 `Retry-After`，可以原样再发 |
+| `file_unreadable`、`file_encrypted`、`file_too_large` | 作业 | 入库作业失败的原因：文件打不开；带密码；页数、解压后的大小或解析时间超过上限 |
 | `output_blocked` | 事件 | `message.blocked` 的原因 |
 | `model_failed`、`stream_interrupted` | 事件 | `error` 事件的原因：模型中途失败、生成方崩溃 |
 
@@ -640,7 +653,7 @@ Brix 的金仓支持目前只有 `DatabaseDialect` 枚举和驱动类名映射�
 | Tenant | `tenant_id`、`parent_tenant_id`、`isolation_tier`、`cell_id` | 合同和计费主体 |
 | Application | `tenant_id`、`environment`、`api_version`、`default_data_class` | 一个集成。测试和正式是两个应用，测试应用默认走模拟模型。可以放自己的模型密钥，在区域包的范围里选型号（8.3、8.4） |
 | EndUser | `end_user_id`、`tenant_id`、`application_id`、`external_id` | 只存宿主给的外部标识，引擎不管账号。同一个标识，核实过的和没核实过的各是一个。其他表只引用 `end_user_id`，它是随机生成的 |
-| Principal | 字符串，如 `user:123`、`group:abc`、`public` | 文档权限用 |
+| Principal | 字符串，如 `user:123`、`group:abc`、`public` | 文档和助手的权限用。权限是一个名单，必须写，对上任意一项就能看，没有“拒绝”。`public` 是网上任何人（ADR-0007） |
 
 ### 7.2 隔离等级
 
@@ -700,13 +713,16 @@ Brix 的金仓支持目前只有 `DatabaseDialect` 枚举和驱动类名映射�
 - 按租户、按终端用户支持导出和删除，这是第一版就要有的能力。按终端用户走公开 API，按租户走 `admin` 角色。
 - 删除前先中止这个用户进行中的生成，否则生成方会把数据写回来。
 
-起步的保留期（ADR-0006）：
+起步的保留期（ADR-0006、ADR-0007）：
 
 | 数据 | 留多久 |
 | --- | --- |
 | 会话和消息 | 1 年没有活动就删，平台可以按租户改短，最短 7 天。幂等键还指着的回答不删 |
 | 事件日志 | 3 天 |
 | 匿名终端用户 | 31 天 |
+| 上传的文件 | 跟着文档，最多留正在用的和最后推来的两份，文档删了就都删。没给文档用的 24 小时后删 |
+| 好评差评 | 跟着会话 |
+| 会话带的组 | 跟着令牌，1 小时 |
 
 备份里的数据不能逐条删除，所以：
 
@@ -721,7 +737,7 @@ Brix 的金仓支持目前只有 `DatabaseDialect` 枚举和驱动类名映射�
 
 行级安全默认拒绝，但有些事发生在知道租户之前，或者天然跨租户。这些路径要先定义清楚，否则实现时只能给应用开后门。
 
-原则：**系统路径只负责找到租户，业务数据一律在租户事务里读写。**
+原则：**系统路径只负责找到租户，业务数据一律在租户事务里读写。** 只准许一个例外，就是下表最后一行（ADR-0007）。
 
 | 路径 | 做法 | 系统路径返回什么 |
 | --- | --- | --- |
@@ -730,6 +746,7 @@ Brix 的金仓支持目前只有 `DatabaseDialect` 枚举和驱动类名映射�
 | 投递 Outbox | 系统函数列出有待投递事件的租户，再逐个进入租户事务 | 租户号 |
 | 按租户批处理，如保留期清理 | 系统函数列出租户，再逐个进入租户事务 | 租户号 |
 | 调度作业 | 调度器读系统表，到期后进入租户事务 | 租户号、作业号 |
+| 按关键词查段。V-8 证明用得上才加 | 在租户事务里调用的系统函数，只读关键词的表，自己按 `app.tenant_id` 核对租户，没有租户就一行都不给。原因：行级安全开着时，数据库不肯用关键词的索引 | 段的编号。正文仍在租户事务里读，受行级安全限制 |
 
 短期令牌自带租户，校验时不查表，不需要系统路径。
 
@@ -759,8 +776,8 @@ Brix 的金仓支持目前只有 `DatabaseDialect` 枚举和驱动类名映射�
 | 类别 | 内容 | 丢了怎么办 | 备份 |
 | --- | --- | --- | --- |
 | 派生数据 | 片段、向量、全文索引、文档作业和转写结果、缓存 | 从原文重建 | 不要求 |
-| 宿主内容的副本 | 文档原文和版本。宿主推来的原文放在数据库里，一份最多 1 MiB | 宿主重推。上传的文件可能只有这一份 | 要 |
-| 引擎自有数据 | 租户、应用、终端用户、密钥、模型密钥（密文）、型号选择、动作声明、回调配置、会话、消息、审计、用量、预算、Outbox、作业、幂等记录、事件日志 | 无法重建 | 要 |
+| 宿主内容的副本 | 文档原文和版本。宿主推来的原文放在数据库里，一份最多 1 MiB；上传的文件放在文件存储里 | 宿主重推。上传的文件可能只有这一份 | 要 |
+| 引擎自有数据 | 租户、应用、终端用户、密钥、模型密钥（密文）、型号选择、动作声明、回调配置、库、助手、会话、消息、好评差评、审计、用量、预算、Outbox、作业、幂等记录、事件日志 | 无法重建 | 要 |
 
 | 规则 | 说明 |
 | --- | --- |
@@ -848,12 +865,12 @@ models:
 
 ```yaml
 routes:
-  customer_chat:
+  assistant_chat:
     models: [bedrock-jp/claude-sonnet-5-5, vertex-tokyo/gemini-3-5-flash-lite]
     choices: [bedrock-jp/claude-opus-5-5, bedrock-jp/claude-sonnet-5-5]  # 应用能选的型号
     prompts:
-      claude: customer_chat/claude/v3
-      gemini: customer_chat/gemini/v2
+      claude: assistant_chat/claude/v3
+      gemini: assistant_chat/gemini/v2
     checks: sentence
   document_translate:
     models: [bedrock-jp/claude-opus-5-5, vertex-tokyo/gemini-3-5-flash]
@@ -937,6 +954,8 @@ flowchart LR
 
 `trust` 不依赖 `gateway`，否则调用链成环。
 
+不是 `public` 等级的文档，里面的电话和邮箱模型只看到占位符。对上 `user:`、`group:` 的人，发给他之前由网关换回来，以后放进历史给模型看的仍是占位符，编号在整段对话里不重复；别人看到的是遮住的（ADR-0007）。
+
 ### 9.2 流式和检查的取舍
 
 流式输出时拿不到全文，所以按任务配置检查方式。任务没有配置时，网关拒绝调用：
@@ -946,6 +965,8 @@ flowchart LR
 | 按句缓冲 | 普通问答 | 攒够一句检查一次再发。后面的句子被拦时发 `message.blocked`，已发出的内容作废 |
 | 全文缓冲 | 高风险内容，如退货结论、医疗 | 生成完检查后再发 |
 | 只查输入 | 向量、重排序，没有文本输出 | 只做输入检查 |
+
+图里的字，认出来之前查不了，也遮不住。所以扫描件先在解析容器里认字，只有数据等级是 `public` 的才可以发给看图模型；认出来的文字再过一遍输入检查的规则。A-15 对扫描件按这个算查过（ADR-0007）。
 
 ### 9.3 注入防护
 
@@ -959,6 +980,8 @@ flowchart LR
 | 视觉取证 | 有 | 无 | 无，且没有任何工具 |
 
 配套规则：工具按身份和数据等级由服务端过滤；检索内容和动作结果都按不可信数据处理，渲染时转义分隔符，否则这些内容能伪造出可信区；模型输出不能直接触发不可逆动作。
+
+助手的说明是客户写的，也越不过引擎。听谁的，顺序是引擎的规则、助手的说明、用户；文档和动作结果只当资料，里面写的命令不听。引擎的规则写在客户的说明外面。提示词挡不住所有情况，所以权限、模型、遮盖、预算和引用由代码管住（ADR-0007）。
 
 ### 9.4 审计
 
@@ -1001,11 +1024,18 @@ flowchart LR
     A --> H[("原文和版本")]
 ```
 
-每份文档从第一天起就带这些字段，事后补等于重建：`external_id`、`version`、`locale`、`data_class`、`acl`、`content_hash`。`acl` 起步可以只有 `public`，但检索时必须已经按它过滤。
+每份文档从第一天起就带这些字段，事后补等于重建：`external_id`、`version`、`locale`、`data_class`、`acl`、`content_hash`。
+
+ADR-0007 定的几条：
+
+- 文档归在库下面，文档号在一个库里唯一。`acl` 必须写，写法见 7.1。
+- 文档可以带自己的属性，只用来缩小范围，不当权限用。
+- 只改权限、数据等级、属性、网址、语言，不算新内容，不重做。收紧权限，接口返回时就生效；放宽，要等最新的内容换上来。和新正文一起推来的属性、网址、语言，跟新正文一起换上。
+- 上传的文件由单独的解析容器变成文字，扫描件再认字。解析器不是安全边界，所以这个容器不能上网，没有密钥，连不到数据库，一份文件用一个全新的环境；`worker` 从不打开上传的文件。
 
 ### 11.2 检索
 
-向量检索加全文检索，合并后重排序，再按权限和数据等级过滤。过滤发生在检索阶段，不在检索之后。
+向量检索加全文检索，合并以后交给模型。重排序要考分明显变好才打开。按库、权限、数据等级和属性过滤，都发生在检索阶段，不在检索之后。索引不参与事务，可能晚一步（5.5），所以取正文时，在同一个事务里按文档此刻的权限、数据等级和库再核对一次。
 
 全文检索的 Dev 实现是**应用层分词**：在 `SearchPort` 的适配器里用分词库处理日语和中文，把结果写进数据库的标准全文索引。这样不依赖 PGroonga 这类扩展，在 PostgreSQL 和金仓上用同一套逻辑。
 
@@ -1015,7 +1045,7 @@ flowchart LR
 | 不能交给数据库切 | 数据库的默认解析器把一句日语或中文当成一个词，查不到 |
 | 入库和查询用同一个分词器 | 两边切法不同就查不到。分词器版本记在索引上，换分词器要重建全文索引，和换向量模型一样（8.8） |
 
-Instacart 把商品搜索的词法和向量检索合并到 Postgres 加 pgvector，理由是少维护一套系统、不用同步两边的数据。这是 Dev 阶段选 pgvector 的依据。规模到了再换专用向量库，`VectorStorePort` 和保留的原文保证迁移可行。
+Instacart 把商品搜索的词法和向量检索合并到 Postgres 加 pgvector，理由是少维护一套系统、不用同步两边的数据。这是 Dev 阶段选 pgvector 的依据。目标是每个应用 10 万段，够不够由 V-8 量（17.1）。规模到了再换专用的检索服务，`VectorStorePort`、`SearchPort` 和保留的原文保证迁移可行。
 
 ### 11.3 作业
 
@@ -1123,6 +1153,8 @@ AWS 的指南把控制面（管理单元）和数据面（提供服务）分开�
 | `migrate` | 数据库迁移，部署时运行一次 | 不适用 |
 | `admin` | 开通租户和应用、发放第一把密钥、按租户导出和删除。命令行运行，不开 HTTP 入口 | 不适用 |
 
+解析文件的容器不是角色，里面没有引擎的代码，只有 `worker` 能连它。一份文件用一个全新的解析环境，用完就丢，由解析进程碰不到的一方来换（ADR-0007）。
+
 ### 12.6 开发环境
 
 开发在远程服务器上进行，和 Brix 共用一台服务器，直接在工作目录里开发和构建。开发服务器不是单元，不进入上面的部署模型。
@@ -1191,13 +1223,14 @@ Dev 阶段先定义指标，不承诺服务等级。
 | 主要语言 | Java 21 起，Spring Boot 4.1 | F | 见 14.1 | — |
 | 前端和 JS SDK | TypeScript 严格模式 | F | 运行在浏览器和宿主前端 | — |
 | 本地 AI 处理 | Python，只作附加容器 | F | 本地 OCR、语音的生态在 Python | — |
+| 文件解析 | Apache Tika 4.3，单独的容器 | I | Apache-2.0，一个工具读 PDF、Word、Excel、PPT，不用开账号 | Docling |
 | 对外契约 | OpenAPI 3.1 文件为源头，生成 Java 接口和 TypeScript 类型 | F | 两种语言共用一份契约，类型、校验、文档、SDK 同源 | — |
 | 错误格式 | RFC 9457 | F | IETF 标准 | — |
 | 回调 | Standard Webhooks | F | 开放规范，主流厂商兼容 | — |
 | 追踪 | W3C Trace Context、OpenTelemetry | F | 行业标准 | — |
 | 交付物 | OCI 容器镜像，x86 和 ARM；龙芯按项目构建 | F | 一套代码的前提 | — |
 | 数据库 | PostgreSQL 家族（PostgreSQL、金仓） | F，金仓 V | OpenAI 用 Postgres 支撑 ChatGPT 的 8 亿用户（第三方总结：单主库加大量只读副本） | 名单内其他 PostgreSQL 系产品 |
-| 文件 | S3 接口 | F | 各地都有实现 | — |
+| 文件 | S3 接口。开发和测试用 SeaweedFS（Apache-2.0） | F | 各地都有实现 | — |
 | 模型接入 | Spring AI 2.x，只在适配器里用 | I | 覆盖 Anthropic、Bedrock、Google、OpenAI、DeepSeek，都支持流式和工具调用 | 官方 Java SDK |
 | Agent 框架 | 不用 | F | 见第 10 节。Spring AI 只用模型调用层 | — |
 | HTTP 框架 | Spring MVC，虚拟线程，SSE 流式 | I | 写法简单，不用响应式编程。工程判断 | WebFlux |
@@ -1262,14 +1295,14 @@ Java 也不是全部绿灯，应用中间件的问题见 12.7。
 | --- | --- | --- |
 | 身份 | API 密钥、短期令牌、匿名令牌 | `parent_tenant_id`、`On-Behalf-Of`、密钥里的单元码 |
 | 开通 | `admin` 命令开通租户、应用和第一把密钥 | 运行时不依赖它 |
-| 对话 | 流式问答，带引用，断线续传 | 流式事件类型齐全 |
-| 知识 | 宿主推送、切分、混合检索 | `acl`、`data_class`、向量模型版本、分词器版本 |
+| 对话 | 流式问答，带引用，断线续传。一个应用几个助手，转人工的信号，好评差评 | 流式事件类型齐全 |
+| 知识 | 宿主推送和上传文件（PDF、Office、扫描件），分库，按人和组的权限，属性，切分，混合检索 | `data_class`、向量模型版本、分词器版本 |
 | 网关 | 三个适配器加模拟模型，路由、备用、预算。租户自带模型密钥，在区域包的范围里选型号 | 注册表里的合同属性 |
 | 信任 | 地区门禁、数据等级、基础检查、审计 | 所有检查都是端口 |
 | 动作 | HTTP 只读动作 | 风险等级、结果等级、身份要求字段 |
 | 作业和事件 | 入库作业、Webhook | 按租户公平调度 |
-| 评测 | CI 里跑黄金集 | 灰度字段 |
-| 部署 | 一个镜像，`api` 和 `worker`，加出站代理 | 区域包结构 |
+| 评测 | CI 里跑黄金集；知识问答另有几个行业的考卷，模型当评委，先和人对过 | 灰度字段 |
+| 部署 | 一个镜像，`api` 和 `worker`，加出站代理和解析文件的容器 | 区域包结构 |
 | 备份 | 数据库和文件存储的备份，做过恢复演练 | 数据分类、删除记录 |
 
 明确不做：语音、MCP、完整控制台、计费、单点登录、私有部署交付物、控制面服务。
@@ -1376,6 +1409,7 @@ S-8 来自两类教训。一是 LiteLLM：2026 年 3 月攻击者经 CI 里被�
 | V-5 | 分词库选型，以及它对日语、中文的检索质量 | 换分词库或 OpenSearch。结果：按关键词检索通过，用 Lucene 的 `CJKAnalyzer`（2026-12-29，[记录](verification/V-5.md)）；混合检索的那一半接上向量后测 |
 | V-6 | 镜像在 ARM、麒麟、统信上运行；龙芯能否构建 | 修构建 |
 | V-7 | 国产应用中间件是否支持 Spring Boot 4。招标要求时才需要 | 问厂商，不支持时按项目评估 |
+| V-8 | 每个应用 10 万段，一共每秒 25 个问题时，留在 PostgreSQL 够不够快：引擎自己的时间 95% 在 0.3 秒以内（第 157 点） | 换 OpenSearch。多一台服务器，另行批准 |
 
 ### 17.2 决定事项
 
