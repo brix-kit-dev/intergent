@@ -1155,8 +1155,9 @@ ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_K
 **CI 里的评测（M3-13-3）：** [eval.yml](.github/workflows/eval.yml) 在 GitHub 上让路由里和应用能选的每个真模型把整套题各答一遍（M3-9-5）。它红了就不合并，和 `ci.yml` 一样。
 
 - **什么时候跑：**
-  - 推送改到这些地方时：`prompts/`、`regions/`、`evals/`；网关 `aie.core.gateway` 和信任层 `aie.core.trust`；模型适配器 `engine/adapters/model-*`；输入、输出检查的规则 `moderation-rules`、`redaction-rules`；评测自己的代码 `Eval*.java`、`engine/evals.sh`、`eval.yml`；试验商店的文档 `shop`、`shop-voices`。检索的代码不在里面：它由 `RetrievalTest` 用录下来的向量查，不花钱，每次 CI 都跑。
+  - 分支上的推送改到这些地方时：`prompts/`、`regions/`、`evals/`；网关 `aie.core.gateway` 和信任层 `aie.core.trust`；模型适配器 `engine/adapters/model-*`；输入、输出检查的规则 `moderation-rules`、`redaction-rules`；评测自己的代码 `Eval*.java`、`engine/evals.sh`、`eval.yml`；试验商店的文档 `shop`、`shop-voices`。检索的代码不在里面：它由 `RetrievalTest` 用录下来的向量查，不花钱，每次 CI 都跑。
   - 每周一 12:17（日本时间）在 `main` 上跑一次，看服务方有没有在同一个模型名后面换了模型。
+  - 合并到 `main` 时不再跑：`main` 只快进到分支上已经跑过的提交，再跑一遍是同样的题付两次钱。所以改到上面这些地方的，不能直接推到 `main`。
 - **分两步：**
   1. `engine/evals.sh build`：从空的 Maven 仓库构建，读一遍所有的题，再查这次下载的每个文件都在 `engine/dependency-lock.txt` 里、哈希一样，每个版本都发布满 7 天（S-8）。新加的版本也会写进锁文件，光查锁文件拦不住没满 7 天的，所以这里也查日期，不等 `ci.yml` 报出来。这一步没有密钥。
   2. `engine/evals.sh run`：离线跑 `EvalRun`。有密钥的只有这一步，它只运行锁文件里有的文件，什么也不下载。Testcontainers 的 Ryuk 不开，它的镜像只按标签固定。跑完查日志和结果文件里两把密钥都没有，原文和 base64 都查。
@@ -1859,7 +1860,7 @@ const answer = await fetch("https://引擎地址/v1/anonymous-sessions", {
 
 ## CI 和依赖规则
 
-每次推送，GitHub Actions 运行 [ci.yml](.github/workflows/ci.yml)。它只做一件事：用固定哈希的 JDK、Maven 和 Squawk 运行 `engine/verify.sh`。推送改到提示词、路由这类地方时，还运行 [eval.yml](.github/workflows/eval.yml)，用真模型跑评测题，见[评测](#评测)。
+每次推送，GitHub Actions 运行 [ci.yml](.github/workflows/ci.yml)。它只做一件事：用固定哈希的 JDK、Maven 和 Squawk 运行 `engine/verify.sh`。分支上的推送改到提示词、路由这类地方时，还运行 [eval.yml](.github/workflows/eval.yml)，用真模型跑评测题，见[评测](#评测)。
 
 `verify.sh` 从空的 Maven 仓库开始构建，再检查这次构建实际下载了什么，所以 CI 不用缓存。
 

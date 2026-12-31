@@ -1,7 +1,8 @@
 # The eval gate (M3-13-3, A-12): the cases under evals/, asked of each real model jp's routes name, each model alone
-# (M3-9-5). A red run blocks the merge, as ci.yml's does. It runs when a push changes what the answers rest on, and
-# every Monday, since a provider can change the model behind a name. Every tool is pinned to exact content (S-8), as
-# in ci.yml. Change a pin only to a release at least 7 days old.
+# (M3-9-5). A red run blocks the merge, as ci.yml's does. It runs when a push to a branch changes what the answers rest
+# on. Not when it is merged: main only moves forward to a commit that was asked on its branch, and to ask it again would
+# be paid for twice. And it runs on main every Monday, since a provider can change the model behind a name. Every tool is
+# pinned to exact content (S-8), as in ci.yml. Change a pin only to a release at least 7 days old.
 #
 # Its two secrets are EVAL_OPENAI_API_KEY, an OpenAI key whose organization or project enforces a monthly spend
 # limit, and EVAL_ANTHROPIC_API_KEY, an Anthropic key whose organization enforces one (M3-9-5). The guard lets no other
@@ -11,7 +12,7 @@ name: Evals
 
 on:
   push:
-    branches: ["**"]
+    branches: ["**", "!main"]
     paths:
       - prompts/**
       - regions/**
