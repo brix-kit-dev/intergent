@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import aie.adapters.modeltokens.TokenCount;
+import aie.adapters.storepg.PgDatabase;
 import aie.adapters.storepg.PgPool;
 import aie.adapters.storepg.PgRuntime;
 import aie.adapters.storepg.PgSearch;
@@ -37,7 +38,9 @@ import java.io.IOException;
 import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -53,6 +56,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.MDC;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -134,7 +138,9 @@ class RetrievalTest {
     @BeforeEach
     void startWithTwoApplicationsOfOneTenantAndOneOfAnother() throws SQLException {
         TestDatabase.asAdmin(DATABASE, """
-                TRUNCATE engine.tenancy_tenants, engine.jobs_jobs, engine.knowledge_documents CASCADE;
+                -- Row by row, as to TRUNCATE the 64 parts of the index takes a tenth of a second.
+                DELETE FROM engine.knowledge_documents;
+                TRUNCATE engine.tenancy_tenants, engine.jobs_jobs CASCADE;
                 INSERT INTO engine.tenancy_tenants (tenant_id, cell_id) VALUES ('ten_a', 'jp1'), ('ten_b', 'jp1');
                 INSERT INTO engine.tenancy_applications (application_id, tenant_id, environment, api_version, default_data_class)
                 VALUES ('app_a', 'ten_a', 'test', '2026-11-05', 'internal'),
@@ -346,6 +352,52 @@ class RetrievalTest {
                 .containsExactly("cjk-bigrams-1");
     }
 
+    /** V-8: a question's words say nothing of those that were cut another way, as while an index is made anew. */
+    @Test
+    void wordsCutAnotherWayAreNotCompared() throws SQLException {
+        add(CALLER, ID, "Returns", "returns");
+        TestDatabase.asAdmin(DATABASE, "UPDATE engine.knowledge_search_terms SET tokenizer = 'cjk-bigrams-0'");
+
+        assertThat(found(CALLER, "returns")).isEmpty();
+    }
+
+    /**
+     * Point 158-1: every statement names the application, so it reads the one part of the index that has it, whatever goes on
+     * in the others, such as a lock on all of one. Each runs on a connection of its own here: for a statement that came often,
+     * PostgreSQL keeps one plan for all applications, and then locks every part before it reads the one.
+     */
+    @Test
+    void anotherApplicationsPartOfTheIndexIsNotTouched() throws SQLException {
+        meaning = RetrievalTest::eastForHours;
+        addWithVectors(CALLER, "hours", "Hours", "We are here from 10 to 19.");
+        addWithVectors(OTHER_TENANT, "hours", "Hours", "We are here from 11 to 20.");
+        String id = TestDatabase.firstColumn(DATABASE, "SELECT document_id FROM engine.knowledge_documents WHERE application_id = 'app_a'")
+                .getFirst();
+        List<String> parts = TestDatabase.firstColumn(DATABASE, """
+                SELECT DISTINCT tableoid::regclass::text FROM engine.knowledge_search_terms WHERE application_id = 'app_b'
+                UNION SELECT DISTINCT tableoid::regclass::text FROM engine.knowledge_vectors WHERE application_id = 'app_b'
+                """);
+        PgDatabase fresh = new PgDatabase(new DriverManagerDataSource(DATABASE.getJdbcUrl(), "engine_app", TestDatabase.APP_PASSWORD),
+                Duration.ofSeconds(30));
+        PgSearch words = new PgSearch(fresh);
+        PgVectors store = new PgVectors(fresh);
+        VectorStorePort.Version version = new VectorStorePort.Version("app_a", id, 1, "public", List.of("public"));
+        try (Connection other = TestDatabase.admin(DATABASE); Statement statement = other.createStatement()) {
+            other.setAutoCommit(false);
+            statement.execute("LOCK TABLE " + String.join(", ", parts) + " IN ACCESS EXCLUSIVE MODE");
+
+            assertThat(words.find("ten_a", new SearchPort.Question("app_a", "hours", "public", List.of("public"), Set.of(), 10)))
+                    .containsExactly(new Hit(id, 1, 1));
+            assertThat(store.find("ten_a", new VectorStorePort.Question("app_a", space, new float[] {1, 0}, "public", List.of("public"),
+                    Set.of(), 10))).containsExactly(new Hit(id, 1, 1));
+            assertThat(store.last("ten_a", version, space)).isEqualTo(1);
+            words.add("ten_a", new SearchPort.Version("app_a", id, 1, "Hours", "public", List.of("public")), List.of("From 9 to 18."));
+            store.add("ten_a", version, space, 2, List.of(new float[] {1, 0}));
+            assertThat(new DatabaseDocuments(fresh, jobs, applications, DataClass.SENSITIVE).remove(CALLER, "hours")).isTrue();
+        }
+        assertThat(ids(byBoth, OTHER_TENANT, "too late?", 10)).containsExactly("hours");
+    }
+
     /** Whatever signs a question or a document has, the search takes them as text. */
     @ParameterizedTest
     @ValueSource(strings = {"it's", "a & b | !c:* <-> (d)", "\\' OR 1=1 --", "?!…", "\\\\", "''", "😀 returns", "％_"})
@@ -470,7 +522,7 @@ class RetrievalTest {
             }
 
             @Override
-            public long last(String tenantId, String documentId, long version, String space) {
+            public long last(String tenantId, Version version, String space) {
                 throw new UnsupportedOperationException();
             }
 

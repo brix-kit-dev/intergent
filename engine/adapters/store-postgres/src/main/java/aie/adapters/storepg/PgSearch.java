@@ -12,17 +12,18 @@ import java.util.stream.Collectors;
  * <p>A search ranks every piece of the application, and no index of words helps it: nearly every piece shares some two
  * characters with a question, and under row-level security PostgreSQL compares words only after it has read the row. With
  * 10,000 pieces, the most an application may have (ADR-0006), it took 0.1 to 0.5 seconds, by the length of the question.
+ * The table is in parts by application, so every statement names the application, and then reads and writes its part alone.
  */
 public final class PgSearch implements SearchPort {
 
     private static final String REMOVE = """
-            DELETE FROM knowledge_search_terms WHERE tenant_id = ? AND document_id = ? AND version = ?
+            DELETE FROM knowledge_search_terms WHERE tenant_id = ? AND application_id = ? AND document_id = ? AND version = ?
             """;
     private static final String ADD = """
             INSERT INTO knowledge_search_terms
-                (tenant_id, document_id, version, position, application_id, data_class, acl, tokenizer, terms) VALUES
+                (tenant_id, application_id, document_id, version, tokenizer, position, data_class, acl, terms) VALUES
             """;
-    private static final String PIECE = "(?, ?, ?, ?, ?, ?, string_to_array(?, ' '), ?, ?::tsvector)";
+    private static final String PIECE = "(?, ?, ?, ?, ?, ?, ?, string_to_array(?, ' '), ?::tsvector)";
     /** Two runs of one job may come together. They add the same, so it does not matter whose stays. */
     private static final String ONCE = " ON CONFLICT DO NOTHING";
     /** How many pieces one statement adds. */
@@ -36,7 +37,7 @@ public final class PgSearch implements SearchPort {
             WITH ranked AS MATERIALIZED (
                 SELECT document_id, version, position, ts_rank(terms, (SELECT ?::tsquery)) AS score, size
                 FROM knowledge_search_terms
-                WHERE tenant_id = ? AND application_id = ? AND ? = ANY (acl)
+                WHERE tenant_id = ? AND application_id = ? AND tokenizer = ? AND ? = ANY (acl)
                     AND data_class = ANY ((SELECT string_to_array(?, ' '))::text[])
                     AND document_id || '/' || version <> ALL ((SELECT string_to_array(?, ' '))::text[]))
             SELECT document_id, version, position FROM ranked WHERE score > 0
@@ -57,13 +58,13 @@ public final class PgSearch implements SearchPort {
     public void add(String tenantId, Version version, List<String> pieces) {
         List<String> vectors = pieces.stream().map(piece -> SearchTerms.vector(version.title(), piece)).toList();
         database.inTenantTx(tenantId, tx -> {
-            tx.update(REMOVE, tenantId, version.documentId(), version.number());
+            tx.update(REMOVE, tenantId, version.applicationId(), version.documentId(), version.number());
             for (int from = 0; from < vectors.size(); from += AT_ONCE) {
                 List<String> some = vectors.subList(from, Math.min(vectors.size(), from + AT_ONCE));
                 List<Object> values = new ArrayList<>();
                 for (int i = 0; i < some.size(); i++) {
-                    values.addAll(List.of(tenantId, version.documentId(), version.number(), from + i + 1, version.applicationId(),
-                            version.dataClass(), String.join(" ", version.acl()), SearchTerms.TOKENIZER, some.get(i)));
+                    values.addAll(List.of(tenantId, version.applicationId(), version.documentId(), version.number(),
+                            SearchTerms.TOKENIZER, from + i + 1, version.dataClass(), String.join(" ", version.acl()), some.get(i)));
                 }
                 tx.update(ADD + String.join(", ", Collections.nCopies(some.size(), PIECE)) + ONCE, values.toArray());
             }
@@ -81,6 +82,7 @@ public final class PgSearch implements SearchPort {
                 .collect(Collectors.joining(" "));
         return database.inSearchTx(tenantId, tx -> tx.query(FIND,
                 row -> new Hit(row.string("document_id"), row.number("version"), row.number("position")), terms, tenantId,
-                question.applicationId(), question.reader(), String.join(" ", question.dataClasses()), without, question.limit()));
+                question.applicationId(), SearchTerms.TOKENIZER, question.reader(), String.join(" ", question.dataClasses()), without,
+                question.limit()));
     }
 }

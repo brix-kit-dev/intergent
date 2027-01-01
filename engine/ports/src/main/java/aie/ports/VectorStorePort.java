@@ -28,7 +28,7 @@ public interface VectorStorePort {
      * The position of the last piece of the version that has a vector in the space, or 0. All before it have theirs too, as
      * long as they are added in their order.
      */
-    long last(String tenantId, String documentId, long version, String space);
+    long last(String tenantId, Version version, String space);
 
     /**
      * The pieces of one application that the asker may see whose vectors are the closest to the question's, by the angle

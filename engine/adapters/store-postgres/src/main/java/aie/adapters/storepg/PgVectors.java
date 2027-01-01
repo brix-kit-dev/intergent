@@ -13,19 +13,20 @@ import java.util.stream.Collectors;
  *
  * <p>A search compares the question with every piece of the application, of which there are 10,000 at the most (ADR-0006), so
  * it finds the closest without fail. An index for vectors would find most of them, sooner, and only pays among far more.
+ * The table is in parts by application, so every statement names the application, and then reads and writes its part alone.
  */
 public final class PgVectors implements VectorStorePort {
 
     private static final String ADD = """
             INSERT INTO knowledge_vectors
-                (tenant_id, document_id, version, space, position, application_id, data_class, acl, embedding) VALUES
+                (tenant_id, application_id, document_id, version, space, position, data_class, acl, embedding) VALUES
             """;
     private static final String PIECE = "(?, ?, ?, ?, ?, ?, ?, string_to_array(?, ' '), ?::extensions.halfvec)";
     /** Two runs of one job may come together, and each has made its own of the same texts. */
     private static final String ONCE = " ON CONFLICT DO NOTHING";
     private static final String LAST = """
             SELECT coalesce(max(position), 0) AS last FROM knowledge_vectors
-            WHERE tenant_id = ? AND document_id = ? AND version = ? AND space = ?
+            WHERE tenant_id = ? AND application_id = ? AND document_id = ? AND version = ? AND space = ?
             """;
 
     private static final String FIND = """
@@ -50,7 +51,7 @@ public final class PgVectors implements VectorStorePort {
     public void add(String tenantId, Version version, String space, long first, List<float[]> vectors) {
         List<Object> values = new ArrayList<>();
         for (int i = 0; i < vectors.size(); i++) {
-            values.addAll(List.of(tenantId, version.documentId(), version.number(), space, first + i, version.applicationId(),
+            values.addAll(List.of(tenantId, version.applicationId(), version.documentId(), version.number(), space, first + i,
                     version.dataClass(), String.join(" ", version.acl()), text(vectors.get(i))));
         }
         // They are paid for, so they are not given up at once while the database is busy.
@@ -59,9 +60,9 @@ public final class PgVectors implements VectorStorePort {
     }
 
     @Override
-    public long last(String tenantId, String documentId, long version, String space) {
-        return database.inTenantTx(tenantId, tx -> tx.query(LAST, row -> row.number("last"), tenantId, documentId, version, space))
-                .getFirst();
+    public long last(String tenantId, Version version, String space) {
+        return database.inTenantTx(tenantId, tx -> tx.query(LAST, row -> row.number("last"), tenantId, version.applicationId(),
+                version.documentId(), version.number(), space)).getFirst();
     }
 
     @Override

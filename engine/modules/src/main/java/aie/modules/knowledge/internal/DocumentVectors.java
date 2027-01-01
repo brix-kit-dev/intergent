@@ -92,7 +92,7 @@ public final class DocumentVectors implements JobHandler {
         }
         Version version = searchable.getFirst();
         VectorStorePort.Version of = version.stored();
-        long last = store.last(tenantId, of.documentId(), of.number(), embeddings.space());
+        long last = store.last(tenantId, of, embeddings.space());
         List<String> pieces = database.inTenantTx(tenantId, tx -> tx.query(PIECES, row -> row.string("content"), tenantId,
                 of.documentId(), of.number(), last, Embeddings.MOST_TEXTS));
         if (pieces.isEmpty()) {

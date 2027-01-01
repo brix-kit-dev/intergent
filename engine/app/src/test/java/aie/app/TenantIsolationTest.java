@@ -111,9 +111,10 @@ class TenantIsolationTest {
                     VALUES ('doc_{tenant}', '{tenant}', 'app_{tenant}', 'faq', 1)
                     """),
             new Sample("knowledge_document_versions", """
-                    INSERT INTO knowledge_document_versions (tenant_id, document_id, version, job_id, title, data_class, acl,
-                        content, content_hash)
-                    VALUES ('{tenant}', 'doc_{tenant}', 1, 'job_{tenant}', 'FAQ', 'public', '{public}', 'Open', repeat('a', 64))
+                    INSERT INTO knowledge_document_versions (tenant_id, application_id, document_id, version, job_id, title,
+                        data_class, acl, content, content_hash)
+                    VALUES ('{tenant}', 'app_{tenant}', 'doc_{tenant}', 1, 'job_{tenant}', 'FAQ', 'public', '{public}', 'Open',
+                        repeat('a', 64))
                     """),
             new Sample("knowledge_chunks", """
                     INSERT INTO knowledge_chunks (tenant_id, document_id, version, position, content)
@@ -171,12 +172,14 @@ class TenantIsolationTest {
                         'input_blocked', 'instruction_override')
                     """));
 
+    /** A part of a table is reached through that table alone, as engine_app is granted nothing on it. */
     private static final String TENANT_TABLES = """
             SELECT c.relname
             FROM pg_class c
             JOIN pg_namespace n ON n.oid = c.relnamespace
             JOIN pg_attribute a ON a.attrelid = c.oid
-            WHERE n.nspname = 'engine' AND c.relkind IN ('r', 'p') AND a.attname = 'tenant_id' AND NOT a.attisdropped
+            WHERE n.nspname = 'engine' AND c.relkind IN ('r', 'p') AND NOT c.relispartition AND a.attname = 'tenant_id'
+                AND NOT a.attisdropped
             ORDER BY c.relname
             """;
 
@@ -307,8 +310,9 @@ class TenantIsolationTest {
     @BeforeEach
     void giveBothTenantsARowInEveryTable() throws SQLException {
         List<String> tables = tenantTables();
-        TestDatabase.asAdmin(DATABASE, "TRUNCATE " + tables.stream().map(table -> "engine." + table).collect(Collectors.joining(", "))
-                + " CASCADE");
+        // Row by row, as to TRUNCATE them takes a quarter of a second. As a replica, so that no rule of a table refuses it.
+        TestDatabase.asAdmin(DATABASE, "SET session_replication_role = replica; " + tables.stream()
+                .map(table -> "DELETE FROM engine." + table).collect(Collectors.joining("; ")));
         for (String tenant : List.of(TENANT_A, TENANT_B)) {
             for (Sample sample : SAMPLES.stream().filter(Sample::isAddedItself).toList()) {
                 asTenant(tenant, sample.insertFor(tenant));

@@ -1,0 +1,118 @@
+package aie.app;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import aie.adapters.storepg.PgDatabase;
+import aie.adapters.storepg.PgSearch;
+import aie.adapters.storepg.PgVectors;
+import aie.adapters.storepg.TestDatabase;
+import aie.ports.SearchPort;
+import aie.ports.SearchPort.Hit;
+import aie.ports.VectorStorePort;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.List;
+import java.util.Set;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.Test;
+import org.postgresql.ds.PGSimpleDataSource;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+/**
+ * The documents that an engine of M4 took in are there, and found, once the newer scripts of the knowledge module have run.
+ * That module is migrated up to V4 first, as migrate does it, with two documents of two tenants; then migrate runs the whole
+ * way.
+ */
+@Testcontainers
+class KnowledgeBackfillTest {
+
+    @Container
+    private static final PostgreSQLContainer DATABASE = TestDatabase.container();
+
+    /** All that the two tables have of each piece. */
+    private static final String INDEX = """
+            SELECT concat_ws(' ', tenant_id, application_id, document_id, version, tokenizer, position, data_class,
+                array_to_string(acl, '+'), terms, size) FROM engine.knowledge_search_terms
+            UNION ALL
+            SELECT concat_ws(' ', tenant_id, application_id, document_id, version, space, position, data_class,
+                array_to_string(acl, '+'), embedding) FROM engine.knowledge_vectors
+            ORDER BY 1
+            """;
+
+    @Test
+    void whatWasTakenInBeforeIsThere() throws Exception {
+        migrateUpToM4();
+        TestDatabase.asAdmin(DATABASE, """
+                SET search_path = engine;
+                INSERT INTO knowledge_documents (document_id, tenant_id, application_id, external_id, version, searchable_version)
+                VALUES ('doc_1', 'ten_1', 'app_1', 'faq', 2, 1), ('doc_2', 'ten_2', 'app_2', 'faq', 1, 1);
+                INSERT INTO knowledge_document_versions
+                    (tenant_id, document_id, version, job_id, title, data_class, acl, content, content_hash)
+                VALUES ('ten_1', 'doc_1', 1, 'job_1', 'Hours', 'public', '{public}', 'From ten. Until seven.', repeat('a', 64)),
+                       ('ten_1', 'doc_1', 2, 'job_2', 'Hours', 'public', '{public}', 'From nine.', repeat('b', 64)),
+                       ('ten_2', 'doc_2', 1, 'job_3', 'Hours', 'internal', '{public}', 'From noon.', repeat('c', 64));
+                INSERT INTO knowledge_chunks (tenant_id, document_id, version, position, content)
+                VALUES ('ten_1', 'doc_1', 1, 1, 'From ten.'), ('ten_1', 'doc_1', 1, 2, 'Until seven.'),
+                       ('ten_2', 'doc_2', 1, 1, 'From noon.');
+                INSERT INTO knowledge_search_terms
+                    (tenant_id, document_id, version, position, application_id, data_class, acl, tokenizer, terms)
+                VALUES ('ten_1', 'doc_1', 1, 1, 'app_1', 'public', '{public}', 'cjk-bigrams-1', 'hours:1A ten:2'),
+                       ('ten_1', 'doc_1', 1, 2, 'app_1', 'public', '{public}', 'cjk-bigrams-1', 'hours:1A seven:2'),
+                       ('ten_2', 'doc_2', 1, 1, 'app_2', 'internal', '{public}', 'cjk-bigrams-1', 'hours:1A noon:2');
+                INSERT INTO knowledge_vectors
+                    (tenant_id, document_id, version, space, position, application_id, data_class, acl, embedding)
+                VALUES ('ten_1', 'doc_1', 1, 'test/vectors/2', 1, 'app_1', 'public', '{public}', '[1,0]'),
+                       ('ten_1', 'doc_1', 1, 'test/vectors/2', 2, 'app_1', 'public', '{public}', '[0,1]'),
+                       ('ten_2', 'doc_2', 1, 'test/vectors/2', 1, 'app_2', 'internal', '{public}', '[1,1]');
+                """);
+        List<String> before = TestDatabase.firstColumn(DATABASE, INDEX);
+        assertThat(before).hasSize(6);
+
+        assertThat(MigrateRole.run(
+                        "--engine.database.url=" + DATABASE.getJdbcUrl(), "--engine.owner.password=" + TestDatabase.OWNER_PASSWORD))
+                .isZero();
+
+        assertThat(TestDatabase.firstColumn(DATABASE, INDEX)).isEqualTo(before);
+        assertThat(TestDatabase.firstColumn(DATABASE, """
+                SELECT concat_ws(' ', tenant_id, application_id, document_id, version, content) FROM engine.knowledge_document_versions ORDER BY 1
+                """)).containsExactly("ten_1 app_1 doc_1 1 From ten. Until seven.", "ten_1 app_1 doc_1 2 From nine.",
+                "ten_2 app_2 doc_2 1 From noon.");
+        theEngineWorksWithThem();
+    }
+
+    /** Point 158-1: each of the two tables is in 32 parts by application, and nothing is left of how they were. */
+    private static void theEngineWorksWithThem() throws SQLException {
+        assertThat(TestDatabase.firstColumn(DATABASE, """
+                SELECT relname || ' ' || relforcerowsecurity || ' ' || (SELECT count(*) FROM pg_inherits WHERE inhparent = c.oid) FROM pg_class c
+                WHERE relnamespace = 'engine'::regnamespace AND relkind IN ('r', 'p') AND relname LIKE 'knowledge\\_%' AND NOT relispartition
+                ORDER BY relname
+                """)).containsExactly("knowledge_chunks true 0", "knowledge_document_versions true 0", "knowledge_documents true 0",
+                "knowledge_search_terms true 32", "knowledge_vector_jobs true 0", "knowledge_vectors true 32");
+        PgDatabase database = new PgDatabase(new DriverManagerDataSource(DATABASE.getJdbcUrl(), "engine_app", TestDatabase.APP_PASSWORD),
+                Duration.ofSeconds(30));
+        assertThat(new PgSearch(database).find("ten_1", new SearchPort.Question("app_1", "seven", "public", List.of("public"), Set.of(), 10)))
+                .containsExactly(new Hit("doc_1", 1, 2));
+        assertThat(new PgVectors(database).find("ten_1", new VectorStorePort.Question("app_1", "test/vectors/2", new float[] {1, 0}, "public",
+                List.of("public"), Set.of(), 1))).containsExactly(new Hit("doc_1", 1, 1));
+
+        database.inTenantTx("ten_1", tx -> tx.update("DELETE FROM knowledge_documents WHERE document_id = 'doc_1'"));
+        assertThat(TestDatabase.firstColumn(DATABASE, INDEX)).hasSize(2).allMatch(row -> row.startsWith("ten_2 app_2 doc_2 1 "));
+    }
+
+    private static void migrateUpToM4() throws Exception {
+        assertThat(TestDatabase.createRoles(
+                        DATABASE, "owner_password=" + TestDatabase.OWNER_PASSWORD, "app_password=" + TestDatabase.APP_PASSWORD)
+                .getExitCode()).isZero();
+        PGSimpleDataSource owner = new PGSimpleDataSource();
+        owner.setUrl(DATABASE.getJdbcUrl());
+        owner.setUser("engine_owner");
+        owner.setPassword(TestDatabase.OWNER_PASSWORD);
+        owner.setOptions("-c row_security=off");
+        Flyway.configure().dataSource(owner).schemas("engine").createSchemas(false).table("flyway_history_knowledge")
+                .locations("classpath:db/migration/knowledge").baselineOnMigrate(true).baselineVersion("0")
+                .target("4").load().migrate();
+    }
+}

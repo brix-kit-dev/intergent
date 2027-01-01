@@ -78,7 +78,7 @@ deploy/dev/migrate.sh
 
 ## 数据库迁移
 
-迁移脚本放在所属模块的目录里，如 `engine/core/src/main/resources/db/migration/tenancy`。目录名就是模块名，新模块加目录就行，不用登记。每个模块有自己的历史表 `flyway_history_<模块>`，所以版本号互不影响，模块拆走时脚本和历史一起带走。现在有五个模块：`tenancy`、`conversation`、`trust`、`metering` 和 `jobs`。`conversation` 的脚本在 `engine/modules/src/main/resources/db/migration/conversation`，`trust` 的在 `engine/core/src/main/resources/db/migration/trust`（M3-5-1），`metering` 的在 `engine/core/src/main/resources/db/migration/metering`（M3-6-1），`jobs` 的在 `engine/core/src/main/resources/db/migration/jobs`（第 20 点），都从 `V1` 编号。
+迁移脚本放在所属模块的目录里，如 `engine/core/src/main/resources/db/migration/tenancy`。目录名就是模块名，新模块加目录就行，不用登记。每个模块有自己的历史表 `flyway_history_<模块>`，所以版本号互不影响，模块拆走时脚本和历史一起带走。现在有六个模块：`tenancy`、`conversation`、`knowledge`、`trust`、`metering` 和 `jobs`。`conversation` 和 `knowledge` 的脚本在 `engine/modules/src/main/resources/db/migration` 下，`trust` 的在 `engine/core/src/main/resources/db/migration/trust`（M3-5-1），`metering` 的在 `engine/core/src/main/resources/db/migration/metering`（M3-6-1），`jobs` 的在 `engine/core/src/main/resources/db/migration/jobs`（第 20 点），都从 `V1` 编号。
 
 真实单元这样运行，部署时跑一次：
 
@@ -158,6 +158,8 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_OWNER_PASSWO
 没有上下文的情况在新连接和复用的连接上各跑一次。两种连接状态不同：复用的连接上这个变量是空串，新连接上没有这个变量。
 
 **新表：** 在测试的 `SAMPLES` 里加一条样例行，父表排在子表前面。不加时这个测试类全部失败，所以新表漏不掉。只追加的表用 `Sample.appendOnly` 加，只能由表自己的规则改的表用 `Sample.refusingChanges` 加，测试就改为检查改和删都被拒绝；能改不能删的表用 `Sample.keptAndChanged` 加，测试检查改只影响自己的行、删被拒绝；只能抹掉机密的表用 `Sample.wipesOwnRows` 加，带上抹掉的语句，测试检查它只抹掉自己的行，改 `tenant_id` 和删都被拒绝。
+
+**分成几份的表（第 158 点）：** PostgreSQL 把这种表的每一份也当成一张表，直接查某一份时，只按那一份自己的策略。所以每一份都和总表一样开 `FORCE` 和策略，但不授权给任何人，读写都经过总表；样例行只给总表加。建的时候照 [V6__search_table_parts.sql](engine/modules/src/main/resources/db/migration/knowledge/V6__search_table_parts.sql) 写，目录检查逐份查。
 
 这个测试只看得到样例行用到的值。红线 T-1 和 T-5 的迁移部分由目录检查 [CatalogCheck.java](engine/adapters/store-postgres/src/test/java/aie/adapters/storepg/CatalogCheck.java) 管。它在所有脚本跑完后读数据库目录，所以后面的脚本撤掉前面的保护也逃不掉：
 
@@ -1765,6 +1767,7 @@ curl -s -X PUT http://127.0.0.1:18080/v1/knowledge/documents/faq:opening-hours -
   - **模型不收的内容：** 每一段都不会太长，所以多半是模型配错了，比如维数不对。日志里有一条警告，文档先按关键词查；作业等着，配好以后自己补上，不用再推一次。
   - **和回答用同一份预算：** 都算在租户的平台预算里，所以推很多文档会占掉回答的钱。只改标题、网址、语言这些，也算一个新版本，会全部重算。
   - **花多少钱：** 一份 2,000 字的日语文档约 0.03 美分。
+- **关键词和向量的表分成 32 份（第 158 点）：** `knowledge_search_terms` 和 `knowledge_vectors` 按应用分，一个应用的都在同一份里，检索和入库只读写那一份。分几份、为什么，见 [V-8](docs/verification/V-8.md)。
 - **最多 1 万段（第 147 点）：** 一个应用的文档合起来最多 1 万段，大约 2,700 份 2,000 字的日语文档；再多，检索就慢了。满了回 422 `knowledge_limit_exceeded`，什么都不存。推的时候先按字数估，入库切完改成准数，所以可能差一点。换掉已有的一份，只要段数不比它多，满了也收。现在看不到还剩多少。
 
 **查作业（第 144 点）：** `GET /v1/jobs/{job_id}` 返回类型、状态和时间。状态有 `queued`、`running`、`succeeded`、`failed`、`canceled`，失败的带 `error_code`；要重试的在等的时候是 `queued`。作业从开始算起能查 30 天，之后回 404；同一个租户再开新作业时，顺手删掉旧的。没做完的不删。

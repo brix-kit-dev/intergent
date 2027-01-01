@@ -81,7 +81,9 @@ class DocumentsTest {
     @BeforeEach
     void startWithTwoApplicationsOfOneTenantAndOneOfAnother() throws SQLException {
         TestDatabase.asAdmin(DATABASE, """
-                TRUNCATE engine.tenancy_tenants, engine.jobs_jobs, engine.knowledge_documents CASCADE;
+                -- Row by row, as to TRUNCATE the 64 parts of the index takes a tenth of a second.
+                DELETE FROM engine.knowledge_documents;
+                TRUNCATE engine.tenancy_tenants, engine.jobs_jobs CASCADE;
                 INSERT INTO engine.tenancy_tenants (tenant_id, cell_id) VALUES ('ten_a', 'jp1'), ('ten_b', 'jp1');
                 INSERT INTO engine.tenancy_applications (application_id, tenant_id, environment, api_version, default_data_class)
                 VALUES ('app_a', 'ten_a', 'test', '2026-11-05', 'internal'),

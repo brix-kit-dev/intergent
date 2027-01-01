@@ -202,8 +202,8 @@ class PackagedJarIT {
                 INSERT INTO engine.knowledge_documents (document_id, tenant_id, application_id, external_id, version)
                 VALUES ('doc_1', 'ten_worker', 'app_worker', 'faq', 1);
                 INSERT INTO engine.knowledge_document_versions
-                    (tenant_id, document_id, version, job_id, title, data_class, acl, content, content_hash)
-                VALUES ('ten_worker', 'doc_1', 1, 'job_1', 'FAQ', 'public', '{public}', '10時から19時です。', repeat('a', 64));
+                    (tenant_id, application_id, document_id, version, job_id, title, data_class, acl, content, content_hash)
+                VALUES ('ten_worker', 'app_worker', 'doc_1', 1, 'job_1', 'FAQ', 'public', '{public}', '10時から19時です。', repeat('a', 64));
                 """);
         Started worker = start(Map.of("ENGINE_APP_PASSWORD", TestDatabase.APP_PASSWORD, "DEPLOY_REGION", "dev",
                 "ENGINE_DEFAULT_MONTHLY_BUDGET_USD", "100"), "--role=worker");

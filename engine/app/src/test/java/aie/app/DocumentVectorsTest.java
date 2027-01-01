@@ -111,7 +111,9 @@ class DocumentVectorsTest {
     @BeforeEach
     void startWithoutDocuments() throws SQLException {
         TestDatabase.asAdmin(DATABASE, """
-                TRUNCATE engine.tenancy_tenants, engine.jobs_jobs, engine.knowledge_documents CASCADE;
+                -- Row by row, as to TRUNCATE the 64 parts of the index takes a tenth of a second.
+                DELETE FROM engine.knowledge_documents;
+                TRUNCATE engine.tenancy_tenants, engine.jobs_jobs CASCADE;
                 INSERT INTO engine.tenancy_tenants (tenant_id, cell_id) VALUES ('ten_a', 'jp1');
                 INSERT INTO engine.tenancy_applications (application_id, tenant_id, environment, api_version, default_data_class)
                 VALUES ('app_a', 'ten_a', 'test', '2026-11-05', 'internal');
@@ -350,12 +352,12 @@ class DocumentVectorsTest {
         runNext();
         PgVectors store = new PgVectors(database);
         String document = TestDatabase.firstColumn(DATABASE, "SELECT document_id FROM engine.knowledge_documents").getFirst();
-        store.add("ten_a", new VectorStorePort.Version("app_a", document, 1, "public", List.of("public")), "test/others/3", 1,
-                List.of(new float[] {1, 2, 3}));
+        VectorStorePort.Version first = new VectorStorePort.Version("app_a", document, 1, "public", List.of("public"));
+        store.add("ten_a", first, "test/others/3", 1, List.of(new float[] {1, 2, 3}));
 
         runNext();
 
-        assertThat(store.last("ten_a", document, 1, SPACE)).isEqualTo(1);
+        assertThat(store.last("ten_a", first, SPACE)).isEqualTo(1);
         assertThat(stored()).hasSize(2);
     }
 
@@ -372,8 +374,8 @@ class DocumentVectorsTest {
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT position || ' ' || array_to_string(acl, ' ') || ' ' || round((embedding::extensions.vector::real[])[1]::numeric, 2)"
                 + " FROM engine.knowledge_vectors ORDER BY position")).containsExactly("1 public staff 1.00", "2 public staff 0.10",
                         "3 public staff 5.00");
-        assertThat(store.last("ten_a", document, 1, SPACE)).isEqualTo(3);
-        assertThat(store.last("ten_b", document, 1, SPACE)).as("another tenant").isZero();
+        assertThat(store.last("ten_a", first, SPACE)).isEqualTo(3);
+        assertThat(store.last("ten_b", first, SPACE)).as("another tenant").isZero();
         assertThatThrownBy(() -> store.add("ten_a", new VectorStorePort.Version("app_a", document, 2, "public", List.of("public")),
                 SPACE, 1, List.of(new float[] {1, 2}))).isInstanceOf(DatabaseException.class);
         assertThatThrownBy(() -> store.add("ten_b", first, SPACE, 1, List.of(new float[] {1, 2}))).isInstanceOf(DatabaseException.class);

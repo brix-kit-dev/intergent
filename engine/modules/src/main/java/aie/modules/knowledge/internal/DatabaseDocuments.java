@@ -79,8 +79,8 @@ public final class DatabaseDocuments implements Documents {
             """;
     private static final String ADD_VERSION = """
             INSERT INTO knowledge_document_versions
-                (tenant_id, document_id, version, job_id, title, url, locale, data_class, acl, content, content_hash)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, string_to_array(?, ' '), ?, ?)
+                (tenant_id, application_id, document_id, version, job_id, title, url, locale, data_class, acl, content, content_hash)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, string_to_array(?, ' '), ?, ?)
             """;
 
     private static final Logger LOG = LoggerFactory.getLogger(DatabaseDocuments.class);
@@ -138,8 +138,8 @@ public final class DatabaseDocuments implements Documents {
                 break;
             }
             tx.update(REMOVE_OVERTAKEN, documentId);
-            tx.update(ADD_VERSION, caller.tenantId(), documentId, version, jobId, content.title(), content.url(), content.locale(),
-                    dataClass.wireName(), String.join(" ", content.acl()), content.text(), hash);
+            tx.update(ADD_VERSION, caller.tenantId(), caller.applicationId(), documentId, version, jobId, content.title(), content.url(),
+                    content.locale(), dataClass.wireName(), String.join(" ", content.acl()), content.text(), hash);
             return new Written(find(tx, caller, externalId).orElseThrow().document(),
                     overtaken == null || overtaken.isSearchable() ? null : overtaken.jobId());
         });
