@@ -1327,7 +1327,7 @@ class RetrievalTest {
      */
     @Test
     void aShopsQuestionsFindTheirDocumentsInOtherWords() throws IOException {
-        Embeddings model = Models.embeddings(RegionPacks.read("jp"), new RecordedVectors(), (entry, content) -> { },
+        Embeddings model = Models.embeddings(RegionPacks.read("jp"), new RecordedVectors(RecordedVectors.SHOP), (entry, content) -> { },
                 estimate -> used -> { }, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY, TestApi.TENANT_CALLS, database::insideTx);
         for (String[] document : shop()) {
             addWithVectors(CALLER, document[0], content(document[1], document[2], DataClass.PUBLIC), model);
@@ -1343,18 +1343,13 @@ class RetrievalTest {
      */
     @Test
     void theQuestionsThatFollowFindTheirPassages() throws IOException {
-        Embeddings model = Models.embeddings(RegionPacks.read("jp"), new RecordedVectors(), (entry, content) -> { },
+        Embeddings model = Models.embeddings(RegionPacks.read("jp"), new RecordedVectors(RecordedVectors.SHOP), (entry, content) -> { },
                 estimate -> used -> { }, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY, TestApi.TENANT_CALLS, database::insideTx);
         for (String[] document : shop()) {
             addWithVectors(CALLER, document[0], content(document[1], document[2], DataClass.PUBLIC), model);
         }
-        // As texts that are masked and not checked, as no gateway has checked these questions here.
-        Embeddings each = (Embeddings) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {Embeddings.class},
-                (proxy, method, arguments) -> method.getName().equals("ofQuestion") && arguments[0] instanceof Embeddings.Question question
-                        ? model.embed(new Embeddings.Request(question.tenantId(), question.applicationId(), question.dataClass(),
-                                question.texts()))
-                        : method.invoke(model, arguments));
-        Retrieval shop = new IndexRetrieval(database, applications, endUsers, index, vectors, Optional.of(each), DataClass.INTERNAL);
+        Retrieval shop = new IndexRetrieval(database, applications, endUsers, index, vectors,
+                Optional.of(ExamRoom.unchecked(model)), DataClass.INTERNAL);
         List<String[]> questions = Files.readAllLines(SHOP.resolve("follow-ups.tsv")).stream().map(line -> line.split("\t")).toList();
         assertThat(questions).hasSize(44);
 

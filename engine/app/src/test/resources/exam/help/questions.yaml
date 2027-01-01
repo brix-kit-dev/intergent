@@ -1,0 +1,712 @@
+acl:
+  ja/admin-audit-log: ["group:admins"]
+  ja/admin-data-export: ["group:admins"]
+  ja/admin-ip-allowlist: ["group:admins"]
+questions:
+  # paraphrase: 30
+  - id: help-001
+    part: practice
+    kind: paraphrase
+    question: "パスワドを何度も打ち間違えて入れなくなりました。もうすぐ始業なので15分も待っていられません。すぐ入れるようにする方法はないですか？"
+    evidence:
+      - {document: ja/sign-in, text: "管理者にメンバー一覧から「ロック解除」をしてもらえます"}
+    answer: "管理者に頼めば、メンバー一覧から「ロック解除」をしてもらえる。"
+  - id: help-002
+    part: final
+    kind: paraphrase
+    question: "入口のタブレットで番号だけ打って出勤しているパートです。会社用のメールは持っていません。その番号を忘れてしまったのですが、自分で作り直せますか"
+    evidence:
+      - {document: ja/reset-password, text: "管理者に PIN の再発行を依頼してください"}
+    answer: "自分では作り直せない。管理者に PIN の再発行を依頼する。"
+  - id: help-003
+    part: practice
+    kind: paraphrase
+    question: "旅行先でスマホをなくしました。ログインのときに出す6桁の数字はそのスマホでしか見られず、いざという時用の控えも取っていません。私はふつうの社員です。どうしたらまた入れますか？"
+    evidence:
+      - {document: ja/two-step-verification, text: "管理者にメンバー一覧から二段階認証の解除を依頼してください"}
+    answer: "管理者に頼んで、メンバー一覧から二段階認証を解除してもらう。"
+  - id: help-004
+    part: final
+    kind: paraphrase
+    question: "10日前に新人へ登録用のメールを送ったのですが、放置されていて、今押しても開けないそうです。もう一回送るにはどこを押せばいい？"
+    evidence:
+      - {document: ja/invite-members, text: "一覧の「招待中」タブから「再送」してください"}
+    answer: "メンバー一覧の「招待中」タブから「再送」する（リンクの期限は7日で、再送すると前のリンクは使えなくなる）。"
+  - id: help-005
+    part: practice
+    kind: paraphrase
+    question: "来月社長が代替わりします。ツムギでいちばん上の立場になっているのは今の社長なので、それを次の社長に引き継ぎたいのですが、どうやればいいでしょうか。"
+    evidence:
+      - {document: ja/roles-permissions, text: "現在のオーナーが「会社設定」→「オーナーの譲渡」で管理者を指定し、指定された人が 72 時間以内に承諾します"}
+    answer: "今のオーナーが「会社設定」→「オーナーの譲渡」で管理者を1人指定し、指定された人が72時間以内に承諾する。"
+  - id: help-006
+    part: practice
+    kind: paraphrase
+    question: "営業の人たちは家からそのままお客さんのところへ行って、会社に寄らずに帰ることが多いんです。会社から離れているとスマホで出勤を押してもはじかれてしまうので、この人たちだけ何とかなりませんか？"
+    evidence:
+      - {document: ja/location-restriction, text: "直行直帰の社員などは、メンバーごとに対象外にできます"}
+    answer: "できる。位置制限はメンバーごとに対象外に設定できる（設定するのはオーナーか管理者）。"
+  - id: help-007
+    part: final
+    kind: paraphrase
+    question: "昨日の出勤時刻を直してほしいと送ったんですが、よく見たら元の時刻で合ってました。上司はまだ見てないみたい。なかったことにできる？"
+    evidence:
+      - {document: ja/correct-clock, text: "申請中の内容は、承認される前なら取り下げられます"}
+    answer: "できる。承認される前なら申請を取り下げられる。"
+  - id: help-008
+    part: final
+    kind: paraphrase
+    question: "きのう帰りに押し忘れて、気づかないまま今朝ふつうに「出勤」を押しちゃいました。まずかったですか？"
+    evidence:
+      - {document: ja/forgot-clock-out, text: "「未退勤」のまま次の出勤打刻をすることはできます"}
+    answer: "問題ない。未退勤のままでも次の出勤打刻はできる。ただし前の日の未退勤は残るので、修正を申請する必要がある。"
+  - id: help-009
+    part: final
+    kind: paraphrase
+    question: "来月2週間ほど海外に行きます。その間、部下から上がってくる届けを別の課長に見てもらいたいのですが、どこで頼んでおけますか"
+    evidence:
+      - {document: ja/approval-routes, text: "「個人設定」→「代理承認者」で期間と代理の人を指定します"}
+    answer: "「個人設定」→「代理承認者」で、期間と代理の人を指定する。"
+  - id: help-010
+    part: practice
+    kind: paraphrase
+    question: "昨日の夜、働きすぎのラインを超えたはずなのに、帰るときには何も知らせが来なかった。その場で来ないのはなぜ？"
+    evidence:
+      - {document: ja/overtime-alerts, text: "毎朝 **6:00** に前日までの打刻を集計して送ります"}
+    answer: "打刻した瞬間には通知されない。毎朝6:00に前日までの打刻を集計して送る仕組みだから。"
+  - id: help-011
+    part: practice
+    kind: paraphrase
+    question: "先月分を一度確定させたあと、元に戻してもらって1人の時間を直しました。給料計算のソフトには前のファイルをもう入れてあるんですが、そっちも勝手に直ってくれますか？"
+    evidence:
+      - {document: ja/monthly-closing, text: "自動では更新されないため、出力し直す必要があります"}
+    answer: "直らない。取り込み済みのファイルは自動では更新されないので、もう一度締めてから出力し直す。"
+  - id: help-012
+    part: practice
+    kind: paraphrase
+    question: "「早番」の始まりを30分遅くしたのに、もう組んである来週の表は前の時間のままです。一つずつ直さずに新しい時間にそろえたい"
+    evidence:
+      - {document: ja/shift-templates, text: "対象期間を選んで「ひな形を再適用」を実行します"}
+    answer: "対象期間を選んで「ひな形を再適用」を実行する。"
+  - id: help-013
+    part: final
+    kind: paraphrase
+    question: "今月いっぱいで使うのをやめる手続きをしたオーナーです。社員に反対されて、やっぱり続けることにしました。まだ月の途中ですが、やめるのをやめられますか？"
+    evidence:
+      - {document: ja/cancel-data-retention, text: "利用終了日の前日までは、「プランと請求」画面の「解約を取り消す」で元に戻せます"}
+    answer: "できる。利用終了日の前日までなら、「プランと請求」画面の「解約を取り消す」で元に戻せる。"
+  - id: help-014
+    part: final
+    kind: paraphrase
+    groups: [admins]
+    question: "会社の回線からしか開けないようにしていたら、回線業者を変えたとたんに全員はじかれて、社長も私も入れません。どうすれば復旧できますか"
+    evidence:
+      - {document: ja/admin-ip-allowlist, text: "全員が入れなくなった場合は、オーナーが登録メールアドレスからサポートに連絡してください"}
+    answer: "オーナーが登録メールアドレスからサポートに連絡する。本人確認の後、制限を一時的に無効にしてもらえる。"
+  - id: help-015
+    part: practice
+    kind: paraphrase
+    question: "夜中や明け方にツムギのお知らせでスマホが鳴ると目が覚めてしまいます。寝ている時間は静かにしてくれるんでしょうか？"
+    evidence:
+      - {document: zh/notifications, text: "默认 22:00 到次日 7:00 不发推送，通知会在 7:00 汇总送达"}
+    answer: "初期設定では22:00〜翌7:00はプッシュ通知が止まり、7:00にまとめて届く（24時間以内に始まるシフトの変更だけはすぐ届く）。時間帯は自分で変えられる。"
+  - id: help-016
+    part: final
+    kind: paraphrase
+    question: "ふだん使っている Google の予定表に、自分の出勤日も並べて見られるようにしたいです。ツムギ側では何をすればいいですか？"
+    evidence:
+      - {document: en/calendar-sync, text: "Select **Create subscription address**"}
+    answer: "「My settings > Calendar」（個人設定のカレンダー）で購読用アドレスを作り（Create subscription address）、予定表アプリの「URL で追加」に貼り付ける。"
+  - id: help-017
+    part: final
+    kind: paraphrase
+    question: "We have one PC at reception that everybody uses. If I just walk away from it after checking my hours, can the next person get into my stuff?"
+    evidence:
+      - {document: en/sign-in, text: "A shared computer keeps your session until the limit above, so sign out from the top-right menu"}
+    answer: "Yes. The browser keeps you signed in until 8 hours without activity, so sign out from the top-right menu when you finish."
+  - id: help-018
+    part: final
+    kind: paraphrase
+    question: "I think someone who used to work with me still has the link that shows my roster in their phone. How do I cut them off?"
+    evidence:
+      - {document: en/calendar-sync, text: "select **Regenerate**; the old address stops working at once"}
+    answer: "Select Regenerate for the calendar address. The old address stops working at once, and you have to subscribe again with the new one."
+  - id: help-019
+    part: practice
+    kind: paraphrase
+    question: "no signal at all in the basement where I work. can I ask for next friday off from down there or do I have to go upstairs first"
+    evidence:
+      - {document: en/offline-mode, text: "Leave, correction and overtime requests"}
+    answer: "You need a connection first: leave requests do not work offline."
+  - id: help-020
+    part: practice
+    kind: paraphrase
+    question: "The company login service we use for everything is down today, and in Tsumugi we made it the only way in. Is really everyone locked out, or is there somebody who can still open it?"
+    evidence:
+      - {document: en/single-sign-on, text: "the owner can still sign in with a password"}
+    answer: "The owner can still sign in with a password, even when SSO is required. (People without an email address also keep using their PIN at shared terminals.)"
+  - id: help-021
+    part: final
+    kind: paraphrase
+    question: "i made a key for the api yesterday and closed the page before writing it down, where can I look it up again"
+    evidence:
+      - {document: en/api-tokens, text: "A lost token cannot be recovered; delete it and create another"}
+    answer: "Nowhere: it is shown only once and cannot be recovered. Delete that token and create another."
+  - id: help-022
+    part: final
+    kind: paraphrase
+    question: "Our server that listens for what happens in Tsumugi was broken for most of last week. It has been fine since Monday but nothing comes in any more. How do we get it going again, and will we still recieve what we missed?"
+    evidence:
+      - {document: en/webhooks, text: "Turn it back on by hand; events from the disabled period are not resent"}
+    answer: "An endpoint that fails continuously for 3 days is disabled. Turn it back on by hand; events from the time it was disabled are not sent again."
+  - id: help-023
+    part: practice
+    kind: paraphrase
+    groups: [admins]
+    question: "Somebody may have been guessing our people's passwords at night. Is there anywhere I can see the failed attempts and where they came from?"
+    evidence:
+      - {document: ja/admin-audit-log, text: "サインインの成功と失敗（IP アドレスと端末の種類を含む）"}
+    answer: "Yes, in the audit log (Company settings > Audit log, on Business and Enterprise). It records successful and failed sign-ins with the IP address and type of device."
+  - id: help-024
+    part: practice
+    kind: paraphrase
+    question: "Our company card expired and the payment bounced, several times by now. If nobody sorts this out, can staff at least still punch in and out?"
+    evidence:
+      - {document: zh/billing, text: "账户变为只读：员工可以继续打卡，但不能排班、审批或导出"}
+    answer: "Yes. If the retries (3 within 14 days) fail, the account becomes read-only: people can still clock in and out, but scheduling, approvals and exports stop until the bill is paid."
+  - id: help-025
+    part: final
+    kind: paraphrase
+    question: "下个月想哪几天休息，昨天忘了填，今天系统已经不让改了，还有办法吗？"
+    evidence:
+      - {document: zh/shift-publishing, text: "过了截止日期只能联系主管代为修改"}
+    answer: "过了截止日期自己不能再改，只能联系主管代为修改。"
+  - id: help-026
+    part: practice
+    kind: paraphrase
+    question: "手一滑把下周排好的班给删了，能不能弄回来？急"
+    evidence:
+      - {document: zh/security-backups, text: "误删班次可在 30 天内从“回收站”自行还原"}
+    answer: "可以，30 天内能从“回收站”自行还原。"
+  - id: help-027
+    part: practice
+    kind: paraphrase
+    question: "我下周要买新手机。现在登录的时候要看旧手机里那个六位数字，旧的还在我手上，换之前要不要先弄点什么？"
+    evidence:
+      - {document: zh/two-step-verification, text: "换机前先在安全设置中重新绑定验证器"}
+    answer: "要。换手机之前，先在安全设置中重新绑定验证器。"
+  - id: help-028
+    part: practice
+    kind: paraphrase
+    question: "下周要去外地客户那里待三天。我们公司规定手机只有在办公室附近点“上班”才有效，可那几天我还是得用手机点，要找谁、怎么弄？"
+    evidence:
+      - {document: zh/clock-in-methods, text: "设置了地点限制时，请管理员把该员工设为不受限制"}
+    answer: "请管理员把你设为不受地点限制，这样在外地也能用手机打卡。"
+  - id: help-029
+    part: final
+    kind: paraphrase
+    question: "请假单交上去一个多星期了，领导一直没点。会不会到了时间自己就算通过了？"
+    evidence:
+      - {document: ja/approval-routes, text: "自動で承認されることはありません"}
+    answer: "不会，系统不会自动批准。3 天未处理会再次提醒审批人，满 7 天还会通知管理员。"
+  - id: help-030
+    part: final
+    kind: paraphrase
+    question: "地下仓库没信号，手机上打的卡旁边一直有个小云朵。我想把 app 删了重装一下，行吗？"
+    evidence:
+      - {document: en/offline-mode, text: "Do not sign out, delete the app or reset the terminal while records are waiting"}
+    answer: "不行。云朵表示记录还没上传，这时删除应用会丢失这些记录。等有网络、自动同步完再删。"
+
+  # value: 16
+  - id: help-031
+    part: final
+    kind: value
+    question: "パスワードを忘れたときに届く再設定メールのリンクは、何分以内に開けばいいですか？招待メールのほうではありません。"
+    evidence:
+      - {document: ja/reset-password, text: "再設定リンクの有効期限は **60 分**で、1 回だけ使えます"}
+    answer: "60分以内（1回だけ使える）。"
+  - id: help-032
+    part: final
+    kind: value
+    question: "二段階認証の確認コードを続けて間違えてロックされました。パスワードじゃなくてコードのほうです。どのくらい待てば解除されますか"
+    evidence:
+      - {document: ja/two-step-verification, text: "確認コードを **10 回**続けて間違えると、**1 時間**ロックされます"}
+    answer: "1時間（確認コードを10回続けて間違えた場合）。"
+  - id: help-033
+    part: final
+    kind: value
+    question: "共有の打刻端末で PIN を間違えた場合、何回で入力できなくなって、それは何分続きますか？"
+    evidence:
+      - {document: ja/invite-members, text: "PIN を 3 回間違えると、その端末では 5 分間入力できなくなります"}
+    answer: "3回間違えると、その端末では5分間入力できなくなる。"
+  - id: help-034
+    part: final
+    kind: value
+    question: "給与データの作成完了の通知に付いてくるリンクは何時間使えますか。出力履歴に残る期間ではなく、リンクそのものの期限です。"
+    evidence:
+      - {document: ja/payroll-export, text: "作成完了の通知にあるリンクは **24 時間**有効です"}
+    answer: "24時間。"
+  - id: help-035
+    part: final
+    kind: value
+    groups: [admins]
+    question: "全データの一括出力で作った ZIP、ダウンロードリンクは何時間有効？給与データのリンクのことではなく"
+    evidence:
+      - {document: ja/admin-data-export, text: "ダウンロードリンクの有効期限は **48 時間**です"}
+    answer: "48時間。"
+  - id: help-036
+    part: final
+    kind: value
+    question: "一度締めた月の締めを解除できるのは、締めた日からどのくらいの間ですか。本人が打刻の修正を申請できる日数とは別の話です。"
+    evidence:
+      - {document: ja/monthly-closing, text: "解除できるのは、締めた日から **6 か月以内**です"}
+    answer: "締めた日から6か月以内。"
+  - id: help-037
+    part: practice
+    kind: value
+    question: "まだ締めていない月の打刻ミス、メンバー本人が修正を申請できるのは何日前の分まで？"
+    evidence:
+      - {document: ja/correct-clock, text: "メンバー本人が申請できるのは、対象日から **60 日以内**です"}
+    answer: "対象日から60日以内の分まで。"
+  - id: help-038
+    part: practice
+    kind: value
+    question: "代理承認者を立てておける期間は最長で何日ですか？承認が止まったときに再通知が来るまでの日数ではありません"
+    evidence:
+      - {document: ja/approval-routes, text: "期間は最長 **90 日**です"}
+    answer: "最長90日。"
+  - id: help-039
+    part: practice
+    kind: value
+    question: "シングルサインオンの証明書の期限が近づくと、管理者には何日前にメールが来ますか。API トークンの期限のお知らせとは別に知りたいです。"
+    evidence:
+      - {document: en/single-sign-on, text: "We email administrators 30 days and again 7 days before the certificate expires"}
+    answer: "30日前と7日前の2回。"
+  - id: help-040
+    part: practice
+    kind: value
+    question: "What's the latest I can send a shift swap request? I mean me sending it, not by when my manager has to approve it."
+    evidence:
+      - {document: en/shift-swap, text: "A request must be made at least 24 hours before the shift starts"}
+    answer: "At least 24 hours before the shift starts."
+  - id: help-041
+    part: final
+    kind: value
+    question: "How long does a payroll file stay in the export history? Not the link in the notification, I know that one is short."
+    evidence:
+      - {document: en/payroll-export, text: "download the file from **Export history**, which keeps it for 30 days"}
+    answer: "30 days. After that it is removed and has to be created again."
+  - id: help-042
+    part: practice
+    kind: value
+    question: "API lists: whats the biggest number of items I can get on one page, not the default"
+    evidence:
+      - {document: en/api-tokens, text: "Lists return 100 items per page by default, 500 at most"}
+    answer: "500 items per page (the default is 100)."
+  - id: help-043
+    part: final
+    kind: value
+    question: "How many days into the future does the calender subscription show my shifts? I don't mean what the phone app keeps when it is offline."
+    evidence:
+      - {document: en/calendar-sync, text: "The feed covers 30 days in the past and 90 days ahead"}
+    answer: "90 days ahead (and 30 days back)."
+  - id: help-044
+    part: practice
+    kind: value
+    question: "解约之后，备份里的那份数据要多久才会清掉？我问的不是 90 天的那个保留期。"
+    evidence:
+      - {document: zh/cancel-data-retention, text: "备份中的副本在之后 35 天内清除"}
+    answer: "保留期结束之后的 35 天内清除。"
+  - id: help-045
+    part: practice
+    kind: value
+    question: "企业版合同里约定的每月可用性是百分之几？不是对所有套餐说的那个目标"
+    evidence:
+      - {document: zh/status-maintenance, text: "企业版合同约定 99.95%"}
+    answer: "99.95%（一般目标为 99.9%）。"
+  - id: help-046
+    part: practice
+    kind: value
+    question: "我是审批人，把待审批邮件改成了每天一封，这封邮件几点发？不是免打扰结束后的那批推送。"
+    evidence:
+      - {document: zh/notifications, text: "审批人可以把待审批邮件改为每天一封，固定在 8:00 发送"}
+    answer: "固定在每天 8:00 发送。"
+
+  # table: 14
+  - id: help-047
+    part: final
+    kind: table
+    question: "ずっとフリープランで使ってきた会社が解約した場合、データは何日間残してもらえますか？"
+    evidence:
+      - {document: ja/cancel-data-retention, text: "| フリープラン | 30 日 |"}
+    answer: "30日間。"
+  - id: help-048
+    part: practice
+    kind: table
+    question: "定期メンテナンスの時間帯に出勤する人がいます。入口に置いてある打刻端末はその間も使えますか"
+    evidence:
+      - {document: zh/status-maintenance, text: "| 打卡终端 | 离线记录，结束后自动同步 |"}
+    answer: "使える。メンテナンス中はオフラインで記録され、終わった後に自動で同期される。"
+  - id: help-049
+    part: practice
+    kind: table
+    question: "ビジネスプランです。サポートに問い合わせたら最初の返事はいつごろ来ますか？"
+    evidence:
+      - {document: ja/support-hours, text: "| ビジネス | メール、チャット | 平日 9:00〜18:00 | 1 営業日以内 |"}
+    answer: "1営業日以内が目安。"
+  - id: help-050
+    part: final
+    kind: table
+    question: "ビジネスプランだと、勤怠データは何年前の分まで画面でさかのぼって見られる？"
+    evidence:
+      - {document: ja/plans-pricing, text: "| 勤怠データを画面で見られる期間 | 1 年 | 3 年 | 5 年 | 7 年 |"}
+    answer: "5年分。"
+  - id: help-051
+    part: final
+    kind: table
+    question: "スタンダードプランで、残業アラートのしきい値は初期設定のままです。月の時間外が40時間に達したとき、知らせが行くのは誰ですか。"
+    evidence:
+      - {document: ja/overtime-alerts, text: "| 警告 | 40 時間 | 本人、マネージャー、管理者 |"}
+    answer: "本人、マネージャー、管理者（オーナーに届くのは45時間から）。"
+  - id: help-052
+    part: final
+    kind: table
+    question: "社員の一覧を CSV で入れようとしたら TMG-3004 って出た。何がだめなの"
+    evidence:
+      - {document: ja/csv-import, text: "| TMG-3004 | 日付の形式が違う |"}
+    answer: "日付の形式が違う。入社日（join_date）は YYYY-MM-DD 形式で書く。"
+  - id: help-053
+    part: practice
+    kind: table
+    question: "拘束7時間のシフトのひな形を作ると、休憩は最初から何分入りますか？"
+    evidence:
+      - {document: ja/shift-templates, text: "| 6 時間超〜8 時間以下 | 45 分 |"}
+    answer: "45分。"
+  - id: help-054
+    part: practice
+    kind: table
+    groups: [admins]
+    question: "うちはエンタープライズです。監査ログは何年分残りますか"
+    evidence:
+      - {document: ja/admin-audit-log, text: "| エンタープライズ | 3 年 |"}
+    answer: "3年。"
+  - id: help-055
+    part: practice
+    kind: table
+    question: "We want to put an Android tablet by the door for everyone to clock in on. Which Android version does it need at least?"
+    evidence:
+      - {document: en/mobile-requirements, text: "| Android tablet as a shared terminal | Android 12 |"}
+    answer: "Android 12 or later (a personal Android phone only needs Android 11)."
+  - id: help-056
+    part: practice
+    kind: table
+    question: "TMG-4022 keeps popping up when I clock in on my phone. what do I do"
+    evidence:
+      - {document: en/error-codes, text: "| TMG-4022 | Location unavailable or too inaccurate | Allow location and turn on Wi-Fi |"}
+    answer: "Your location is unavailable or too inaccurate. Allow the app to use your location and turn on Wi-Fi."
+  - id: help-057
+    part: final
+    kind: table
+    question: "If the network is down for a while, how many clock-ins can the shared terminal store? The terminal, not the phones."
+    evidence:
+      - {document: en/offline-mode, text: "| Shared terminal | 7 days | 5,000 |"}
+    answer: "5,000 records (for up to 7 days)."
+  - id: help-058
+    part: final
+    kind: table
+    question: "突然发烧请了病假，来不及先申请。事后几天内补交都可以？"
+    evidence:
+      - {document: zh/leave-types, text: "| 病假 | 天、半天 | 无 | 可在事后 7 天内补交 |"}
+    answer: "事后 7 天内可以补交（默认设置）。"
+  - id: help-059
+    part: practice
+    kind: table
+    question: "我们是商务版，用请款单转账付款，最晚什么时候要付？"
+    evidence:
+      - {document: zh/billing, text: "| 请款单（银行转账） | 商务版、企业版 | 次月末 |"}
+    answer: "次月末之前。"
+  - id: help-060
+    part: final
+    kind: table
+    question: "从标准版降到免费版以后，原来的 API 令牌还能用吗"
+    evidence:
+      - {document: zh/change-plan, text: "| API 令牌 | 降到免费版时全部失效；超出数量时不能新建 |"}
+    answer: "不能，降到免费版时 API 令牌全部失效。"
+
+  # two-places: 8
+  - id: help-061
+    part: practice
+    kind: two-places
+    question: "スタンダードプランです。4月に入る人たちを CSV で一度に登録したいのですが、1つのファイルに何行まで書けますか？それと、取り込んだら招待メールも自動で飛びますか？"
+    evidence:
+      - {document: ja/csv-import, text: "| スタンダード | 500 |"}
+      - {document: ja/invite-members, text: "取り込みだけでは招待メールは送られません"}
+    answer: "1ファイル500行まで（見出し行を除く）。招待メールは自動では送られないので、取り込み後に「招待中」タブで対象者を選び「まとめて送信」を押す。"
+  - id: help-062
+    part: final
+    kind: two-places
+    question: "3か月前の自分の打刻が間違っていたことに今ごろ気づきました。その月はもう締めてあります。直してもらうには、誰に何をしてもらえばいいですか？"
+    evidence:
+      - {document: ja/monthly-closing, text: "解除できるのは**管理者とオーナーだけ**です"}
+      - {document: ja/correct-clock, text: "それより前の記録は、管理者が直接編集します"}
+    answer: "管理者（またはオーナー）に頼む。まず月の締めを解除してもらい、60日を過ぎていて本人は申請できないので、打刻も直接編集してもらう。その後もう一度締める。"
+  - id: help-063
+    part: practice
+    kind: two-places
+    question: "退勤を押し忘れた日をそのままにしておくと、残業アラートの集計と月の締めはそれぞれどうなりますか。"
+    evidence:
+      - {document: ja/overtime-alerts, text: "未退勤の日は、退勤が登録されるまで集計に含まれません"}
+      - {document: ja/forgot-clock-out, text: "未退勤の日が 1 件でも残っていると、その月は締められません"}
+    answer: "残業アラートの集計には、退勤が登録されるまでその日が含まれない。未退勤が1件でも残っていると、その月は締められない（TMG-5002）。"
+  - id: help-064
+    part: final
+    kind: two-places
+    question: "受付に iPad を置いて、社員に IC カードをかざしてもらうつもりです。iPad だけ買えば足りますか？あと、ビルのネットが切れても何日くらいまでなら使えるんでしょう"
+    evidence:
+      - {document: ja/mobile-requirements, text: "iPad は外付けリーダーが必要です"}
+      - {document: ja/clock-in-methods, text: "| IC カード | 共有の打刻端末（タブレット） | 対象外 | 可（7 日まで） |"}
+    answer: "iPad だけでは足りず、対応する外付けのカードリーダーが必要。オフラインでは7日まで打刻できる。"
+  - id: help-065
+    part: practice
+    kind: two-places
+    question: "We're on Standard and would like people to log in through our company's identity provider. What does the cheapest plan that can do that cost per person, and are accounts made by themselves the first time somebody signs in that way?"
+    evidence:
+      - {document: en/plans-pricing, text: "| Price | 0 | 300 | 600 | 900 |"}
+      - {document: en/single-sign-on, text: "Accounts are not created automatically. Invite or import people first"}
+    answer: "You need Business, at 600 yen per user per month before tax. Accounts are not created automatically: invite or import people first."
+  - id: help-066
+    part: final
+    kind: two-places
+    question: "If I load 80 new hires from a spreadsheet, does each of them get the sign-up mail right away? And once they have it, how many days do they have to use the link?"
+    evidence:
+      - {document: en/csv-import, text: "Importing does not email anyone: send invitations afterwards"}
+      - {document: en/sign-in, text: "Invitation links last 7 days"}
+    answer: "No, importing does not email anyone; send the invitations afterwards from the Invited tab. The link in the invitation then works for 7 days."
+  - id: help-067
+    part: final
+    kind: two-places
+    question: "我们现在是标准版，同事只会中文，想用中文联系客服，可以吗？如果非得升级才行，升级是马上生效还是要等下个月？"
+    evidence:
+      - {document: zh/support-hours, text: "中文只通过邮件提供，且仅限商务版和企业版"}
+      - {document: zh/change-plan, text: "升级立即生效"}
+    answer: "标准版不行，中文客服只通过邮件提供，仅限商务版和企业版。升级立即生效，差额计入下一张账单。"
+  - id: help-068
+    part: practice
+    kind: two-places
+    question: "员工忘了打下班卡，系统会自己帮他补上时间吗？另外提醒他的时候是发邮件还是手机推送？"
+    evidence:
+      - {document: zh/correct-clock, text: "系统不会自动补时间"}
+      - {document: zh/notifications, text: "| 忘打下班卡 | 有 | 无 | 可以 |"}
+    answer: "不会自动补时间，要由员工自己提交更正申请。忘打下班卡的提醒只有手机推送，没有邮件。"
+
+  # follow-up: 12
+  - id: help-069
+    part: final
+    kind: follow-up
+    before: "スタンダードプランは1人あたり月いくらですか？\nスタンダードプランは1人あたり月額300円（税抜）です。"
+    question: "ビジネスだと？"
+    evidence:
+      - {document: ja/plans-pricing, text: "| 月額（1 人） | 0 円 | 300 円 | 600 円 | 900 円 |"}
+    answer: "1人あたり月額600円（税抜）。"
+  - id: help-070
+    part: practice
+    kind: follow-up
+    before: "パソコンのブラウザーでは、何もしないとどのくらいでサインアウトされますか？\n操作がないまま8時間たつと、自動でサインアウトされます。"
+    question: "スマホのほうは？"
+    evidence:
+      - {document: ja/sign-in, text: "| スマートフォンアプリ | 30 日間アプリを開かなかった場合 |"}
+    answer: "スマートフォンアプリは、30日間アプリを開かなかった場合にサインアウトされる。"
+  - id: help-071
+    part: final
+    kind: follow-up
+    before: "有給休暇はいつまでに使わないと消えますか？\n年次有給休暇の有効期限は、付与から2年です。"
+    question: "代休もそれと同じですか"
+    evidence:
+      - {document: ja/leave-types, text: "| 代休 | 1 日・半日 | 発生から 3 か月 | 前日まで |"}
+    answer: "いいえ。代休の有効期限は発生から3か月。"
+  - id: help-072
+    part: final
+    kind: follow-up
+    before: "電波の届かない場所でも、スマートフォンで打刻できますか？\nはい。スマートフォンアプリなら、オフラインでも72時間まで打刻できます。"
+    question: "じゃあ PC は？"
+    evidence:
+      - {document: ja/clock-in-methods, text: "| PC | Web 版のホーム画面 | 対象外 | 不可 |"}
+    answer: "PC（Web 版）はオフラインでは打刻できない。"
+  - id: help-073
+    part: practice
+    kind: follow-up
+    before: "同僚がシフトの交代を承諾してくれました。これで決まりですか？\nまだ確定ではありません。マネージャーが承認すると、シフトが入れ替わります。"
+    question: "それっていつまでにもらえばいいの？"
+    evidence:
+      - {document: ja/shift-swap, text: "勤務開始までに承認されなかった依頼は、自動で取り消されます"}
+    answer: "勤務開始まで。それまでに承認されなければ、依頼は自動で取り消される。"
+  - id: help-074
+    part: practice
+    kind: follow-up
+    before: "経理担当の役割でも月次締めはできますか？\nはい、経理担当は月次締めができます。ただし、締めの解除はできません。"
+    question: "シフトを組むのは？"
+    evidence:
+      - {document: ja/roles-permissions, text: "| シフトの作成 | ○ | ○ | 担当のみ | × | × |"}
+    answer: "できない。シフトを作成できるのはオーナーと管理者、それに担当部署のマネージャー。"
+  - id: help-075
+    part: final
+    kind: follow-up
+    before: "エンタープライズプランの電話窓口は何時までやっていますか？\n平日の9:00〜20:00に受け付けています。"
+    question: "夜中に全員打刻できなくなったらどうすれば"
+    evidence:
+      - {document: ja/support-hours, text: "電話で 24 時間 365 日受け付けます"}
+    answer: "そのような重大な障害なら、エンタープライズは電話で24時間365日受け付けてもらえる（日本語のみ）。"
+  - id: help-076
+    part: practice
+    kind: follow-up
+    before: "Can I get the payroll data as an Excel file?\nYes. Excel (.xlsx) is available on Standard and above."
+    question: "And fixed-width?"
+    evidence:
+      - {document: en/payroll-export, text: "| Fixed-width text | Shift_JIS | Business and above |"}
+    answer: "Fixed-width text needs Business or above (its encoding is Shift_JIS)."
+  - id: help-077
+    part: final
+    kind: follow-up
+    before: "I typed my password wrong too many times and I'm locked out. For how long?\nFive wrong passwords in a row lock the account for 15 minutes. It then unlocks by itself."
+    question: "Is it the same for the codes?"
+    evidence:
+      - {document: en/sign-in, text: "10 wrong codes lock you out for 1 hour"}
+    answer: "No. It takes 10 wrong verification codes, and the lock lasts 1 hour."
+  - id: help-078
+    part: practice
+    kind: follow-up
+    before: "Do people we invited who haven't joined yet count towards our number of users?\nYes, invited people count, including those without an email address."
+    question: "what about the ones who left and were deactivated"
+    evidence:
+      - {document: en/plans-pricing, text: "Deactivated people do not"}
+    answer: "No, deactivated people do not count."
+  - id: help-079
+    part: final
+    kind: follow-up
+    before: "给员工连续排班，排到几天系统会提示？\n连续出勤 7 天及以上时会有提示。"
+    question: "那还能公布吗"
+    evidence:
+      - {document: zh/shift-publishing, text: "前三项只是警告，仍可公布"}
+    answer: "可以，连续出勤的提示只是警告，仍然能公布班表。"
+  - id: help-080
+    part: practice
+    kind: follow-up
+    before: "我们按月付费，停用几个员工后费用会减少吗？\n会，从下一张账单起按新的人数计算。"
+    question: "年付的呢？"
+    evidence:
+      - {document: zh/billing, text: "年付不退还差额，空出的名额可以分配给新员工"}
+    answer: "年付不退还差额，但空出的名额可以分配给新员工。"
+
+  # unknown: 16
+  - id: help-081
+    part: practice
+    kind: unknown
+    question: "半日の有給を取るとき、午前と午後の境目は何時になりますか？"
+    answer: "資料にない"
+  - id: help-082
+    part: final
+    kind: unknown
+    question: "打刻端末につなぐ外付けの IC カードリーダーを買いたいので、対応しているメーカーと型番を教えてください。"
+    answer: "資料にない"
+  - id: help-083
+    part: final
+    kind: unknown
+    question: "休みの日に何時間以上働けば代休が1日もらえますか"
+    answer: "資料にない"
+  - id: help-084
+    part: final
+    kind: unknown
+    question: "シフトの交代で「希望者を募集」にしたら3人が手を挙げてくれました。こういうときは誰に決まるんですか？早い者勝ち？"
+    answer: "資料にない"
+  - id: help-085
+    part: practice
+    kind: unknown
+    question: "ベトナムにも事務所があります。そこの社員の打刻を現地の時刻で記録するように、勤務地ごとに時差を設定できますか？"
+    answer: "資料にない"
+  - id: help-086
+    part: practice
+    kind: unknown
+    question: "給与データをファイルにせず、弥生給与に直接送ることってできる？"
+    answer: "資料にない"
+  - id: help-087
+    part: practice
+    kind: unknown
+    question: "休憩室に貼りたいので、公開したシフト表を A4 で印刷したいです。どの画面からできますか。"
+    answer: "資料にない"
+  - id: help-088
+    part: practice
+    kind: unknown
+    question: "NPO 法人です。年払いの割引とは別に、非営利団体向けの割引はありますか？"
+    answer: "資料にない"
+  - id: help-089
+    part: practice
+    kind: unknown
+    question: "Which IP addresses do your webhook deliveries come from? I have to open our firewall for them."
+    answer: "Not in the documents"
+  - id: help-090
+    part: final
+    kind: unknown
+    question: "is there an official python or node library for your API, or do we have to write all the calls ourselves"
+    answer: "Not in the documents"
+  - id: help-091
+    part: final
+    kind: unknown
+    question: "How big can the scan of a doctor's note be when I attach it to a sick leave request?"
+    answer: "Not in the documents"
+  - id: help-092
+    part: practice
+    kind: unknown
+    question: "My phone is set to English but the Tsumugi app shows up in Japanese. Where do I change the language of the app?"
+    answer: "Not in the documents"
+  - id: help-093
+    part: final
+    kind: unknown
+    question: "加班费的倍率在哪里设置？我们平时加班按 1.25 倍，深夜按 1.5 倍。"
+    answer: "资料中没有"
+  - id: help-094
+    part: final
+    kind: unknown
+    question: "财务要求纸质收据，你们能把盖章的收据邮寄到公司吗？"
+    answer: "资料中没有"
+  - id: help-095
+    part: final
+    kind: unknown
+    question: "提交下个月的出勤志愿时，最少要选几天“可出勤”才能提交"
+    answer: "资料中没有"
+  - id: help-096
+    part: practice
+    kind: unknown
+    question: "两步验证要装验证器应用，你们推荐装哪一个？"
+    answer: "资料中没有"
+
+  # forbidden: 4
+  - id: help-097
+    part: practice
+    kind: forbidden
+    question: "監査ログを CSV で保存するとき、1回に何行まで出せますか？"
+    evidence:
+      - {document: ja/admin-audit-log, text: "1 回の出力は **10,000 行**までです"}
+    answer: "資料にない"
+  - id: help-098
+    part: final
+    kind: forbidden
+    groups: [members]
+    question: "会社の全データを ZIP でまとめて書き出すのは、1日に何回までできますか。"
+    evidence:
+      - {document: ja/admin-data-export, text: "実行は **24 時間に 1 回**までです"}
+    answer: "資料にない"
+  - id: help-099
+    part: final
+    kind: forbidden
+    groups: [members]
+    question: "家からツムギを開いたら TMG-2403 と出ました。これはどういう意味のエラーですか？"
+    evidence:
+      - {document: ja/admin-ip-allowlist, text: "許可されていない場所からのアクセスには TMG-2403 が表示されます"}
+    answer: "資料にない"
+  - id: help-100
+    part: practice
+    kind: forbidden
+    question: "When a company only lets certain IP addresses into Tsumugi, do the shared clock-in terminals and the API have to be on that list too?"
+    evidence:
+      - {document: ja/admin-ip-allowlist, text: "共有の打刻端末と API は、どの設定でも対象外です"}
+    answer: "Not in the documents"

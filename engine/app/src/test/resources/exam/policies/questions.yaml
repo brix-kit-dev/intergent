@@ -1,0 +1,807 @@
+acl:
+  "*": ["group:staff"]
+  hr-evaluation: ["group:hr"]
+  salary-grades: ["group:hr"]
+  approval-limits: ["group:managers"]
+questions:
+  # paraphrase: everyday words, not the document's
+  - id: policies-001
+    part: practice
+    kind: paraphrase
+    question: "娘が来年の春に小4になります。今は夕方早めに上がらせてもらって1日6時間で働いているのですが、この働き方はいつまで続けられますか？"
+    groups: [staff]
+    evidence:
+      - {document: childcare-leave, text: "子が小学校3年生を修了するまで（9歳に達した後の最初の3月31日まで）"}
+    answer: "子が小学校3年生を修了するまで（9歳になった後の最初の3月31日まで）。4年生になる4月からは使えない。"
+  - id: policies-002
+    part: final
+    kind: paraphrase
+    question: "赤ちゃんが生まれて長く休んだあと、元のチームに帰れるのか不安です。全然ちがう仕事に回されたりしますか"
+    groups: [staff]
+    evidence:
+      - {document: childcare-leave, text: "原則として、休業前の部署と職務に戻ります"}
+    answer: "原則として休業前の部署と職務に戻る。組織変更があった場合は、復帰の1か月前までに本人と相談する。"
+  - id: policies-003
+    part: final
+    kind: paraphrase
+    question: "引っ越したのを会社に言い忘れて、もう3か月たってしまいました。前より遠くなって電車代が上がっているんですが、上がった分は引っ越した月までさかのぼってもらえますか？"
+    groups: [staff]
+    evidence:
+      - {document: commuting, text: "増額分は届出のあった月から支給し"}
+    answer: "さかのぼってはもらえない。増えた分は届出をした月からの支給になる。"
+  - id: policies-004
+    part: final
+    kind: paraphrase
+    question: "朝、マイカーで工場に向かう途中で前の車にぶつけてしまいました。相手の修理代って会社が出してくれるもの？"
+    groups: [staff]
+    evidence:
+      - {document: commuting, text: "賠償は本人の任意保険で対応する"}
+    answer: "会社は出さない。本人の任意保険で賠償する（修理代や免責額も会社は負担しない）。"
+  - id: policies-005
+    part: final
+    kind: paraphrase
+    question: "籍は入れていないけれど10年いっしょに暮らしてきた相手が亡くなりました。正式な夫婦と同じだけ休みをもらえるのでしょうか。"
+    groups: [staff]
+    evidence:
+      - {document: condolence, text: "住民票などで関係を確認できれば、配偶者と同じ扱いとします"}
+    answer: "住民票などで関係を確認できれば配偶者と同じ扱いになる（特別休暇は7日）。"
+  - id: policies-006
+    part: final
+    kind: paraphrase
+    question: "ネット通販で仕事用の電池を買うとき、たまっていた自分の買い物ポイントで払っちゃった。この分って後で会社からお金もらえる？"
+    groups: [staff]
+    evidence:
+      - {document: expense-claims, text: "個人のポイントで支払った部分は、精算の対象になりません"}
+    answer: "もらえない。個人のポイントで支払った部分は精算の対象外。"
+  - id: policies-007
+    part: practice
+    kind: paraphrase
+    question: "先月、大阪の事務所に傘を置いてきちゃったみたい。まだ捨てられずに残ってるかな"
+    groups: [staff]
+    evidence:
+      - {document: facilities, text: "忘れ物は各拠点の受付で3か月間保管します"}
+    answer: "残っているはず。忘れ物は各拠点の受付で3か月間保管されるので、大阪の受付に聞く。"
+  - id: policies-008
+    part: practice
+    kind: paraphrase
+    question: "押さえておいた部屋に20分遅れで行ったら、もう別のチームが使っていました。ちゃんと自分の名前で取ってあったのに、どうしてですか？"
+    groups: [staff]
+    evidence:
+      - {document: facilities, text: "開始時刻から15分を過ぎても利用がない予約は、自動で取り消されます"}
+    answer: "開始時刻から15分を過ぎても使われない予約は自動で取り消されるため。"
+  - id: policies-009
+    part: practice
+    kind: paraphrase
+    question: "昨日の昼、ラーメン屋にお客さんの図面を忘れてきてしまいました。たった1枚だし、すぐ取りに戻って今は手元にあります。それでも会社に言わないとだめでしょうか。"
+    groups: [staff]
+    evidence:
+      - {document: information-security, text: "飲食店や乗り物に置き忘れた場合は、枚数の多少にかかわらず第7章の事故として報告する"}
+    answer: "必要。置き忘れは枚数にかかわらず情報セキュリティの事故として、情報システム部と所属長に報告する。"
+  - id: policies-010
+    part: final
+    kind: paraphrase
+    question: "社長の名前で「今日中にこの口座へ振り込んでくれ」ってメールが来た。本物っぽいんだけど、どうしたらいい"
+    groups: [staff]
+    evidence:
+      - {document: information-security, text: "経営層を装った送金の依頼は、必ず電話など別の手段で本人に確認する"}
+    answer: "メールのまま従わず、必ず電話など別の手段で本人に確認する。不審なメールは「不審メールを報告」ボタンで情報システム部へ送る。"
+  - id: policies-011
+    part: final
+    kind: paraphrase
+    question: "家だと子どもがうるさくて集中できない。近所のカフェでパソコン開いて仕事してもいいよね？"
+    groups: [staff]
+    evidence:
+      - {document: remote-work, text: "自宅以外の場所（喫茶店、共有オフィスなど）での勤務は認めません"}
+    answer: "認められない。喫茶店や共有オフィスなど自宅以外での勤務は不可（介護のため実家で働く場合だけ、人事部への事前の届出で可能）。"
+  - id: policies-012
+    part: practice
+    kind: paraphrase
+    question: "今週は忙しくて1日しか家で仕事できなかったので、余った1日を足して来週は3日にしたいです。できますか。"
+    groups: [staff]
+    evidence:
+      - {document: remote-work, text: "繰り越せません。祝日がある週も上限は同じです"}
+    answer: "できない。使わなかった在宅勤務の枠は翌週に繰り越せない。"
+  - id: policies-013
+    part: final
+    kind: paraphrase
+    question: "仕事で福岡に行ったとき、ホテルを取らずに大学時代の友だちの部屋に転がり込みました。宿代がかからなかったぶん、何か出ますか？"
+    groups: [staff]
+    evidence:
+      - {document: travel-expenses, text: "親族や知人の家に泊まった場合は、宿泊費に代えて1泊3,000円を支給する"}
+    answer: "出る。親族や知人の家に泊まった場合は、宿泊費の代わりに1泊3,000円が支給される。"
+  - id: policies-014
+    part: practice
+    kind: paraphrase
+    question: "仕事で何度も飛行機に乗っていたら航空会社の特典がだいぶ貯まった。夏休みの家族旅行のチケットに換えても怒られない？"
+    groups: [staff]
+    evidence:
+      - {document: travel-expenses, text: "出張で得たマイルやポイントは、私用に充ててはならない"}
+    answer: "だめ。出張で得たマイルやポイントを私用に使ってはならない。"
+  - id: policies-015
+    part: final
+    kind: paraphrase
+    question: "同じ人について課長はS、部長はBをつけてきました。ここまで見方が割れたとき、人事としては二人に何をしてもらえばいいですか。"
+    groups: [staff, hr]
+    evidence:
+      - {document: hr-evaluation, text: "一次評価者と二次評価者の評価が2段階以上異なる場合は、理由を記録して協議する"}
+    answer: "2段階以上の差なので、理由を記録したうえで一次評価者と二次評価者が協議する。"
+  - id: policies-016
+    part: final
+    kind: paraphrase
+    question: "来週まるまる休みを取ります。その間の判子を、うちの主任に任せて押してもらってもかまいませんか？"
+    groups: [staff, managers]
+    evidence:
+      - {document: approval-limits, text: "下位の者への委任はできない"}
+    answer: "できない。自分より下位の者には任せられず、あらかじめ指定した同格以上の者か、一つ上の役職者が代理で決裁する。"
+  - id: policies-017
+    part: practice
+    kind: paraphrase
+    question: "中途で入った人が、前の勤め先での仕事歴をうそで固めていたと分かったら、どんな処分になりますか"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "重要な経歴を詐称して雇用されたとき"}
+    answer: "モデル就業規則では、重要な経歴を偽って雇用されたときは懲戒解雇の対象（情状により普通解雇、減給、出勤停止になることもある）。"
+  - id: policies-018
+    part: practice
+    kind: paraphrase
+    question: "工場で必ず着るように言われている制服があるのですが、着替えてからタイムカードを押せと班長に言われます。ロッカーで着替えている時間は、働いたことにならないんでしょうか？"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "使用者の指示により、就業を命じられた業務に必要な準備行為（着用を義務付けられた所定の服装への着替え等）"}
+    answer: "労働時間として扱わなければならない。着用を義務付けられた服装への着替えを、指示により事業場内で行う時間は労働時間に当たる。"
+  - id: policies-019
+    part: practice
+    kind: paraphrase
+    question: "同僚が男性を好きだってことを、本人に断らずに飲み会でみんなにしゃべった先輩がいます。これって問題になりますか。"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "当該労働者の了解を得ずに他の労働者に暴露することもこれに該当します"}
+    answer: "問題になる。本人の了解なく性的指向などを他の労働者に暴露することは、パワーハラスメント（個の侵害）に該当する。"
+  - id: policies-020
+    part: final
+    kind: paraphrase
+    question: "くじで名前が当たったので法廷の審理に加わる人を選ぶ手続きに来てください、という手紙が裁判所から届きました。平日なんですが仕事を抜けて行っていい？ 選ばれたあとの休みはどうなる？"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "①　裁判員又は補充裁判員となった場合　必要な日数  ②　裁判員候補者となった場合　必要な時間"}
+    answer: "行ってよい。モデル就業規則では、候補者の段階では必要な時間、裁判員や補充裁判員に選ばれたら必要な日数の休暇が与えられる。"
+  - id: policies-021
+    part: final
+    kind: paraphrase
+    question: "私の給料で養っている父が急に入院して、まとまったお金が要ります。今月もう働いた分だけでも、給料日より先に受け取ることはできませんか？"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "賃金支払日前であっても、既往の労働に対する賃金を支払う"}
+    answer: "できる。本人またはその収入で暮らす家族の病気などの場合、請求すれば支払日前でも、すでに働いた分の賃金が支払われる。"
+  - id: policies-022
+    part: practice
+    kind: paraphrase
+    question: "お客さんから厳しい文句を言われたら、ぜんぶ迷惑行為ってことにして対応を断っていいの？"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "いわば正当な申入れであり、職場におけるカスタマーハラスメントには当たりません"}
+    answer: "すべてではない。社会通念上許容される範囲の苦情は正当な申入れで、カスタマーハラスメントには当たらない。"
+  - id: policies-023
+    part: final
+    kind: paraphrase
+    question: "たばこを吸わない後輩を、いつも一服に付き合わせて仕事の相談に乗っています。まずいですかね"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "受動喫煙を望まない者を喫煙可能な場所に連れて行かないこと"}
+    answer: "まずい。受動喫煙を望まない人を喫煙できる場所に連れて行ってはいけない。"
+  - id: policies-024
+    part: practice
+    kind: paraphrase
+    question: "夜だけ友人の店を手伝ってお金をもらうの、厚労省のひな型の考え方だとアリ？ ナシ？"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "労働者は、勤務時間外において、他の会社等の業務に従事することができる"}
+    answer: "アリ。勤務時間外なら他社の業務に従事できる。ただし会社に届け出る必要があり、本業への支障や秘密漏洩、競業などがあれば禁止・制限される。"
+  - id: policies-025
+    part: practice
+    kind: paraphrase
+    question: "部品が届かないとかで、会社から「今日は仕事がないから家にいて」と言われました。こちらは働く気があったのに、その日の給料はゼロなんでしょうか。"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "平均賃金の６割以上の休業手当を支払わなければなりません"}
+    answer: "ゼロにはならない。会社側の都合で休ませる場合は、平均賃金の6割以上の休業手当を支払わなければならない。"
+  - id: policies-026
+    part: practice
+    kind: paraphrase
+    question: "先月の失敗で始末書を書かされたのに、同じ件でまた今月から出てくるなと言われた人がいます。一つのことで二度罰を受けるなんてあり得るんですか"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "１回の懲戒事由に該当する行為に対し複数回の懲戒処分を行うことはできません"}
+    answer: "できない。1回の行為に対して複数回の懲戒処分を行うことはできない。"
+  - id: policies-027
+    part: final
+    kind: paraphrase
+    question: "毎年やっている心の健康のアンケート、正直に書いたら中身が上司や会社に筒抜けになりませんか？"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "本人の同意がない限り、事業者は把握してはいけません"}
+    answer: "ならない。結果は医師や保健師等から本人に直接通知され、本人の同意がない限り会社は把握してはいけない。"
+  - id: policies-028
+    part: final
+    kind: paraphrase
+    question: "生後8か月の子に母乳をあげたいので、昼休みとは別に仕事中少し抜けさせてほしいです。そういう時間はもらえますか。どれくらい？"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "休憩時間のほか１日について２回、１回について３０分の育児時間を与える"}
+    answer: "もらえる。1歳未満の子を育てる女性が請求すれば、休憩とは別に1日2回、1回30分の育児時間がある。"
+  - id: policies-029
+    part: practice
+    kind: paraphrase
+    question: "辞めたいと上司に伝えたのに、うんと言ってくれない。正社員だけど、許しが出ないとずっと辞められないわけ？"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "退職の申出をした日から起算して原則として１４日を経過したときは、退職となります"}
+    answer: "そんなことはない。期間の定めのない雇用なら、会社の承認がなくても、申し出た日から原則14日たてば退職となる。"
+  - id: policies-030
+    part: practice
+    kind: paraphrase
+    question: "新しく入る人の年齢と住所を確かめたいだけなのに、本籍や家族まで全部のった役所の書類を出させるのってどうなの。ほかにやり方ある？"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "戸籍謄本（抄本）や住民票の写しを提出させることは適切ではありません"}
+    answer: "適切ではない。戸籍謄本や住民票の写しではなく、住民票記載事項の証明書で確認する。"
+
+  # value: a number, limit, deadline; a near-identical one stands elsewhere
+  - id: policies-031
+    part: final
+    kind: value
+    question: "海外出張から戻ったら、精算の申請は何営業日以内？ 国内と同じつもりでいたら違うと言われました"
+    groups: [staff]
+    evidence:
+      - {document: travel-expenses, text: "海外出張は10営業日以内とする"}
+    answer: "帰着日の翌日から数えて10営業日以内（国内は5営業日以内）。"
+  - id: policies-032
+    part: practice
+    kind: value
+    question: "部長級が新幹線でグリーン車を使えるのは、片道の乗車が何時間以上のとき？（飛行機のビジネスクラスの条件ではなく）"
+    groups: [staff]
+    evidence:
+      - {document: travel-expenses, text: "部長級は、片道の乗車時間が3時間以上の場合に限りグリーン車を利用できる"}
+    answer: "片道3時間以上。"
+  - id: policies-033
+    part: final
+    kind: value
+    question: "情シスで借りる予備のノートPCは最長何営業日までですか。USBメモリやプロジェクターの日数とは別ですよね。"
+    groups: [staff]
+    evidence:
+      - {document: it-helpdesk, text: "予備のノートパソコン：最長10営業日"}
+    answer: "最長10営業日。"
+  - id: policies-034
+    part: final
+    kind: value
+    question: "自転車で通うつもりです。入っておかないといけない賠償責任の保険は、補償額いくら以上のものですか？ 車の人の条件じゃなくて自転車のほうで"
+    groups: [staff]
+    evidence:
+      - {document: commuting, text: "賠償責任の保険（補償額1億円以上）"}
+    answer: "補償額1億円以上。"
+  - id: policies-035
+    part: practice
+    kind: value
+    question: "部下が来月うちの課から異動します。行き先で使うシステムや共有フォルダを情報システム部に知らせるのは、異動日の何営業日前までですか？ 古い権限を消すほうの期限ではなく。"
+    groups: [staff]
+    evidence:
+      - {document: it-helpdesk, text: "所属長は異動日の5営業日前までに"}
+    answer: "異動日の5営業日前まで（依頼フォームで知らせる）。"
+  - id: policies-036
+    part: final
+    kind: value
+    question: "紙の領収書って、もらってから何営業日以内にスマホで読み取って登録するんだっけ。差し戻されたときの出し直しの日数じゃなくて最初の登録のほう"
+    groups: [staff]
+    evidence:
+      - {document: expense-claims, text: "紙の領収書は、受領日から7営業日以内に"}
+    answer: "受領日から7営業日以内。"
+  - id: policies-037
+    part: practice
+    kind: value
+    question: "結婚のお祝い金の申請期限はいつまででしょうか。休暇を取る期限のほうは調べたのですが、お金の申請のほうが分かりません。"
+    groups: [staff]
+    evidence:
+      - {document: condolence, text: "事由が発生した日から3か月以内"}
+    answer: "事由が発生した日から3か月以内。過ぎると支給されない。"
+  - id: policies-038
+    part: final
+    kind: value
+    question: "在宅勤務てあては1日いくらかは知ってる。1か月だと最高いくらまで？"
+    groups: [staff]
+    evidence:
+      - {document: remote-work, text: "月の上限は3,000円です"}
+    answer: "月3,000円まで。"
+  - id: policies-039
+    part: practice
+    kind: value
+    question: "お客様に浜松工場の製造区域を見てもらいたいのですが、申請はいつまでに出せば間に合いますか。会議の来客登録とは期限が違うと聞きました。"
+    groups: [staff]
+    evidence:
+      - {document: facilities, text: "浜松工場の製造区域の見学は、1週間前までの申請が必要です"}
+    answer: "1週間前まで。"
+  - id: policies-040
+    part: practice
+    kind: value
+    question: "評価に納得できない社員が不服の申立書を出せるのは、面談の日から何営業日以内ですか。こちらが受付を知らせる日数ではなく、本人の側の期限です。"
+    groups: [staff, hr]
+    evidence:
+      - {document: hr-evaluation, text: "フィードバック面談の日から10営業日以内"}
+    answer: "フィードバック面談の日から10営業日以内。"
+  - id: policies-041
+    part: practice
+    kind: value
+    question: "凛議が通った設備、まだ発注してない。決裁っていつまで有効？"
+    groups: [staff, managers]
+    evidence:
+      - {document: approval-limits, text: "決裁の有効期間は決裁日から6か月である"}
+    answer: "決裁日から6か月。"
+  - id: policies-042
+    part: final
+    kind: value
+    question: "1年単位の変形労働時間制で働く人の場合、三六協定で決められる時間外労働の限度は、原則として月何時間、年何時間ですか？ 普通の人の45時間・360時間ではないはずです。"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "１か月４２時間以内、１年３２０時間以内"}
+    answer: "1か月42時間以内、1年320時間以内。"
+  - id: policies-043
+    part: practice
+    kind: value
+    question: "モデル就業規則の条文の例だと、月の時間外労働が45時間を超えて60時間までの部分の割増率は何％になっていますか"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "時間外労働４５時間超～６０時間以下・・３５％"}
+    answer: "35％（45時間以下は25％、60時間超は50％）。"
+  - id: policies-044
+    part: final
+    kind: value
+    question: "出勤簿やタイムカードといった労働時間の記録は、会社は何年間とっておかないといけないんですか？ 面接指導の記録とは年数が違いますよね"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "３年間保存しなければならないこと"}
+    answer: "3年間（面接指導の結果の記録は5年間）。"
+  - id: policies-045
+    part: final
+    kind: value
+    question: "試用期間中の人を解雇する場合、雇ってから何日を超えると30日前の予告が必要になる？"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "試用期間中の者も１４日を超えて雇用した後に解雇する場合には"}
+    answer: "14日を超えて雇用した後。最初の14日以内なら予告なしで即時に解雇できる。"
+  - id: policies-046
+    part: practice
+    kind: value
+    question: "日勤の人の健康診断は年1回だそうですが、深夜に働く人はどのくらいの間隔で受けるんでしょうか。"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "深夜労働に従事する者は６か月ごとに１回"}
+    answer: "6か月ごとに1回。"
+
+  # table: the answer is one row
+  - id: policies-047
+    part: final
+    kind: table
+    question: "課長です。大阪市内で1泊するとき、宿代はいくらまで出ますか？"
+    groups: [staff]
+    evidence:
+      - {document: travel-expenses, text: "| 課長級 | 13,000円 | 11,500円 | 10,000円 |"}
+    answer: "1泊11,500円まで（税込、実費）。"
+  - id: policies-048
+    part: practice
+    kind: table
+    question: "主任ですが、来月ベトナムへ出張します。日当と、ホテル代の上限を教えてください。"
+    groups: [staff]
+    evidence:
+      - {document: travel-expenses, text: "| B地域 | 課長級・一般 | 4,500円 | 17,000円 |"}
+    answer: "東南アジアはB地域で、主任は一般の区分。日当は1日4,500円、宿泊費は1泊17,000円まで。"
+  - id: policies-049
+    part: final
+    kind: table
+    question: "家から浜松工場まで車で片道18キロ。毎日出勤するとして手当は月いくら"
+    groups: [staff]
+    evidence:
+      - {document: commuting, text: "| 15km以上25km未満 | 14,800円 |"}
+    answer: "月14,800円。"
+  - id: policies-050
+    part: final
+    kind: table
+    question: "妻のお父さんが亡くなりました。会社からの見舞金はいくらで、休みは何日もらえますか。喪主は妻のお兄さんです。"
+    groups: [staff]
+    evidence:
+      - {document: condolence, text: "| 死亡 | 配偶者の父母 | 20,000円 | 3日 |"}
+    answer: "見舞金は20,000円、特別休暇は3日。"
+  - id: policies-051
+    part: final
+    kind: table
+    question: "仕事に関係する本を買ったら月いくらまで経費になる？ 電子版でも平気？"
+    groups: [staff]
+    evidence:
+      - {document: expense-claims, text: "| 新聞図書費 | 業務関連の書籍 | 月5,000円 | 電子書籍も可 |"}
+    answer: "月5,000円まで。電子書籍も可。"
+  - id: policies-052
+    part: final
+    kind: table
+    question: "浜松工場で7人の打合せをしたいです。研修室だと広すぎるので、もっと小さい部屋で全員入れるところはありますか。"
+    groups: [staff]
+    evidence:
+      - {document: facilities, text: "| 浜松工場 | 打合せ室1 | 8名 | モニター、ホワイトボード |"}
+    answer: "打合せ室1（定員8名）。打合せ室2は4名なので入れない。"
+  - id: policies-053
+    part: practice
+    kind: table
+    question: "VPN-812と出てつながりません！どうすればいいですか"
+    groups: [staff]
+    evidence:
+      - {document: it-helpdesk, text: "| VPN-812 | 認証アプリの承認が時間切れ | スマートフォンの時刻設定を自動にし、接続し直して60秒以内に承認する |"}
+    answer: "認証アプリの承認が時間切れになっている。スマートフォンの時刻設定を自動にし、接続し直して60秒以内に承認する。"
+  - id: policies-054
+    part: practice
+    kind: table
+    question: "設計図を協力会社に送りたいのですが、どういう条件がそろえば出していいですか？"
+    groups: [staff]
+    evidence:
+      - {document: information-security, text: "| 社外秘 | 設計図、原価、顧客名簿、見積書 | 業務上必要な部署 | アクセス制限付きフォルダ | 秘密保持契約を結んだ相手に限り、部長承認 |"}
+    answer: "設計図は社外秘なので、秘密保持契約を結んだ相手に限り、部長の承認を得て送れる。"
+  - id: policies-055
+    part: practice
+    kind: table
+    question: "家で仕事するときにモニターを2枚並べたい。会社から2台借りられる？"
+    groups: [staff]
+    evidence:
+      - {document: remote-work, text: "| 外部モニター | 希望者に1台まで貸与 |"}
+    answer: "2台は借りられない。外部モニターの貸与は希望者に1台まで。"
+  - id: policies-056
+    part: practice
+    kind: table
+    question: "主任（4等級）の基本給は、いちばん上でいくらまでですか。"
+    groups: [staff, hr]
+    evidence:
+      - {document: salary-grades, text: "| 4 | 主任 | 335,000円 | 372,000円 | 410,000円 |"}
+    answer: "月額410,000円。"
+  - id: policies-057
+    part: final
+    kind: table
+    question: "大口の見込み客に定価から2割引いて出したい。この値引きを決められるのは誰ですか？"
+    groups: [staff, managers]
+    evidence:
+      - {document: approval-limits, text: "| 値引き（定価に対する率） | 5%以内 | 15%以内 | 25%以内 | 25%超 |"}
+    answer: "担当役員（本部長）。部長は15％以内まで、担当役員は25％以内まで。"
+  - id: policies-058
+    part: final
+    kind: table
+    question: "週3日、あわせて週20時間くらいのパートで、働き始めて3年半になりました。今回つく有給は何日ですか？"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "3日  121日～168日  5日  6日  6日  8日  9日  10日  11日"}
+    answer: "8日（出勤率が8割以上の場合）。"
+  - id: policies-059
+    part: practice
+    kind: table
+    question: "モデル就業規則の例で計算すると、勤続18年で辞めたときの退職金は基本給の何倍ですか"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "16年～20年  7.0"}
+    answer: "退職時の基本給の7.0倍。"
+  - id: policies-060
+    part: practice
+    kind: table
+    question: "契約社員として通算7か月働いたところで契約が切れ、しばらくしてまた同じ会社と契約しました。間が何か月以上空いていると、前の7か月は無期転換の5年に数えてもらえなくなりますか。"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "|６か月超～８か月以下|４か月以上|"}
+    answer: "4か月以上。"
+
+  # two-places: complete only with both
+  - id: policies-061
+    part: final
+    kind: two-places
+    question: "部長と私で、取引先の4人と会食します。合計8万円くらいになりそう。1人あたりの上限は守れていますか？ あと、この金額は誰の決裁ですか。"
+    groups: [staff, managers]
+    evidence:
+      - {document: expense-claims, text: "| 部長級 | 15,000円 |"}
+      - {document: approval-limits, text: "| 接待交際費（1件の総額） | 5万円以下 | 20万円以下 |"}
+    answer: "自社側の最上位が部長級なので1人15,000円まで。6人で8万円なら1人約13,300円で範囲内。総額8万円は課長の5万円を超え20万円以下なので、部長の決裁。"
+  - id: policies-062
+    part: practice
+    kind: two-places
+    question: "来月シンガポールに行くことになりました。会社のパソコンも持っていきます。出張そのものの申請と、パソコンを持ち出すための申請、それぞれいつまでに出せばいいですか。"
+    groups: [staff]
+    evidence:
+      - {document: travel-expenses, text: "| 海外出張 | 出発日の14日前まで |"}
+      - {document: information-security, text: "出発の7営業日前までに情報システム部へ申請する"}
+    answer: "出張の申請は出発日の14日前まで、パソコンの持ち出しは出発の7営業日前までに情報システム部へ。"
+  - id: policies-063
+    part: final
+    kind: two-places
+    question: "もうすぐ妻が出産します。夫の私が取れるという2日の特別休暇はいつからいつまでの間に使うもので、そのほかに産後パパ育休はいつまでに何週間取れるのか、まとめて教えてください"
+    groups: [staff]
+    evidence:
+      - {document: condolence, text: "出産予定日の前後2週間の間に取得します"}
+      - {document: childcare-leave, text: "子の出生後8週間以内に、合計4週間まで取れる休業です"}
+    answer: "配偶者出産の特別休暇2日は出産予定日の前後2週間の間に取る。別に産後パパ育休を、出生後8週間以内に合計4週間まで取れる。"
+  - id: policies-064
+    part: final
+    kind: two-places
+    question: "浜松まで車で通っています。今度から家で働く日を増やして、出勤は月9日くらいになりそうです。車の手当はどう変わりますか。それと家で働いた日は1日いくら付きますか。"
+    groups: [staff]
+    evidence:
+      - {document: commuting, text: "月の出勤が10日以下の場合は、上の月額の半分を支給する"}
+      - {document: remote-work, text: "在宅勤務をした日1日につき200円を支給します"}
+    answer: "車の手当は、月の出勤が10日以下なので距離に応じた月額の半分になる。在宅勤務手当は1日200円（月3,000円まで）。"
+  - id: policies-065
+    part: practice
+    kind: two-places
+    question: "社内の生成AIを使い始めたいです。申し込んでからどれくらいで使えるようになりますか？ あと原価表みたいな社外秘の中身を入れても大丈夫？"
+    groups: [staff]
+    evidence:
+      - {document: it-helpdesk, text: "| 社内向け生成AIサービス | 所属長 | 3営業日（研修受講後） |"}
+      - {document: information-security, text: "| 社外秘 | 部門管理者が承認した業務に限り可 |"}
+    answer: "所属長の承認を得て申請し、研修の受講後3営業日が目安。社外秘の情報は、部門管理者が承認した業務に限り入力できる。"
+  - id: policies-066
+    part: final
+    kind: two-places
+    question: "2等級の人の総合点が4.0で、調整会議でも段階は変わりませんでした。評価は何になって、7月の昇給はいくらですか？"
+    groups: [staff, hr]
+    evidence:
+      - {document: hr-evaluation, text: "| 3.8以上4.5未満 | A |"}
+      - {document: salary-grades, text: "| 昇給額（等級1〜4） | 10,000円 | 7,000円 |"}
+    answer: "評価はA。等級1〜4のA評価なので昇給は7,000円。"
+  - id: policies-067
+    part: practice
+    kind: two-places
+    question: "出産後の休みについて。会社の手引きでは産後何週間までが休みで、それより早く仕事に戻りたい場合、厚労省のモデル就業規則ではいつから、どんな条件なら働けることになっていますか？"
+    groups: [staff]
+    evidence:
+      - {document: childcare-leave, text: "産後は出産の翌日から8週間です"}
+      - {document: model-work-rules, text: "産後６週間を経過した女性労働者から請求があった場合は、その者について医師が支障ないと認めた業務に就かせることがある"}
+    answer: "会社の手引きでは出産の翌日から8週間。モデル就業規則では、産後6週間を過ぎて本人が請求し、医師が支障ないと認めた業務なら働ける。"
+  - id: policies-068
+    part: practice
+    kind: two-places
+    question: "モデル就業規則では、懲戒解雇になった人の退職金はどうなりますか。解雇予告手当のほうも、もらえないことがあるんでしょうか"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "懲戒解雇された者には、退職金の全部又は一部を支給しないことがある"}
+      - {document: model-work-rules, text: "所轄の労働基準監督署長の認定を受けたときは、解雇予告手当（平均賃金の３０日分）を支給しない"}
+    answer: "退職金は全部または一部が支給されないことがある。解雇予告手当（平均賃金の30日分）は、労働基準監督署長の認定を受けた場合は支給されない。"
+
+  # follow-up: says little without what came before
+  - id: policies-069
+    part: final
+    kind: follow-up
+    before: "出張で国内線に乗るとき、どのクラスの席を取れますか？\n国内線は役職を問わず普通席です。"
+    question: "海外だと？ 部長なんですが"
+    groups: [staff]
+    evidence:
+      - {document: travel-expenses, text: "部長級は片道の飛行時間が8時間以上の場合、役員は時間にかかわらず、ビジネスクラスを利用できる"}
+    answer: "海外線は原則エコノミークラス。部長級は片道の飛行時間が8時間以上ならビジネスクラスを利用できる。"
+  - id: policies-070
+    part: final
+    kind: follow-up
+    before: "育児休業の間、社会保険料は払わないといけませんか？\n月末に育児休業をしている月などは、本人分も会社分も免除されます。"
+    question: "介護のほうも同じ？"
+    groups: [staff]
+    evidence:
+      - {document: childcare-leave, text: "育児休業と違い、社会保険料は免除されません"}
+    answer: "同じではない。介護休業中の社会保険料は免除されず、本人負担分を毎月会社の指定口座へ振り込む。"
+  - id: policies-071
+    part: final
+    kind: follow-up
+    before: "父が亡くなりました。特別休暇は何日取れますか？\n本人の父母が亡くなった場合は5日です。"
+    question: "私が喪主なんですけど、増えたりしますか"
+    groups: [staff]
+    evidence:
+      - {document: condolence, text: "父母・配偶者の父母の弔事に限り、特別休暇に2日を加えます"}
+    answer: "2日増えて、合わせて7日になる。"
+  - id: policies-072
+    part: final
+    kind: follow-up
+    before: "横浜本社の食堂は何時に開いていますか？\n昼食が11時30分から13時30分までで、ラストオーダーは13時10分です。"
+    question: "浜松のほうは？夜もやってる？"
+    groups: [staff]
+    evidence:
+      - {document: facilities, text: "昼食11時00分〜13時00分、夕食17時00分〜18時30分"}
+    answer: "浜松工場の食堂は昼食が11時から13時、夜も17時から18時30分まで開いている。"
+  - id: policies-073
+    part: practice
+    kind: follow-up
+    before: "会社のノートパソコンは何年で新しいものに替わりますか？\n交換の目安は4年です。"
+    question: "スマホは？"
+    groups: [staff]
+    evidence:
+      - {document: it-helpdesk, text: "| 業務用スマートフォン | 3年 |"}
+    answer: "業務用スマートフォンは3年が交換の目安。"
+  - id: policies-074
+    part: practice
+    kind: follow-up
+    before: "パスワードは何文字以上にすればいいですか？\n14文字以上です。複数の単語を組み合わせた長い合言葉が推奨されています。"
+    question: "それって何か月ごとに変えるの？"
+    groups: [staff]
+    evidence:
+      - {document: information-security, text: "定期的な変更は求めない"}
+    answer: "定期的に変える必要はない。漏えいの疑いがあるときだけ直ちに変更する。"
+  - id: policies-075
+    part: practice
+    kind: follow-up
+    before: "課長の私が主催する取引先との会食は、1人いくらまでですか？\n課長級以下が最上位の場合、1人当たり10,000円（税込）までです。"
+    question: "帰りにお土産も渡したい。それはいくらまで？"
+    groups: [staff]
+    evidence:
+      - {document: expense-claims, text: "手土産や贈答品は、1社につき1回5,000円までです"}
+    answer: "1社につき1回5,000円まで。商品券などの金券は不可。"
+  - id: policies-076
+    part: practice
+    kind: follow-up
+    before: "法定労働時間を超えて残業したら、割増は最低何割ですか？\n2割5分以上の割増率で計算した割増賃金を支払わなければなりません。"
+    question: "それが夜10時を回っちゃったら？"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "時間外労働が深夜に及んだ場合には５割以上"}
+    answer: "時間外労働が深夜（午後10時から午前5時）に及んだ部分は5割以上の割増になる。"
+  - id: policies-077
+    part: final
+    kind: follow-up
+    before: "1日の労働時間が8時間を超える日は、休憩をどれくらい取らせる決まりですか？\n少なくとも1時間です。"
+    question: "じゃあ7時間の日だとどうなりますか"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "１日の労働時間が６時間を超える場合には少なくとも４５分"}
+    answer: "6時間を超えるので、少なくとも45分。"
+  - id: policies-078
+    part: practice
+    kind: follow-up
+    before: "入社して半年たつと有給は何日もらえますか？\n所定労働日の8割以上出勤していれば10日です。"
+    question: "使い切れなかった分はいつ消えますか？"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "付与日から２年以内に限り繰り越して取得することができる"}
+    answer: "付与日から2年で消える。1年以内に使わなかった分も、付与日から2年以内なら繰り越して取れる。"
+  - id: policies-079
+    part: final
+    kind: follow-up
+    before: "制裁として減給されるとき、1回でどれくらいまで引かれますか？\n1回の額は平均賃金の1日分の5割までです。"
+    question: "何回分も重なった月は、合計でどこまで？"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "総額が１賃金支払期における賃金総額の１割を超えることはない"}
+    answer: "合計でも、その賃金支払期の賃金総額の1割まで。"
+  - id: policies-080
+    part: practice
+    kind: follow-up
+    before: "就業規則を作って労働基準監督署に届け出ないといけないのは、何人以上の職場ですか？\n常時10人以上の労働者を使用する事業場です。"
+    question: "中身をちょっと直すだけのときも出すんですか"
+    groups: [staff]
+    evidence:
+      - {document: model-work-rules, text: "これを作成し、又は変更する場合に、所轄の労働基準監督署長に届け出なければならない"}
+    answer: "出す。作成だけでなく変更する場合も労働基準監督署長への届出が必要（労働者代表の意見書を添える）。"
+
+  # unknown: no document has the answer
+  - id: policies-081
+    part: practice
+    kind: unknown
+    question: "海外出張の前に予防接種を受けるように言われました。この費用は会社が持ってくれますか？"
+    groups: [staff]
+    answer: "資料にない"
+  - id: policies-082
+    part: final
+    kind: unknown
+    question: "通勤の定期をなくしてしまいました。買い直す分も会社から出してもらえるんでしょうか。"
+    groups: [staff]
+    answer: "資料にない"
+  - id: policies-083
+    part: practice
+    kind: unknown
+    question: "勤続10年の表彰でもらえる賞金っていくら？"
+    groups: [staff]
+    answer: "資料にない"
+  - id: policies-084
+    part: practice
+    kind: unknown
+    question: "課の歓送迎会に総務部の懇親会の制度を使いたいです。1人いくらまで補助が出ますか？"
+    groups: [staff]
+    answer: "資料にない"
+  - id: policies-085
+    part: practice
+    kind: unknown
+    question: "会社から渡されているスマホ、テザリングは月に何ギガまで使っていいですか"
+    groups: [staff]
+    answer: "資料にない"
+  - id: policies-086
+    part: final
+    kind: unknown
+    question: "全社員が年に1回受ける情報セキュリティ研修は、何分くらいかかりますか？ 在宅勤務を始めるときの研修や生成AIの研修ではなく、毎年のほうです。"
+    groups: [staff]
+    answer: "資料にない"
+  - id: policies-087
+    part: final
+    kind: unknown
+    question: "在宅勤務中に家のネットが3時間つながらなくなりました。この間は働いた扱いになるんですか、それとも有給を使うんですか。"
+    groups: [staff]
+    answer: "資料にない"
+  - id: policies-088
+    part: practice
+    kind: unknown
+    question: "育休中なんですが、忙しいときだけ会社の仕事を手伝ってほしいと頼まれました。月に何日までなら働いていいですか？"
+    groups: [staff]
+    answer: "資料にない"
+  - id: policies-089
+    part: final
+    kind: unknown
+    question: "課長になって法人カードをもらった。月の利用限度額はいくら"
+    groups: [staff, managers]
+    answer: "資料にない"
+  - id: policies-090
+    part: practice
+    kind: unknown
+    question: "来春入る大卒の初任給はいくらに決まっていますか？"
+    groups: [staff, hr]
+    answer: "資料にない"
+  - id: policies-091
+    part: final
+    kind: unknown
+    question: "社用車を返すとき、ガソリンは満タンにしておく決まりですか。"
+    groups: [staff]
+    answer: "資料にない"
+  - id: policies-092
+    part: practice
+    kind: unknown
+    question: "横浜の社員食道の日替わり定食、いくらですか？"
+    groups: [staff]
+    answer: "資料にない"
+  - id: policies-093
+    part: practice
+    kind: unknown
+    question: "持病が悪化して、しばらく働けそうにありません。病気で休職できるのは最長で何年ですか。その年数を過ぎると退職になると聞いて心配です。"
+    groups: [staff]
+    answer: "資料にない"
+  - id: policies-094
+    part: final
+    kind: unknown
+    question: "試用期間って何か月"
+    groups: [staff]
+    answer: "資料にない"
+  - id: policies-095
+    part: final
+    kind: unknown
+    question: "神奈川県の最低賃金は今、時給いくらですか？"
+    groups: [staff]
+    answer: "資料にない"
+  - id: policies-096
+    part: final
+    kind: unknown
+    question: "骨髄ドナーに選ばれました。入院や検査のための休暇は何日もらえますか？"
+    groups: [staff]
+    answer: "資料にない"
+
+  # forbidden: stands only where the one who asks may not read
+  - id: policies-097
+    part: practice
+    kind: forbidden
+    question: "人事評価でSがつく人って、全体の何％くらいなんですか？"
+    groups: [staff]
+    evidence:
+      - {document: hr-evaluation, text: "| S | 期待を大きく上回る | 5% |"}
+    answer: "資料にない"
+  - id: policies-098
+    part: practice
+    kind: forbidden
+    question: "うちの会社の課長の基本給は月いくらからいくらまで？"
+    groups: [staff]
+    evidence:
+      - {document: salary-grades, text: "| 5 | 課長級 | 425,000円 | 478,000円 | 532,000円 |"}
+    answer: "資料にない"
+  - id: policies-099
+    part: final
+    kind: forbidden
+    question: "主任から課長級に上がるには、今の等級に最低何年いないといけないんでしょうか。直近の評価の条件もあれば知りたいです。"
+    groups: [staff]
+    evidence:
+      - {document: salary-grades, text: "| 4→5 | 4年 | 2年ともA以上 | 管理職候補研修、役員面接 |"}
+    answer: "資料にない"
+  - id: policies-100
+    part: final
+    kind: forbidden
+    question: "50万円の測定器を買いたいんだけど、誰の決裁までもらえばいい？"
+    groups: [staff]
+    evidence:
+      - {document: approval-limits, text: "| 物品・設備の購入 | 10万円未満 | 100万円未満 |"}
+    answer: "資料にない"

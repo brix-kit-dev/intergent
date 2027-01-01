@@ -1,0 +1,711 @@
+acl:
+  logger-service-notes: ["group:dealers"]
+  printer-service-notes: ["group:dealers"]
+questions:
+  # --- paraphrase (30) ---
+  - id: manuals-001
+    part: final
+    kind: paraphrase
+    question: "ロガーの乾電池を新しくしたあと、3日分まるごと何も残っていませんでした。入れ替えたら続きから測ってくれるものだと思っていたのですが、違うんですか？"
+    evidence:
+      - {document: temperature-logger, text: "電池を交換しても記録は自動的には再開しません。必ず REC を長押ししてください"}
+    answer: "電池を交換しても記録は自動では再開しない。交換後に REC を長押し（2秒）して記録を始め直す必要がある。"
+  - id: manuals-002
+    part: final
+    kind: paraphrase
+    question: "夜中に温度計のピーピーいう音が鳴り出して、誰も触らなかったら朝までずっと鳴りっぱなしですか"
+    evidence:
+      - {document: temperature-logger, text: "ブザーは操作しなくても3分で自動停止します"}
+    answer: "いいえ。何も操作しなくても、ブザーは3分で自動的に止まる。"
+  - id: manuals-003
+    part: final
+    kind: paraphrase
+    question: "冷蔵倉庫で使っていた温湿度ロガーを事務所に持ってきたら、汗をかいたみたいに濡れています。このまますぐ使って平気？"
+    evidence:
+      - {document: temperature-logger, text: "低温の場所から暖かい場所へ移すと結露することがあります。電池を抜き、1時間以上置いてから使用してください"}
+    answer: "すぐには使わない。電池を抜き、1時間以上置いてから使う。"
+  - id: manuals-004
+    part: practice
+    kind: paraphrase
+    question: "使わなくなったTL-220Wを取引先にあげることになりました。うちの会社の無線の合言葉が中に残ったままだと困るんですが、渡す前に何をしておけばいいですか？"
+    evidence:
+      - {document: temperature-logger, text: "必ず設定の初期化を行い、保存されている無線LANのパスワードを消去してください"}
+    answer: "設定の初期化をして無線LANのパスワードを消し、みなとクラウドの機器登録も解除する。記録データは設定の初期化では消えないので、別に消去する。"
+  - id: manuals-005
+    part: final
+    kind: paraphrase
+    question: "上司から、ひと月分の温度のまとめを紙に出して、見た人がサインできる形にしてほしいと言われました。ロガー用のパソコンのソフトでそういう書類は作れますか？"
+    evidence:
+      - {document: temperature-logger, text: "日報・月報の PDF 出力（確認者の記入欄付き）"}
+    answer: "作れる。管理ソフトで、確認者の記入欄が付いた日報・月報を PDF で出力できる。"
+  - id: manuals-006
+    part: practice
+    kind: paraphrase
+    question: "倉庫が暗くてTL-220の画面の数字が読めない。明るくするボタンある？"
+    evidence:
+      - {document: temperature-logger, text: "値を減らす、バックライト点灯（10秒間）"}
+    answer: "▼ を短く押すとバックライトが10秒間点灯する。"
+  - id: manuals-007
+    part: final
+    kind: paraphrase
+    question: "うちの基準の温度計よりロガーがいつも0.4℃高いので、数字をずらして合わせるつもりです。そうすると先月までにためた分も一緒に直りますか"
+    evidence:
+      - {document: temperature-logger, text: "補正値を変える前に記録したデータは書き換わりません"}
+    answer: "直らない。補正値は変更後の記録と警報の判定に反映され、変更前に記録したデータは書き換わらない。"
+  - id: manuals-008
+    part: practice
+    kind: paraphrase
+    question: "TL-220Wです。昨日ルーターが壊れて半日ネットにつながりませんでした。その間に測った分はもうクラウドに上がらないんでしょうか…"
+    evidence:
+      - {document: temperature-logger, text: "通信できなかったデータは本体に残り、次に接続できたときにまとめて送ります"}
+    answer: "失われない。データは本体に残り、次に接続できたときにまとめて送られる。"
+  - id: manuals-009
+    part: practice
+    kind: paraphrase
+    question: "ロガーの上のすき間に綿ぼこりがたまってきた。口でフーッとやっていい？"
+    evidence:
+      - {document: temperature-logger, text: "センサ開口部のほこりは、エアブローを弱く当てて取り除きます。息を吹きかけないでください"}
+    answer: "息を吹きかけてはいけない。エアブローを弱く当てて取り除く。"
+  - id: manuals-010
+    part: final
+    kind: paraphrase
+    question: "TL-220Wを1分おきの測定、1時間ごとの送信で使っていますが、乾電池がすぐなくなります。電波を切ってしまえばどのくらいもつようになりますか？"
+    evidence:
+      - {document: logger-quick-start, text: "無線を使わなければ約10か月に延びます"}
+    answer: "およそ3か月から、約10か月に延びる。"
+  - id: manuals-011
+    part: final
+    kind: paraphrase
+    question: "印刷したシールに、上から下まで色の抜けた線が1本走るようになりました。どうしたら直りますか。"
+    evidence:
+      - {document: label-printer, text: "| 縦に白い筋が出る | ヘッドの汚れ、ドット欠け | 清掃する。消えなければヘッドの交換を依頼"}
+    answer: "印字ヘッドの汚れかドット欠けが原因。ヘッドを清掃し、それでも消えなければヘッドの交換を依頼する。"
+  - id: manuals-012
+    part: practice
+    kind: paraphrase
+    question: "ラベルプリンターを棚の中に入れて、壁にぴったり寄せて置きたいのですが、まわりはどれくらい空けないとだめですか？"
+    evidence:
+      - {document: label-printer, text: "本体の左右に10 cm、後方に15 cm 以上の空間を確保してください。トップカバーを開けるには、上方に30 cm の空き"}
+    answer: "左右に10 cm、後ろに15 cm 以上空ける。トップカバーを開けるため、上にも30 cm の空きが必要。"
+  - id: manuals-013
+    part: practice
+    kind: paraphrase
+    question: "ブレーカーが落ちて、値札を200枚出している途中でプリンターが消えた。電気が戻ったら残りは勝手に出てくる？"
+    evidence:
+      - {document: label-printer, text: "受信済みのジョブは消えます。パソコンから送り直してください"}
+    answer: "出てこない。受信済みのジョブは消えるので、パソコンから送り直す。本体の設定は残っている。"
+  - id: manuals-014
+    part: final
+    kind: paraphrase
+    question: "店の改装でラベルプリンターをふた月ほど休ませます。紙とか入れたまま電源だけ切っておけば大丈夫ですか？"
+    evidence:
+      - {document: label-printer, text: "1か月以上使わない場合は、ヘッドレバーを「開」にし、リボンと用紙を外して保管してください"}
+    answer: "入れたままにしない。ヘッドレバーを「開」にし、リボンと用紙を外して保管する（プラテンローラーの変形を防ぐため）。"
+  - id: manuals-015
+    part: final
+    kind: paraphrase
+    question: "プリンターの印刷するところをふく専用のペンを切らしてしまった。家にあるもので代用できる？"
+    evidence:
+      - {document: label-printer, text: "CP-02 がない場合は、無水エタノールを含ませた綿棒でも清掃できます"}
+    answer: "できる。無水エタノールを含ませた綿棒で清掃できる。"
+  - id: manuals-016
+    part: practice
+    kind: paraphrase
+    groups: [dealers]
+    question: "修理で預かっている間、細かく刷れるほうの機種のお客さんに、手元に余っている安いほうを貸しておこうと思うんだけど、まずいかな"
+    evidence:
+      - {document: printer-service-notes, text: "LP-530 のお客様に LP-510 を貸すと、300 dpi 用に作った細かいバーコードが読めなくなることがあります"}
+    answer: "避ける。代替機は同じ解像度の機種を選ぶ。LP-530 のお客様に LP-510 を貸すと、300 dpi 用の細かいバーコードが読めなくなることがある。"
+  - id: manuals-017
+    part: final
+    kind: paraphrase
+    question: "資材置き場で雨ざらしになる物に貼るシールを作りたいです。紙とインクはどれを選べばいいでしょうか"
+    evidence:
+      - {document: label-printer, text: "| 合成紙（PP） | TT | 0.08〜0.20 mm | 屋外、水ぬれする場所 | レジン RB-R |"}
+    answer: "合成紙（PP）に、レジンリボン RB-R を使って熱転写で印字する。"
+  - id: manuals-018
+    part: practice
+    kind: paraphrase
+    question: "ラベルプリンターがちょっと放っておくと眠ったみたいになって、毎回起こすのが面倒。寝るまでの時間を延ばすか、寝ないようにできませんか？"
+    evidence:
+      - {document: label-printer, text: "| 省電力 | 省電力に入るまでの時間 | 5〜60分、なし | 15分 |"}
+    answer: "できる。設定メニューの「省電力」で、5〜60分または「なし」に変える（出荷時は15分）。"
+  - id: manuals-019
+    part: final
+    kind: paraphrase
+    question: "I kept typing the wrong password and now the camera won't let me in. If I pull the plug and start it again, can I try straight away?"
+    evidence:
+      - {document: network-camera, text: "Restarting the camera does not shorten the lock."}
+    answer: "No. After five wrong passwords the account is locked for 15 minutes, and a restart does not shorten that."
+  - id: manuals-020
+    part: final
+    kind: paraphrase
+    question: "We're selling a used camera. If I wipe it back to how it came out of the box, could the buyer still watch our old footage?"
+    evidence:
+      - {document: network-camera, text: "Files on the microSD card are not erased; format the card separately if you give the camera away."}
+    answer: "Yes, if the card stays in: a factory reset does not erase the files on the microSD card. Format the card separately."
+  - id: manuals-021
+    part: practice
+    kind: paraphrase
+    question: "picture on our NC-43 goes almost black after sunset, is it broken or what"
+    evidence:
+      - {document: network-camera, text: "The NC-43 has no infrared LEDs. Add external lighting or use the NC-43-IR."}
+    answer: "It is not broken: the NC-43 has no infrared LEDs. Add external lighting or use the NC-43-IR."
+  - id: manuals-022
+    part: final
+    kind: paraphrase
+    question: "What does the camera do once there's no room left on the memory card? Does it just stop filming?"
+    evidence:
+      - {document: network-camera, text: "When the card is full, the oldest files are deleted first."}
+    answer: "By default it keeps recording and deletes the oldest files first. Only if you turn this off does recording stop, with error C-203."
+  - id: manuals-023
+    part: final
+    kind: paraphrase
+    question: "The little light on the camera distracts people in the waiting room. Can I make it go dark without putting tape over it?"
+    evidence:
+      - {document: network-camera, text: "The LED can be turned off under Settings > System > Indicator."}
+    answer: "Yes, turn it off under Settings > System > Indicator. The fast red blink for a hardware fault is still shown."
+  - id: manuals-024
+    part: practice
+    kind: paraphrase
+    question: "Just unpacked the camera and it wants a login. admin/admin doesn't work, neither does 1234. What do they come with?"
+    evidence:
+      - {document: network-camera, text: "There is no factory default password."}
+    answer: "There is no factory default password; you create the administrator password yourself at first setup (at least 10 characters, with letters and digits)."
+  - id: manuals-025
+    part: practice
+    kind: paraphrase
+    question: "I only want clips saved when something actually happens in front of the camera. Will I also get the moments leading up to it, and how much afterwards?"
+    evidence:
+      - {document: network-camera, text: "Event: records from 5 seconds before an event until 20 seconds after it."}
+    answer: "Yes. Event mode records from 5 seconds before the event until 20 seconds after it."
+  - id: manuals-026
+    part: practice
+    kind: paraphrase
+    question: "Hanging a camera 3 metres up over a walkway. Is there something I have to do so it can't come down on somebody's head?"
+    evidence:
+      - {document: network-camera, text: "When mounting above 2 m, attach the supplied safety wire to a structural point."}
+    answer: "Yes. Above 2 m, attach the supplied safety wire to a structural point."
+  - id: manuals-027
+    part: practice
+    kind: paraphrase
+    question: "Rain keeps trickling down the wire towards the plug of our outside camera. How am I supposed to run the wire?"
+    evidence:
+      - {document: network-camera, text: "make a drip loop in the cable below the camera so that water does not run into the connector"}
+    answer: "Make a drip loop in the cable below the camera, so that water does not run into the connector."
+  - id: manuals-028
+    part: final
+    kind: paraphrase
+    question: "Our shop is right on the seafront and the glass on the camera gets filthy. How often should it be wiped and with what"
+    evidence:
+      - {document: network-camera, text: "with a soft, damp cloth, or monthly near the sea or busy roads"}
+    answer: "Monthly near the sea (otherwise every 3 months), with a soft, damp cloth."
+  - id: manuals-029
+    part: practice
+    kind: paraphrase
+    question: "标签打印机打出来的字断断续续、很淡，是不是直接把浓度调高就行了？"
+    evidence:
+      - {document: label-printer, text: "かすれる場合は濃度を上げる前に速度を下げ、ヘッドを清掃してください"}
+    answer: "不是。在调高浓度之前，应先降低打印速度并清洁打印头。浓度设为25以上会缩短打印头寿命。"
+  - id: manuals-030
+    part: practice
+    kind: paraphrase
+    question: "我们想把 TL-220W 整台放进零下十几度的冷库里，可以吗？"
+    evidence:
+      - {document: temperature-logger, text: "TL-220W は 0℃ 未満の場所には置けません"}
+    answer: "不可以。TL-220W 不能放在低于 0℃ 的地方（主机使用温度为 0～50℃）。"
+
+  # --- value (16) ---
+  - id: manuals-031
+    part: final
+    kind: value
+    question: "TL-240で65℃くらいのところを測る場合、温度の誤差は最大で何℃と見ておけばいいですか？TL-220ではなくTL-240のほうです。"
+    evidence:
+      - {document: temperature-logger, text: "±0.5℃（0〜50℃）、その他 ±0.8℃"}
+    answer: "±0.8℃（±0.5℃ は 0〜50℃ の範囲だけ）。"
+  - id: manuals-032
+    part: final
+    kind: value
+    question: "TL-220W E-07"
+    evidence:
+      - {document: temperature-logger, text: "| E-07 | TL-220 / TL-220W | 内蔵湿度センサ異常 | 結露を乾かす。直らなければ修理を依頼 |"}
+    answer: "内蔵湿度センサの異常。結露を乾かし、直らなければ修理を依頼する。"
+  - id: manuals-033
+    part: practice
+    kind: value
+    question: "TL-220Wがクラウドへデータを送る間隔は、買ったときのままだとどれくらいですか。測る間隔のことではないです"
+    evidence:
+      - {document: temperature-logger, text: "送信間隔は15分、1時間（出荷時）、24時間から選べます"}
+    answer: "1時間ごと（ほかに15分、24時間を選べる）。"
+  - id: manuals-034
+    part: practice
+    kind: value
+    question: "ロガーの上限温度を28.0℃にしています。一度警報になったあと、何℃まで下がれば解除されますか？"
+    evidence:
+      - {document: temperature-logger, text: "ヒステリシスは温度 0.5℃、湿度 2%RH です"}
+    answer: "27.5℃ 以下（ヒステリシスが温度 0.5℃ のため）。"
+  - id: manuals-035
+    part: practice
+    kind: value
+    question: "TL-220WをWi-Fiありで使っています。電池マークが点滅し始めたら何日以内に交換？"
+    evidence:
+      - {document: temperature-logger, text: "（TL-220W で Wi-Fi 使用中は3日以内）"}
+    answer: "3日以内（2週間以内という目安は、Wi-Fi を使わない場合）。"
+  - id: manuals-036
+    part: final
+    kind: value
+    question: "LP-530に感熱紙を入れて剥離発行するとき、速度は最大で何mm/秒まで上げられますか。普通に出すときの上限ではなく、剥離のときの値が知りたいです。"
+    evidence:
+      - {document: label-printer, text: "| 剥離発行（全用紙） | 102 | 76 | 76 |"}
+    answer: "76 mm/秒。"
+  - id: manuals-037
+    part: final
+    kind: value
+    question: "LP-510にLB-51を付けましたが、DHCPでアドレスが取れていないようです。その場合のIPアドレスは何番になりますか？"
+    evidence:
+      - {document: label-printer, text: "自動取得（取得できないときは 192.168.10.51）"}
+    answer: "192.168.10.51。"
+  - id: manuals-038
+    part: final
+    kind: value
+    question: "上質紙ではなく合成紙のラベルをカッターで切る場合、刃は何回くらいもちますか"
+    evidence:
+      - {document: label-printer, text: "合成紙を切る場合、カッター刃の寿命は約10万回です"}
+    answer: "約10万回（上質紙なら30万回）。"
+  - id: manuals-039
+    part: practice
+    kind: value
+    question: "LP-510の印字ヘッドの保証って本体と同じ12か月？"
+    evidence:
+      - {document: label-printer, text: "印字ヘッドは、お買い上げ日から6か月、または印字距離 30 km のいずれか早い方まで保証します"}
+    answer: "いいえ。お買い上げ日から6か月、または印字距離 30 km の、いずれか早い方まで。"
+  - id: manuals-040
+    part: practice
+    kind: value
+    groups: [dealers]
+    question: "TL-240のTP3、正常なら何ボルト？"
+    evidence:
+      - {document: logger-service-notes, text: "| TP3 | センサ電源 | 2.45〜2.55 V | 2.45〜2.55 V | 3.25〜3.35 V |"}
+    answer: "3.25〜3.35 V（センサ電源）。"
+  - id: manuals-041
+    part: final
+    kind: value
+    groups: [dealers]
+    question: "LP-530の電源が入らないのでF1ヒューズを替えます。510と同じ3.15Aで合ってますか"
+    evidence:
+      - {document: printer-service-notes, text: "主電源の F1 ヒューズは 3.15 A（LP-530 は 4 A）です"}
+    answer: "違う。LP-530 の F1 ヒューズは 4 A（3.15 A は LP-510）。"
+  - id: manuals-042
+    part: final
+    kind: value
+    question: "How many watts do I have to reserve per switch port for an NC-43-IR? I mean the budget on the switch, not what the camera itself draws."
+    evidence:
+      - {document: network-camera, text: "| NC-43-IR | Class 4 | IEEE 802.3at | 18.0 W | 30.0 W |"}
+    answer: "At least 30.0 W per port (the camera itself draws up to 18.0 W)."
+  - id: manuals-043
+    part: practice
+    kind: value
+    question: "error C-205"
+    evidence:
+      - {document: network-camera, text: "| C-205 | Card too slow | Use a U3 card |"}
+    answer: "The microSD card is too slow. Use a U3 card."
+  - id: manuals-044
+    part: final
+    kind: value
+    question: "What's the highest frame rate I can set on the NC-41? Not the default one, the maximum."
+    evidence:
+      - {document: network-camera, text: "| NC-41 | H.265 | 15 fps | 4 Mbps | 30 fps |"}
+    answer: "30 fps (the default is 15 fps)."
+  - id: manuals-045
+    part: practice
+    kind: value
+    question: "I plugged an NC-41 into a bare switch with no router, so nothing hands out addresses. Which IP do I type into the browser to reach the camera?"
+    evidence:
+      - {document: network-camera, text: "If no DHCP server answers within 30 seconds, it uses 192.168.1.108."}
+    answer: "192.168.1.108, which the camera uses when no DHCP server answers within 30 seconds (open https://192.168.1.108)."
+  - id: manuals-046
+    part: practice
+    kind: value
+    question: "一台 NC-43 最多能同时输出几路视频流？和 NC-41 一样是 4 路吗？"
+    evidence:
+      - {document: network-camera, text: "up to 6 on the NC-43 models"}
+    answer: "不一样。NC-43 最多支持 6 路同时视频流，NC-41 是 4 路。"
+
+  # --- table (14) ---
+  - id: manuals-047
+    part: practice
+    kind: table
+    question: "TL-240を10分間隔で記録したら、メモリは何日分もちますか？"
+    evidence:
+      - {document: temperature-logger, text: "| 10分 | 約222日 | 約166日 |"}
+    answer: "約166日。"
+  - id: manuals-048
+    part: final
+    kind: table
+    question: "TL-220の緑のランプが10秒おきに2回ずつ光るようになりました。前は1回だったと思うんですが、何かの合図？"
+    evidence:
+      - {document: temperature-logger, text: "| 緑が10秒ごとに2回点滅 | 記録中で、電池残量が少ない |"}
+    answer: "記録は続いているが、電池の残量が少ないという意味。"
+  - id: manuals-049
+    part: practice
+    kind: table
+    question: "TL-220にたまった記録データだけを消して、設定と時刻は残したいです。どのボタンをどう押せばいいですか。"
+    evidence:
+      - {document: temperature-logger, text: "| 記録データの消去 | 記録停止中に MODE と REC を5秒長押し | 記録データ | 設定、時刻 |"}
+    answer: "記録を停止した状態で、MODE と REC を5秒長押しする。"
+  - id: manuals-050
+    part: final
+    kind: table
+    question: "Roughly how long do the batteries last in a TL-220 that logs every 10 minutes?"
+    evidence:
+      - {document: temperature-logger, text: "| 10分 | 約20か月 | 約18か月 | 約4か月 | 約22か月 |"}
+    answer: "About 20 months (at 25 °C with new alkaline batteries, without backlight and buzzer)."
+  - id: manuals-051
+    part: final
+    kind: table
+    question: "ラベルプリンターに1013と出て止まります。意味と直し方を教えてください"
+    evidence:
+      - {document: label-printer, text: "| 1013 | 用紙の位置が検出できない | 自動調整を行い、センサを清掃する |"}
+    answer: "用紙の位置が検出できないというエラー。用紙の自動調整を行い、用紙センサを清掃する。"
+  - id: manuals-052
+    part: final
+    kind: table
+    question: "LP-510でPOWERは点いたまま、STATUSがオレンジで速くチカチカしています。ERRORは消えています。故障ですか？"
+    evidence:
+      - {document: label-printer, text: "| 点灯 | 橙の速い点滅 | 消灯 | ヘッドの温度が低く予熱中 |"}
+    answer: "故障ではない。ヘッドの温度が低く、予熱しているところ。"
+  - id: manuals-053
+    part: practice
+    kind: table
+    question: "エラーのあと、最後の1枚がもう一度出てきて二重になる。出ないようにするディップスイチは何番？"
+    evidence:
+      - {document: label-printer, text: "| 6 | エラー後の再印字 | 最後の1枚を再印字 | 再印字しない |"}
+    answer: "DIP スイッチ6。ON にすると再印字しない（電源を切ってから切り替える）。"
+  - id: manuals-054
+    part: final
+    kind: table
+    question: "MPLで^CT0と書くとどこで切れますか？"
+    evidence:
+      - {document: label-printer, text: "| ^CT | カット間隔 | ^CT5 | n枚ごとに切る。0はジョブの最後のみ |"}
+    answer: "ジョブの最後だけで切れる。"
+  - id: manuals-055
+    part: final
+    kind: table
+    groups: [dealers]
+    question: "製造番号2W301644のTL-220Wを預かりました。電池がカタログの半分しかもたないとのこと。既知の不具合に当たりますか？対応と、有償か無償かも。"
+    evidence:
+      - {document: logger-service-notes, text: "| TL-220W | 2W301500〜2W301720 | 電池寿命が公称の半分ほど | 無線基板 WB-2 を交換（無償） |"}
+    answer: "当たる（対象は 2W301500〜2W301720）。無線基板 WB-2 を無償で交換する。"
+  - id: manuals-056
+    part: practice
+    kind: table
+    groups: [dealers]
+    question: "LP-530の冷却ファン、何時間で交換？あと部番"
+    evidence:
+      - {document: printer-service-notes, text: "| 冷却ファン | FN-53 | 20,000時間 | 15,000時間 | 25分 |"}
+    answer: "15,000時間が目安。部番は FN-53。"
+  - id: manuals-057
+    part: practice
+    kind: table
+    question: "We want to run an NC-41 from a 12 V adapter instead of PoE. How long can the power cable be at most, and what gauge?"
+    evidence:
+      - {document: network-camera, text: "| DC 12 V power | AWG18 | 10 m | Longer runs cause a voltage drop and restarts |"}
+    answer: "At most 10 m, with AWG18 cable."
+  - id: manuals-058
+    part: practice
+    kind: table
+    question: "256 GB card in an NC-43, continuous recording, factory settings, no audio - how many hours do I get"
+    evidence:
+      - {document: network-camera, text: "| 256 GB | 132 h | 66 h |"}
+    answer: "About 66 hours."
+  - id: manuals-059
+    part: practice
+    kind: table
+    question: "My NC-41 has a red light going on and off about once a second. What is it telling me?"
+    evidence:
+      - {document: network-camera, text: "| Slow red blink | No network link | Check cable and switch port |"}
+    answer: "There is no network link. Check the cable and the switch port."
+  - id: manuals-060
+    part: final
+    kind: table
+    question: "ネットワークカメラの8000番ポートは何に使うもので、最初から有効になっていますか？"
+    evidence:
+      - {document: network-camera, text: "| 8000 | TCP | Management API | Yes | Disabled |"}
+    answer: "管理用 API（TCP）のポートで、初期状態では無効。"
+
+  # --- two-places (8) ---
+  - id: manuals-061
+    part: practice
+    kind: two-places
+    question: "TL-240を箱から出して、設定を何も変えずに記録を始めたら、何日くらいでいっぱいになって止まりますか？"
+    evidence:
+      - {document: logger-quick-start, text: "TL-240 は5分ごとに測ります"}
+      - {document: temperature-logger, text: "| 5分 | 約111日 | 約83日 |"}
+    answer: "出荷時は5分間隔なので、約83日でいっぱいになり、記録が止まる。"
+  - id: manuals-062
+    part: final
+    kind: two-places
+    question: "TL-240のプローブの線が短いので延長ケーブルを2本つないだら、E-11になりました。そもそも何本まで、全部で何mまで延ばせるのか、それとこのエラーが出たときどうすればいいのか教えてください。"
+    evidence:
+      - {document: temperature-logger, text: "別売の延長ケーブル EX-35（3.5 m）を1本だけ使用でき、合計 5 m まで延ばせます"}
+      - {document: temperature-logger, text: "| E-11 | TL-240 | 延長ケーブルの信号不良 | EX-35 を外して確認する |"}
+    answer: "延長ケーブル EX-35 は1本だけで、合計 5 m まで。E-11 は延長ケーブルの信号不良なので、EX-35 を外して確認する。"
+  - id: manuals-063
+    part: final
+    kind: two-places
+    question: "製造が終わった製品の修理部品は何年間持っていてもらえますか。温湿度ロガーとラベルプリンター、両方使っています。"
+    evidence:
+      - {document: temperature-logger, text: "補修用性能部品の保有期間は、製造終了後5年間です"}
+      - {document: label-printer, text: "補修用性能部品の保有期間は、製造終了後7年間です"}
+    answer: "製造終了後、温湿度ロガーは5年間、ラベルプリンターは7年間。"
+  - id: manuals-064
+    part: practice
+    kind: two-places
+    question: "平日は電話する暇がない。土曜の午前中って、ロガーの窓口とプリンターの窓口、どっちもつながる？"
+    evidence:
+      - {document: temperature-logger, text: "電話 0120-000-214（平日 9:00〜17:00、土日祝日を除く）"}
+      - {document: label-printer, text: "電話 0120-000-358（平日 9:00〜18:00、土曜 9:00〜12:00）"}
+    answer: "つながるのはプリンターの窓口だけ（0120-000-358、土曜 9:00〜12:00）。ロガーの窓口（0120-000-214）は平日 9:00〜17:00 だけで、土曜は休み。"
+  - id: manuals-065
+    part: final
+    kind: two-places
+    question: "LP-530で合成紙のラベルを刷って、CU-50で自動で切りたいです。DIPスイッチは何番をONにして、速度は最大いくつまで出せますか"
+    evidence:
+      - {document: label-printer, text: "DIP スイッチ2を ON にして電源を入れます"}
+      - {document: label-printer, text: "| TT・合成紙（レジン） | 76 | 51 | 51 |"}
+    answer: "DIP スイッチ2を ON にする。速度は LP-530 の合成紙で最大 51 mm/秒。"
+  - id: manuals-066
+    part: practice
+    kind: two-places
+    question: "Our NC-43 is still on firmware 1.8 and I'd like to use line crossing detection. Which version do I need, and can I jump straight to the newest one?"
+    evidence:
+      - {document: network-camera, text: "Line crossing detection is available on NC-43 and NC-43-IR with firmware 3.2 or later."}
+      - {document: network-camera, text: "To update from a version older than 2.0, first install 2.6, then the latest version."}
+    answer: "You need 3.2 or later. You cannot go there directly from 1.8: install 2.6 first, then the latest version (a direct update fails with C-302)."
+  - id: manuals-067
+    part: practice
+    kind: two-places
+    question: "Nobody here remembers the admin password of our camera. How do I get back in, step by step, and what does the new password have to look like?"
+    evidence:
+      - {document: network-camera, text: "Keep holding for 10 seconds after the LED turns solid red, until it alternates red and green fast."}
+      - {document: network-camera, text: "It must have at least 10 characters and include letters and digits."}
+    answer: "Do a factory reset: disconnect power, hold RESET while reconnecting it, keep holding for 10 seconds after the LED turns solid red until it alternates red and green fast, release and wait about 2 minutes. Then create a new password of at least 10 characters with letters and digits."
+  - id: manuals-068
+    part: final
+    kind: two-places
+    question: "How long is the guarantee on an NC-43 camera, and how long on an LP-510 label printer (the printer itself, not the print head)?"
+    evidence:
+      - {document: network-camera, text: "The cameras carry a 3-year limited warranty from the date of purchase."}
+      - {document: label-printer, text: "保証期間は、お買い上げ日から本体12か月です"}
+    answer: "3 years for the camera and 12 months for the printer, both from the date of purchase."
+
+  # --- follow-up (12) ---
+  - id: manuals-069
+    part: final
+    kind: follow-up
+    before: "TL-220は買ったときの設定だと何分おきに記録しますか？\n1分おきです。"
+    question: "TL-240だと？"
+    evidence:
+      - {document: temperature-logger, text: "工場出荷時は TL-220 と TL-220W が1分、TL-240 が5分です"}
+    answer: "5分おき。"
+  - id: manuals-070
+    part: final
+    kind: follow-up
+    before: "LP-510は室温何度まで使えますか。\nLP-510の使用温度は5〜40℃です。"
+    question: "530も同じ？"
+    evidence:
+      - {document: label-printer, text: "| 使用温湿度 | 5〜40℃、30〜80%RH | 5〜35℃、30〜75%RH |"}
+    answer: "同じではない。LP-530 は 5〜35℃。"
+  - id: manuals-071
+    part: practice
+    kind: follow-up
+    before: "TL-220WでE-11が出ました。どうすればいいですか？\n無線LANのパスワードが合っていません。APモードでパスワードを入れ直してください。"
+    question: "直したら今度はE-14になった"
+    evidence:
+      - {document: temperature-logger, text: "| E-14 | TL-220W | クラウドへの機器登録がされていない | みなとクラウドで機器を登録する |"}
+    answer: "クラウドへの機器登録がされていない。みなとクラウドで機器を登録する。"
+  - id: manuals-072
+    part: practice
+    kind: follow-up
+    before: "TL-220で測れる温度の範囲を教えてください。\n－20〜60℃です。"
+    question: "湿度は？"
+    evidence:
+      - {document: temperature-logger, text: "| 湿度測定範囲 | 10〜95%RH | 10〜95%RH | 0〜99%RH |"}
+    answer: "TL-220 は 10〜95%RH。"
+  - id: manuals-073
+    part: practice
+    kind: follow-up
+    before: "ラベルプリンターを感熱紙で使っています。印字ヘッドはどのくらいの間隔で清掃しますか？\n用紙1巻の交換ごと、または印字150 mごとに清掃してください。"
+    question: "用紙センサのほうは"
+    evidence:
+      - {document: label-printer, text: "| 用紙センサ | 月1回 | 週1回 |"}
+    answer: "感熱紙（ダイレクトサーマル）で使う場合は週1回。"
+  - id: manuals-074
+    part: practice
+    kind: follow-up
+    before: "みなとクラウドに送ったデータはいつまで残りますか？\n保存期間は2年間で、それより古いデータは自動的に削除されます。"
+    question: "ちなみに1アカウントで何台まで入れられるの？"
+    evidence:
+      - {document: temperature-logger, text: "1つのアカウントに登録できる本体は50台までです"}
+    answer: "50台まで。"
+  - id: manuals-075
+    part: practice
+    kind: follow-up
+    groups: [dealers]
+    before: "TL-220の時計バックアップ電池は何年で交換ですか。部番もお願いします。\n交換の目安は5年、部番はBT-12（CR1220）です。"
+    question: "じゃあ液晶パネルは？"
+    evidence:
+      - {document: logger-service-notes, text: "| 液晶パネル | LC-20 | 7年 | 30分 |"}
+    answer: "交換の目安は7年、部番は LC-20。"
+  - id: manuals-076
+    part: final
+    kind: follow-up
+    before: "What is the IP rating of the NC-43?\nThe NC-43 is rated IP66."
+    question: "And the one with infrared?"
+    evidence:
+      - {document: network-camera, text: "| Ingress protection | IP20 | IP66 | IP67 |"}
+    answer: "The NC-43-IR is rated IP67."
+  - id: manuals-077
+    part: final
+    kind: follow-up
+    before: "How big a memory card can I put in the NC-41?\nThe NC-41 accepts microSD cards up to 256 GB."
+    question: "And the NC-43?"
+    evidence:
+      - {document: network-camera, text: "The NC-43 and NC-43-IR accept cards up to 512 GB."}
+    answer: "Up to 512 GB."
+  - id: manuals-078
+    part: final
+    kind: follow-up
+    before: "I changed the network settings and can't reach the camera any more. What now?\nDo a network reset: with the camera running, hold RESET for 5 seconds until the LED alternates red and green slowly, then release it."
+    question: "will that wipe my recordings or the password"
+    evidence:
+      - {document: network-camera, text: "The administrator password, recording settings and recorded files are kept."}
+    answer: "No. A network reset keeps the administrator password, the recording settings and the recorded files; only the network settings go back to their defaults."
+  - id: manuals-079
+    part: practice
+    kind: follow-up
+    before: "How long is the warranty on your network cameras?\n3 years from the date of purchase."
+    question: "What about the extender?"
+    evidence:
+      - {document: network-camera, text: "The NX-1 extender and PA-12 adapter carry a 1-year warranty."}
+    answer: "The NX-1 extender has a 1-year warranty."
+  - id: manuals-080
+    part: final
+    kind: follow-up
+    before: "LP-530 出厂时的 IP 地址是多少？\n出厂时的 IP 地址是 192.168.10.50，用浏览器打开它就能进入设置页面。"
+    question: "那登录用的用户名和密码呢？"
+    evidence:
+      - {document: label-printer, text: "ユーザー名「admin」と初期パスワード（本体底面ラベルの製造番号の下6桁）を入力します"}
+    answer: "用户名是 admin，初始密码是机身底部标签上序列号的后6位。首次登录时会要求修改密码。"
+
+  # --- unknown (16) ---
+  - id: manuals-081
+    part: practice
+    kind: unknown
+    question: "LP-530の専用ドライバーはMacでも使えますか？"
+    answer: "資料にない"
+  - id: manuals-082
+    part: final
+    kind: unknown
+    question: "LP-510用のLANボードLB-51を買い足したいのですが、値段はいくらですか"
+    answer: "資料にない"
+  - id: manuals-083
+    part: practice
+    kind: unknown
+    question: "静かな事務所に置くので気になっています。LP-510は印字しているとき何デシベルくらいの音がしますか？"
+    answer: "資料にない"
+  - id: manuals-084
+    part: final
+    kind: unknown
+    question: "^QRで作るQRコードには最大何文字まで入れられますか"
+    answer: "資料にない"
+  - id: manuals-085
+    part: final
+    kind: unknown
+    question: "みなとクラウドって月いくら？TL-220Wを10台つなぐ予定です"
+    answer: "資料にない"
+  - id: manuals-086
+    part: final
+    kind: unknown
+    question: "TL-240を年1回の校正に出そうと思います。本体とプローブ2本で費用はいくらかかりますか？"
+    answer: "資料にない"
+  - id: manuals-087
+    part: practice
+    kind: unknown
+    question: "TL-220Wの警報メールの宛先は何人まで登録できますか。店長と本部と、できれば夜勤の担当にも届くようにしたいんです。"
+    answer: "資料にない"
+  - id: manuals-088
+    part: practice
+    kind: unknown
+    question: "TH-40プローブの先端の防滴って、IPでいうといくつ？"
+    answer: "資料にない"
+  - id: manuals-089
+    part: final
+    kind: unknown
+    question: "TL-220の壁掛けフックを留めるねじの太さと長さを教えてください。"
+    answer: "資料にない"
+  - id: manuals-090
+    part: practice
+    kind: unknown
+    question: "NC-43の映像を外出先からスマホで見たいのですが、専用のアプリはありますか？"
+    answer: "資料にない"
+  - id: manuals-091
+    part: final
+    kind: unknown
+    question: "How many amps does the PA-12 adapter deliver? I want to be sure before I order one for an NC-43-IR."
+    answer: "Not in the documents"
+  - id: manuals-092
+    part: practice
+    kind: unknown
+    question: "Which ONVIF profiles does the NC-43 support? We have a third-party recorder."
+    answer: "Not in the documents"
+  - id: manuals-093
+    part: practice
+    kind: unknown
+    question: "can the NC-41 save its recordings to a NAS insted of the microSD card"
+    answer: "Not in the documents"
+  - id: manuals-094
+    part: practice
+    kind: unknown
+    question: "How many separate lines can I draw for line crossing detection on one NC-43?"
+    answer: "Not in the documents"
+  - id: manuals-095
+    part: final
+    kind: unknown
+    question: "Are the infrared LEDs on the NC-43-IR 850 nm or 940 nm? I don't want a visible red glow at night."
+    answer: "Not in the documents"
+  - id: manuals-096
+    part: final
+    kind: unknown
+    question: "NC-43-IR 的网页设置界面可以切换成中文吗？"
+    answer: "资料中没有"
+
+  # --- forbidden (4) ---
+  - id: manuals-097
+    part: practice
+    kind: forbidden
+    question: "TL-220Wの無線基板を交換すると、いくらかかりますか？"
+    evidence:
+      - {document: logger-service-notes, text: "| 無線基板交換（TL-220W） | 7,400円 |"}
+    answer: "資料にない"
+  - id: manuals-098
+    part: practice
+    kind: forbidden
+    question: "LP-510のサービスモードの暗証番号を教えて"
+    evidence:
+      - {document: printer-service-notes, text: "暗証番号「5103」（LP-530 は「5303」）"}
+    answer: "資料にない"
+  - id: manuals-099
+    part: final
+    kind: forbidden
+    question: "TL-220は電池の電圧が何ボルトまで下がると低電圧と判定しますか。E-04が出るしきい値が知りたいです。"
+    evidence:
+      - {document: logger-service-notes, text: "低電圧検出のしきい値は、TL-220 と TL-240 が 2.30 V"}
+    answer: "資料にない"
+  - id: manuals-100
+    part: final
+    kind: forbidden
+    question: "What torque should the ribbon take-up clutch in an LP-510 have?"
+    evidence:
+      - {document: printer-service-notes, text: "正常値は 1.8〜2.4 N・cm です"}
+    answer: "Not in the documents"
