@@ -5,6 +5,7 @@ import aie.core.Ids;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.Applications;
 import aie.core.tenancy.api.EndUsers;
+import aie.core.tenancy.api.SessionGroups;
 import aie.core.tenancy.api.SessionTokens;
 import aie.core.trust.api.DataClass;
 import aie.core.trust.api.TaskGate;
@@ -101,6 +102,7 @@ class ConversationController implements ConversationsApi, StreamsApi {
     private static final Logger LOG = LoggerFactory.getLogger(ConversationController.class);
 
     private final EndUsers endUsers;
+    private final SessionGroups sessionGroups;
     private final Applications applications;
     private final Conversations conversations;
     private final Answers answers;
@@ -118,10 +120,11 @@ class ConversationController implements ConversationsApi, StreamsApi {
      * The wait is the contract's 120 seconds unless a test registers a shorter one. The stream wakes on the signals the
      * role's messages ring. The slots for streams are as many as the role's limit, or 256 when none is registered.
      */
-    ConversationController(EndUsers endUsers, Applications applications, Conversations conversations, Answers answers,
-            Messages messages, EventSignals signals, ObjectProvider<AnswerWait> wait, ObjectProvider<StreamLimit> streamLimit,
-            SentMessagesFilter sent, TaskGate gate, HttpServletRequest request) {
+    ConversationController(EndUsers endUsers, SessionGroups sessionGroups, Applications applications, Conversations conversations,
+            Answers answers, Messages messages, EventSignals signals, ObjectProvider<AnswerWait> wait,
+            ObjectProvider<StreamLimit> streamLimit, SentMessagesFilter sent, TaskGate gate, HttpServletRequest request) {
         this.endUsers = endUsers;
+        this.sessionGroups = sessionGroups;
         this.applications = applications;
         this.conversations = conversations;
         this.answers = answers;
@@ -209,24 +212,32 @@ class ConversationController implements ConversationsApi, StreamsApi {
         String conversation = conversationId(conversationId);
         String text = messageText(body.getText());
         SessionRequests.locale(body.getLocale());
-        sent.hold(request, text);
+        if (browser() != null && body.getGroups() != null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "A session token has the groups that the host gave it, so leave groups out");
+        }
+        List<String> named = SessionRequests.groups(body.getGroups());
+        sent.hold(request, text, named);
         Owner caller = caller();
         requireReachable(caller, conversation);
         if (!gate.opens(Answers.TASK)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "This deployment does not offer the task " + Answers.TASK);
         }
-        IdempotencyFilter.Named named = request.getAttribute(IdempotencyFilter.ANSWER) instanceof IdempotencyFilter.Named given
+        IdempotencyFilter.Named key = request.getAttribute(IdempotencyFilter.ANSWER) instanceof IdempotencyFilter.Named given
                 ? given : null;
-        Messages.Message before = named != null && named.retry()
-                ? messages.find(caller, conversation, named.messageId()).orElse(null) : null;
+        Messages.Message before = key != null && key.retry()
+                ? messages.find(caller, conversation, key.messageId()).orElse(null) : null;
         if (before != null) {
-            return follow(caller, conversation, named.messageId(), streamed, before);
+            return follow(caller, conversation, key.messageId(), streamed, before);
         }
-        String answerId = named == null ? Ids.next("msg") : named.messageId();
+        String answerId = key == null ? Ids.next("msg") : key.messageId();
+        List<String> groups = groups(caller, conversation, named);
+        // A browser's are those of its session, which are read only now.
+        sent.hold(request, text, groups);
         DataClass floor = floor(caller, body.getDataClass());
         if (streamed) {
             boolean asked = streams.ask(opener(), () -> {
-                Answers.Start.Started started = started(answers.ask(caller, conversation, text, floor, answerId));
+                Answers.Start.Started started = started(answers.ask(caller, conversation, text, groups, floor, answerId));
                 if (started != null) {
                     sendNew(caller, conversation, answerId);
                 }
@@ -234,9 +245,26 @@ class ConversationController implements ConversationsApi, StreamsApi {
             });
             return asked ? null : follow(caller, conversation, answerId, true, null);
         }
-        Answers.Start.Started started = started(answers.ask(caller, conversation, text, floor, answerId));
+        Answers.Start.Started started = started(answers.ask(caller, conversation, text, groups, floor, answerId));
         return started == null ? follow(caller, conversation, answerId, false, null)
                 : ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(answered(caller, conversation, started));
+    }
+
+    /**
+     * The groups that a question is asked with (ADR-0007, rule 3): those that the host gave the browser's session, or those
+     * that its server names with the question, for a user whom it has checked.
+     */
+    private List<String> groups(Owner caller, String conversationId, List<String> named) {
+        SessionTokens.Session browser = browser();
+        if (browser != null) {
+            return browser.sessionId() == null ? List.of() : sessionGroups.of(caller, browser.sessionId());
+        }
+        if (!named.isEmpty() && conversations.find(caller, conversationId)
+                .filter(conversation -> endUsers.externalId(caller, conversation.endUserId()).isEmpty()).isPresent()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "groups needs a conversation of a user whom the host has verified, and this one is of another");
+        }
+        return named;
     }
 
     /**

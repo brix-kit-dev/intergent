@@ -111,6 +111,18 @@ class WorkerRoleTest {
         }
     }
 
+    /** Point 160: the groups of a session whose token has ended. */
+    @Test
+    void aWorkerRemovesTheGroupsOfEndedSessions(CapturedOutput output) throws SQLException {
+        TestDatabase.asAdmin(DATABASE, "INSERT INTO engine.tenancy_session_groups (session_id, tenant_id, application_id, groups, expires_at)"
+                + " VALUES ('ses_old', 'ten_a', 'app_a', '{staff}', now()), ('ses_new', 'ten_a', 'app_a', '{staff}', now() + interval '1 hour')");
+        try (ConfigurableApplicationContext worker = WorkerRole.start(arguments())) {
+            await().atMost(SOON).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE,
+                    "SELECT session_id FROM engine.tenancy_session_groups")).containsExactly("ses_new"));
+            await().atMost(SOON).untilAsserted(() -> assertThat(output).contains("Removed the groups of 1 sessions that have ended"));
+        }
+    }
+
     /** Point 156: a conversation that its tenant keeps no longer. */
     @Test
     void aWorkerRemovesOldConversations(CapturedOutput output) throws SQLException {
@@ -153,7 +165,7 @@ class WorkerRoleTest {
                     FROM engine.jobs_scheduled_tasks WHERE last_success IS NOT NULL ORDER BY 1
                     """)).containsExactly("delete-removed-knowledge-bases 1 min", "end-unattended-answers 1 min",
                     "remove-anonymous-end-users 60 min",
-                    "remove-expired-idempotency-keys 60 min", "remove-old-conversations 60 min",
+                    "remove-expired-idempotency-keys 60 min", "remove-groups-of-ended-sessions 60 min", "remove-old-conversations 60 min",
                     "remove-old-events 60 min"));
         }
     }

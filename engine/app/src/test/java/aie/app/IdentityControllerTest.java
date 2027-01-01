@@ -21,6 +21,8 @@ import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -654,6 +656,54 @@ class IdentityControllerTest {
         assertRefused(createSession(sessionBody(Map.of("context", context))),
                 "scopes and context may take at most 2048 bytes together as JSON, and these take "
                         + JSON.writeValueAsString(context).getBytes(UTF_8).length);
+    }
+
+    /**
+     * Point 160, ADR-0007 rule 3: the engine keeps the groups of a session until its token ends. The token, which the browser can
+     * read, and the answer say nothing of them.
+     */
+    @Test
+    void theGroupsOfASessionStayWithTheEngine() throws Exception {
+        HttpResponse<String> response = createSession(sessionBody(Map.of("identity_level", "verified",
+                "groups", List.of("staff", "客服 2 组", "Staff", "staff", "😀".repeat(255)))), "On-Behalf-Of", "ten_lower");
+
+        SessionTokens.Session session = carried(response);
+        Session answer = JSON.readValue(response.body(), Session.class);
+        assertThat(TestApi.SESSION_GROUPS.kept.get("ten_lower/app_lowertest " + session.sessionId())).isEqualTo(
+                new TestApi.StandInSessionGroups.Kept(List.of("staff", "客服 2 组", "Staff", "😀".repeat(255)), answer.getExpiresAt().toInstant()));
+        assertThat(response.body() + new String(Base64.getUrlDecoder().decode(answer.getToken().split("\\.")[1]), UTF_8))
+                .contains(session.sessionId()).doesNotContain("staff", "Staff", "客服", "groups");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", ",\"groups\":null", ",\"groups\":[]", ",\"identity_level\":\"verified\",\"groups\":[]"})
+    void aSessionWithoutGroupsHasNothingKept(String more) throws Exception {
+        TestApi.SESSION_GROUPS.kept.clear();
+
+        assertThat(carried(createSession("{\"external_user_id\":\"u1\"" + more + "}")).sessionId()).isNull();
+
+        assertThat(TestApi.SESSION_GROUPS.kept).isEmpty();
+    }
+
+    /** Anyone can say that they are a user whom the host has not checked, and would get what that user's groups may see. */
+    @Test
+    void groupsNeedAUserWhomTheHostHasChecked() throws Exception {
+        String rule = "groups needs identity_level verified, as anyone can say that they are a user whom the host has not checked";
+        assertRefused(createSession(sessionBody(Map.of("groups", List.of("staff")))), rule);
+        assertRefused(createSession(sessionBody(Map.of("groups", List.of("staff"), "identity_level", "unverified"))), rule);
+    }
+
+    @Test
+    void aSessionHasAtMost200GroupsOfOneTo255Characters() throws Exception {
+        String rule = "each group must have 1 to 255 characters";
+        for (Map.Entry<Object, String> wrong : Map.<Object, String>of(names("g", 201), "groups may have at most 200 entries",
+                List.of("a", ""), rule, Arrays.asList("a", null), rule, List.of("😀".repeat(256)), rule,
+                List.of("a\0"), "each group cannot hold a NUL character",
+                "staff", "groups must be an array", List.of(List.of()), "groups[0] must be a string").entrySet()) {
+            assertRefused(createSession(sessionBody(Map.of("identity_level", "verified", "groups", wrong.getKey()))), wrong.getValue());
+        }
+
+        assertThat(carried(createSession(sessionBody(Map.of("identity_level", "verified", "groups", names("g", 200))))).sessionId()).isNotNull();
     }
 
     /** On-Behalf-Of: the end user and the token belong to the lower tenant's application. */

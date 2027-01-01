@@ -63,21 +63,22 @@ class RequestTextTest {
     private static final String PAGE = "https://shop.example.com";
     /** A body for each operation that passes every check and holds every value of the operation's schema. */
     private static final Map<String, String> BODIES = Map.of(
-            "createSession", "{\"external_user_id\":\"u1\",\"identity_level\":\"verified\",\"scopes\":[\"faq\"],"
+            "createSession", "{\"external_user_id\":\"u1\",\"identity_level\":\"verified\",\"groups\":[\"staff\"],\"scopes\":[\"faq\"],"
                     + "\"context\":{\"order_id\":\"A-1001\"},\"locale\":\"ja-JP\"}",
             "createAnonymousSession", "{\"site_key\":\"" + TestApi.SITE_KEY + "\",\"locale\":\"ja-JP\","
                     + "\"previous_token\":\"" + TestApi.SESSION_TOKENS.issue(new SessionTokens.Session("ten_test", "app_test",
                             "eu_1", SessionTokens.IdentityLevel.ANONYMOUS, List.of(), Map.of(), null)).token() + "\"}",
             "createApiKey", "{\"name\":\"ci\",\"expires_at\":\"2099-01-01T00:00:00Z\"}",
             "createConversation", "{\"external_user_id\":\"host-user-1\",\"locale\":\"ja-JP\"}",
-            "createMessage", "{\"text\":\"Hi\",\"locale\":\"ja-JP\",\"data_class\":\"internal\"}",
+            "createMessage", "{\"text\":\"Hi\",\"locale\":\"ja-JP\",\"data_class\":\"internal\",\"groups\":[\"staff\"]}",
             "putModelKey", "{\"api_key\":\"" + FakeModelKeys.anthropic(37) + "\",\"attestation_version\":\""
                     + ModelKeysControllerTest.ATTESTATION_VERSION + "\"}",
             "putModelChoice", "{\"models\":[\"anthropic/claude-haiku-5-5\"]}",
             "putKnowledgeBase", "{\"name\":\"Staff\"}",
             "putDocument", "{\"title\":\"FAQ\",\"content\":\"Open\",\"url\":\"https://shop.example/faq\",\"locale\":\"ja-JP\","
                     + "\"data_class\":\"internal\",\"format\":\"text\",\"acl\":[\"public\"]}",
-            "retrieve", "{\"query\":\"When do you open?\",\"knowledge_bases\":[\"default\"],\"external_user_id\":\"user-1\",\"limit\":5}");
+            "retrieve", "{\"query\":\"When do you open?\",\"knowledge_bases\":[\"default\"],\"external_user_id\":\"user-1\","
+                    + "\"groups\":[\"staff\"],\"limit\":5}");
     /** The strings that are credentials, as operation and path. Wrong in any way, a credential reads as unknown. */
     private static final Set<String> CREDENTIALS = Set.of("createAnonymousSession: site_key");
     /** Stands in a path for every value of a map, such as each value of a session's context. */

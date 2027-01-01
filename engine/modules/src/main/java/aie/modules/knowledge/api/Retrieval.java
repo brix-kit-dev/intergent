@@ -23,12 +23,13 @@ public interface Retrieval {
      * @param knowledgeBases the host's IDs of those to search
      * @param externalUserId the host's ID of the user it asks for, who it says is that user, or null for nobody it knows, who
      *     sees what is for everyone
+     * @param groups the host's IDs of the groups that this user is in now
      * @param limit how many at most, 1 to {@link #MAX_PASSAGES}
      */
-    Result find(Owner caller, List<String> knowledgeBases, String externalUserId, String question, int limit);
+    Result find(Owner caller, List<String> knowledgeBases, String externalUserId, List<String> groups, String question, int limit);
 
     /**
-     * As {@link #find(Owner, List, String, String, int)}, for a question that a model is to answer. The gateway's input check
+     * As {@link #find(Owner, List, String, List, String, int)}, for a question that a model is to answer. The gateway's input check
      * has let it through, so it is not checked again (blueprint 9.1). Nobody is there to be told of a knowledge base that is
      * gone, so it counts as one without documents (ADR-0007).
      *
@@ -36,14 +37,14 @@ public interface Retrieval {
      * searched for twice, by itself and behind that, and what either finds counts the same. By itself it still finds what it
      * asks when it has nothing to do with what was said before.
      *
-     * @param endUserId who asks, as tenancy's EndUsers gave it. One whom the host has not checked sees what is for everyone
-     *     (ADR-0007, rule 4)
+     * @param endUserId who asks, as tenancy's EndUsers gave it. One whom the host has not checked sees what is for everyone,
+     *     whatever groups they come with (ADR-0007, rule 4)
      * @param before what was said just before the question in its conversation, of the call's class at most, or empty
      * @param dataClass the class of the call that is to answer it, as far as it is known, and at least the application's
      *     default: no model gets the question that may not read that (blueprint 7.3)
      */
-    List<Passage> find(Owner caller, List<String> knowledgeBases, String endUserId, Gateway.Checked question, String before,
-            DataClass dataClass, int limit);
+    List<Passage> find(Owner caller, List<String> knowledgeBases, String endUserId, List<String> groups, Gateway.Checked question,
+            String before, DataClass dataClass, int limit);
 
     sealed interface Result {
 

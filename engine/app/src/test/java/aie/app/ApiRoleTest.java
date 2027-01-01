@@ -1858,8 +1858,9 @@ class ApiRoleTest {
     }
 
     /**
-     * Point 159 on the real api, beside a worker: a document's acl decides what a search for a user finds and what an answer to
-     * them draws on. Whoever only says that they are that user gets what is for everyone.
+     * Points 159 and 160 on the real api, beside a worker: a document's acl decides what a search for a user finds and what an
+     * answer to them draws on, by who they are and by the groups they are in now. Whoever only says that they are that user
+     * gets what is for everyone.
      */
     @Test
     void aDocumentReachesOnlyThoseItIsFor() throws Exception {
@@ -1891,12 +1892,28 @@ class ApiRoleTest {
                 .doesNotContain("Support");
         assertThat(shownToTheModel(unchecked, "{}")).contains("hours for everyone.").doesNotContain("Jane", "Support");
         assertThat(shownToTheModel(key, "{\"external_user_id\":\"john\"}")).contains("hours for everyone.").doesNotContain("Jane", "Support");
+
+        String john = "{\"external_user_id\":\"john\",\"identity_level\":\"verified\"%s}";
+        String supports = ",\"groups\":[\"night shift\",\"support\"]";
+        assertThat(postJson("/v1/retrieve", key, "{\"query\":\"opening hours\",\"external_user_id\":\"john\"" + supports + "}").body())
+                .contains("hours for everyone.", "hours for Support.").doesNotContain("Jane");
+        assertThat(shownToTheModel(sessionToken(key, john.formatted(supports)), "{}")).contains("hours for everyone.", "hours for Support.")
+                .doesNotContain("Jane");
+        assertThat(shownToTheModel(sessionToken(key, john.formatted("")), "{}")).as("the session after they left the group")
+                .contains("hours for everyone.").doesNotContain("Jane", "Support");
+        assertThat(shownToTheModel(key, "{\"external_user_id\":\"john\"}", supports)).contains("hours for everyone.", "hours for Support.")
+                .doesNotContain("Jane");
+    }
+
+    private static String shownToTheModel(String credential, String conversation) throws Exception {
+        return shownToTheModel(credential, conversation, "");
     }
 
     /** What the model gets with a question about the opening hours in a new conversation. */
-    private static String shownToTheModel(String credential, String conversation) throws Exception {
+    private static String shownToTheModel(String credential, String conversation, String more) throws Exception {
         String id = JSON.readValue(startConversation(credential, UUID.randomUUID().toString(), conversation).body(), Conversation.class).getId();
-        HttpResponse<String> answered = sendMessage(credential, UUID.randomUUID().toString(), id, "{\"text\":\"[fake echo=turns] opening hours\"}");
+        HttpResponse<String> answered = sendMessage(credential, UUID.randomUUID().toString(), id,
+                "{\"text\":\"[fake echo=turns] opening hours\"" + more + "}");
         assertThat(answered.statusCode()).as(answered.body()).isEqualTo(200);
         return JSON.readValue(answered.body(), Message.class).getText();
     }

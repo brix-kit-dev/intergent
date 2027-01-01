@@ -26,6 +26,7 @@ import aie.core.tenancy.api.ModelKeyProviders;
 import aie.core.tenancy.api.ModelKeys;
 import aie.core.tenancy.api.ModelKeys.PlacedKey;
 import aie.core.tenancy.api.ModelOffers;
+import aie.core.tenancy.api.SessionGroups;
 import aie.core.tenancy.api.SessionTokens;
 import aie.core.tenancy.api.SiteKeyLookup;
 import aie.core.tenancy.internal.SignedSessionTokens;
@@ -357,17 +358,18 @@ final class TestApi {
 
         /** Every application has each, but for one whose ID begins with no. */
         @Override
-        public Result find(Owner caller, List<String> knowledgeBases, String externalUserId, String question, int limit) {
+        public Result find(Owner caller, List<String> knowledgeBases, String externalUserId, List<String> groups, String question, int limit) {
             calls.add(caller.tenantId() + "/" + caller.applicationId() + " " + knowledgeBases
-                    + (externalUserId == null ? "" : " for " + externalUserId) + " " + limit + " " + question);
+                    + (externalUserId == null ? "" : " for " + externalUserId) + (groups.isEmpty() ? "" : " in " + groups)
+                    + " " + limit + " " + question);
             return knowledgeBases.stream().filter(named -> named.startsWith("no")).findFirst()
                     .<Result>map(Result.NoKnowledgeBase::new).orElse(new Result.Found(passages));
         }
 
         @Override
-        public List<Passage> find(Owner caller, List<String> knowledgeBases, String endUserId, Gateway.Checked question, String before,
-                DataClass dataClass, int limit) {
-            find(caller, knowledgeBases, null, question.text() + " (" + dataClass.wireName() + ")", limit);
+        public List<Passage> find(Owner caller, List<String> knowledgeBases, String endUserId, List<String> groups,
+                Gateway.Checked question, String before, DataClass dataClass, int limit) {
+            find(caller, knowledgeBases, null, groups, question.text() + " (" + dataClass.wireName() + ")", limit);
             return passages;
         }
 
@@ -806,6 +808,7 @@ final class TestApi {
             context.registerBean(IdempotencyKeys.class, () -> idempotency);
             context.registerBean(LowerTenants.class, () -> LOWER_TENANTS);
             context.registerBean(EndUsers.class, () -> endUsers);
+            context.registerBean(SessionGroups.class, () -> SESSION_GROUPS);
             context.registerBean(Applications.class, () -> applications);
             context.registerBean(SiteKeyLookup.class, () -> SITE_KEYS);
             context.registerBean(SessionTokens.class, () -> SESSION_TOKENS);
@@ -877,6 +880,32 @@ final class TestApi {
         }
     }
 
+    static final StandInSessionGroups SESSION_GROUPS = new StandInSessionGroups();
+
+    /** Keeps the groups of sessions in memory, by application and session. */
+    static final class StandInSessionGroups implements SessionGroups {
+
+        /** The groups of a session, and until when. */
+        record Kept(List<String> groups, Instant until) {
+        }
+
+        final Map<String, Kept> kept = new ConcurrentHashMap<>();
+
+        @Override
+        public void keep(Owner caller, String sessionId, List<String> groups, Instant until) {
+            kept.put(at(caller, sessionId), new Kept(groups, until));
+        }
+
+        @Override
+        public List<String> of(Owner caller, String sessionId) {
+            return Optional.ofNullable(kept.get(at(caller, sessionId))).map(Kept::groups).orElse(List.of());
+        }
+
+        static String at(Owner caller, String sessionId) {
+            return caller.tenantId() + "/" + caller.applicationId() + " " + sessionId;
+        }
+    }
+
     /**
      * Gives each host ID of each application, checked by the host or not, and each anonymous session an end user of its
      * own, and remembers every call.
@@ -885,13 +914,17 @@ final class TestApi {
 
         final List<String> calls = new CopyOnWriteArrayList<>();
         private final Map<String, String> ids = new ConcurrentHashMap<>();
+        /** The host's IDs of those whom it has checked, by application and end user. */
+        private final Map<String, String> checked = new ConcurrentHashMap<>();
         private final AtomicInteger made = new AtomicInteger();
 
         @Override
         public String resolve(Owner caller, String externalId) {
             String application = caller.tenantId() + "/" + caller.applicationId();
             calls.add(application + " resolves " + externalId);
-            return ids.computeIfAbsent(application + " " + externalId, unused -> "eu_stand" + made.incrementAndGet());
+            String endUserId = ids.computeIfAbsent(application + " " + externalId, unused -> "eu_stand" + made.incrementAndGet());
+            checked.put(application + " " + endUserId, externalId);
+            return endUserId;
         }
 
         @Override
@@ -909,7 +942,7 @@ final class TestApi {
 
         @Override
         public Optional<String> externalId(Owner caller, String endUserId) {
-            throw new UnsupportedOperationException("Only the search asks this, and it is a stand-in too");
+            return Optional.ofNullable(checked.get(caller.tenantId() + "/" + caller.applicationId() + " " + endUserId));
         }
     }
 
@@ -1060,13 +1093,14 @@ final class TestApi {
         }
 
         @Override
-        public Start ask(Owner caller, String conversationId, String text, DataClass floor, String answerId) {
-            calls.add(caller.tenantId() + "/" + caller.applicationId() + " asks in " + conversationId + ": " + text);
+        public Start ask(Owner caller, String conversationId, String text, List<String> groups, DataClass floor, String answerId) {
+            calls.add(caller.tenantId() + "/" + caller.applicationId() + (groups.isEmpty() ? "" : " of " + groups)
+                    + " asks in " + conversationId + ": " + text);
             floors.add(floor);
             Outcome now = outcome;
             if (now == Outcome.ASKED_MEANWHILE) {
                 outcome = Outcome.COMPLETED;
-                ask(caller, conversationId, text, floor, answerId);
+                ask(caller, conversationId, text, groups, floor, answerId);
                 outcome = now;
                 return new Start.AlreadyAsked();
             }

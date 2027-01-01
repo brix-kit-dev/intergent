@@ -124,6 +124,22 @@ class SessionTokensTest {
                 .doesNotContainKey("loc");
     }
 
+    /** The session's own ID travels as the claim {@code sid}, and only when the engine keeps something for it (point 160). */
+    @Test
+    void theSessionTravelsAsSidOnlyWhenItHasGroups() throws Exception {
+        Session with = new Session("ten_A", "app_A", "eu_A", IdentityLevel.VERIFIED, List.of(), Map.of(), null, "ses_A");
+        String token = tokens(NOW, KEY).issue(with).token();
+
+        assertThat(SignedJWT.parse(token).getJWTClaimsSet().getClaims()).containsEntry("sid", "ses_A");
+        assertThat(tokens(NOW, KEY).verify(token)).hasValueSatisfying(verified -> assertThat(verified.session()).isEqualTo(with));
+        assertThat(SignedJWT.parse(tokens(NOW, KEY).issue(SESSION).token()).getJWTClaimsSet().getClaims()).doesNotContainKey("sid");
+        for (String wrong : List.of("ses_", "conv_A", "ses_A-1", "")) {
+            assertThatThrownBy(() -> new Session("ten_A", "app_A", "eu_A", IdentityLevel.VERIFIED, List.of(), Map.of(), null, wrong))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("A session's own ID must match ses_[0-9A-Za-z]{1,60}, and " + wrong + " does not");
+        }
+    }
+
     @Test
     void theHeaderNamesHs256AndTheKey() throws Exception {
         JWSHeader header = SignedJWT.parse(tokens(NOW, KEY).issue(SESSION).token()).getHeader();
@@ -247,6 +263,9 @@ class SessionTokensTest {
         "{\"sub\":\"eu_A\",\"ten\":\"ten_A\",\"app\":\"app_A\",\"lvl\":\"verified\",\"exp\":EXP,\"ctx\":{\"order\":1001}}",
         "{\"sub\":\"eu_A\",\"ten\":\"ten_A\",\"app\":\"app_A\",\"lvl\":\"verified\",\"exp\":EXP,\"ctx\":\"order=1001\"}",
         "{\"sub\":\"eu_A\",\"ten\":7,\"app\":\"app_A\",\"lvl\":\"verified\",\"exp\":EXP}",
+        "{\"sub\":\"eu_A\",\"ten\":\"ten_A\",\"app\":\"app_A\",\"lvl\":\"verified\",\"exp\":EXP,\"sid\":\"ses_\"}",
+        "{\"sub\":\"eu_A\",\"ten\":\"ten_A\",\"app\":\"app_A\",\"lvl\":\"verified\",\"exp\":EXP,\"sid\":\"conv_A\"}",
+        "{\"sub\":\"eu_A\",\"ten\":\"ten_A\",\"app\":\"app_A\",\"lvl\":\"verified\",\"exp\":EXP,\"sid\":7}",
         "{\"sub\":\"eu_A\",\"ten\":\"ten_A\",\"app\":\"app_A\",\"lvl\":\"verified\",\"exp\":EXP,\"loc\":\"ja-jp\"}",
         "{\"sub\":\"eu_A\",\"ten\":\"ten_A\",\"app\":\"app_A\",\"lvl\":\"verified\",\"exp\":EXP,\"loc\":\"ja_JP\"}",
         "{\"sub\":\"eu_A\",\"ten\":\"ten_A\",\"app\":\"app_A\",\"lvl\":\"verified\",\"exp\":EXP,\"loc\":\"\"}",
@@ -491,7 +510,8 @@ class SessionTokensTest {
     void everyIdASessionTakesComesBackFromItsToken() {
         String sixty = "A".repeat(60);
         Session longest = new Session("ten_" + sixty, "app_" + sixty, "eu_" + sixty, IdentityLevel.VERIFIED, List.of(), Map.of(), null);
-        Session real = new Session(Ids.next("ten"), Ids.next("app"), Ids.next("eu"), IdentityLevel.VERIFIED, List.of(), Map.of(), null);
+        Session real = new Session(Ids.next("ten"), Ids.next("app"), Ids.next("eu"), IdentityLevel.VERIFIED, List.of(), Map.of(), null,
+                Ids.next("ses"));
         SessionTokens tokens = tokens(NOW, KEY);
 
         for (Session session : List.of(longest, real, SESSION)) {
@@ -540,8 +560,10 @@ class SessionTokensTest {
         SessionTokens tokens = tokens(NOW, KEY);
         assertThat(tokens.claimsBytes(List.of(), context)).isEqualTo(SessionTokens.MAX_CLAIMS_BYTES);
 
-        assertThat(tokens.issue(new Session("ten_A", "app_A", "eu_A", IdentityLevel.VERIFIED, List.of(), context, null)).token())
-                .hasSizeLessThan(3100);
+        // Every other part is as long as it can be too: IDs as the engine makes them, a locale of 35 characters, and a session
+        // with groups (point 160).
+        assertThat(tokens.issue(new Session(Ids.next("ten"), Ids.next("app"), Ids.next("eu"), IdentityLevel.VERIFIED, List.of(), context,
+                "en-Latn-US-abcdefgh-ijklmnop-qrstuv", Ids.next("ses"))).token()).hasSizeLessThan(3_200);
         assertThatThrownBy(() -> tokens.issue(new Session("ten_A", "app_A", "eu_A", IdentityLevel.VERIFIED, List.of(), oneMore, null)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("Scopes and context take 2049 bytes, and a token allows at most 2048");

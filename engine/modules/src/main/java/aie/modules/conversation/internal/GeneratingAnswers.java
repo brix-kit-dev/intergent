@@ -218,7 +218,7 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
      * tells how it is to be handled even when the request fails on the way. The answer's thread gets that context.
      */
     @Override
-    public Start ask(Owner caller, String conversationId, String text, DataClass floor, String answerId) {
+    public Start ask(Owner caller, String conversationId, String text, List<String> groups, DataClass floor, String answerId) {
         MDC.put(LogContext.DATA_CLASS, floor.wireName());
         // A full instance says so before it reads anything. It is asked again once the text is checked, as it may fill up.
         if (closing.get() || !shares.mayTake(caller.tenantId(), 1)) {
@@ -252,7 +252,8 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
             }
             DataClass ceiling = gateway.ceiling(TASK);
             DataClass least = higher(question.dataClass(), floor);
-            List<Passage> passages = passages(caller, conversation.get(), question, higher(least, conversation.get().watermark()), ceiling);
+            List<Passage> passages = passages(caller, conversation.get(), groups, question,
+                    higher(least, conversation.get().watermark()), ceiling);
             for (Passage passage : passages) {
                 least = higher(least, passage.dataClass());
             }
@@ -302,20 +303,20 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
     }
 
     /**
-     * What the documents that the conversation's end user may see say on the question. None for a call that no model takes, as its
-     * question may go to the model of the search no more than to one that answers, nor for a question of spaces alone, which
-     * there is nothing to search by.
+     * What the documents say on the question that the conversation's end user may see, in these groups. None for a call that
+     * no model takes, as its question may go to the model of the search no more than to one that answers, nor for a question
+     * of spaces alone, which there is nothing to search by.
      */
-    private List<Passage> passages(Owner caller, Conversation conversation, Gateway.Checked question, DataClass dataClass,
-            DataClass ceiling) {
+    private List<Passage> passages(Owner caller, Conversation conversation, List<String> groups, Gateway.Checked question,
+            DataClass dataClass, DataClass ceiling) {
         if (dataClass.compareTo(ceiling) > 0 || question.text().isBlank()) {
             return List.of();
         }
         Optional<Messages.Said> before = messages.lastSaid(caller, conversation.conversationId());
         DataClass whole = before.map(said -> higher(said.dataClass(), dataClass)).orElse(dataClass);
         return whole.compareTo(ceiling) > 0 ? List.of()
-                : retrieval.find(caller, SEARCHED, conversation.endUserId(), question, before.map(Messages.Said::text).orElse(""), whole,
-                        PASSAGES);
+                : retrieval.find(caller, SEARCHED, conversation.endUserId(), groups, question,
+                        before.map(Messages.Said::text).orElse(""), whole, PASSAGES);
     }
 
     private static DataClass higher(DataClass one, DataClass other) {

@@ -65,6 +65,10 @@ class TenantIsolationTest {
                     INSERT INTO tenancy_end_users (end_user_id, tenant_id, application_id, external_id)
                     VALUES ('eu_{tenant}', '{tenant}', 'app_{tenant}', 'user-1')
                     """),
+            Sample.removable("tenancy_session_groups", """
+                    INSERT INTO tenancy_session_groups (session_id, tenant_id, application_id, groups, expires_at)
+                    VALUES ('ses_{tenant}', '{tenant}', 'app_{tenant}', '{staff}', now())
+                    """),
             new Sample("tenancy_site_keys", """
                     INSERT INTO tenancy_site_keys (site_key_id, tenant_id, application_id, key_hash, origins)
                     VALUES ('site_{tenant}', '{tenant}', 'app_{tenant}', md5('{tenant}') || md5('{tenant}'), '{https://shop.example}')

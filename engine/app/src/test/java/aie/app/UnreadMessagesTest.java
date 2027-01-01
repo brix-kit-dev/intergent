@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
+import aie.core.tenancy.api.EndUsers;
 import aie.core.tenancy.api.SessionTokens;
 import aie.core.trust.api.DataClass;
 import aie.http.SentRoom;
@@ -22,6 +23,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -32,6 +34,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
+import java.util.stream.IntStream;
 import org.apache.coyote.AbstractProtocol;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -61,6 +64,8 @@ class UnreadMessagesTest {
     private static final int FREE = 8 * KIB;
     /** What each message read takes besides its text. */
     private static final int MESSAGE = 1536;
+    /** What one tenant's servers may hold. */
+    private static final int SERVERS = 8 * 1024 * KIB;
     /** What one tenant's visitors may hold. */
     private static final int VISITORS = 2 * 1024 * KIB;
     /** Two bytes a character: read alone, it takes {@link #HELD}. */
@@ -265,6 +270,54 @@ class UnreadMessagesTest {
         assertThat(ANSWERS.calls).as("a question without room is not asked").isEmpty();
         assertThat(HttpClient.newHttpClient().send(question(visitor, "Hi"), HttpResponse.BodyHandlers.ofString()).statusCode())
                 .isEqualTo(200);
+    }
+
+    /**
+     * Point 160: the groups of a user may take more than any question, so they take room as well, whether a server names them
+     * or a browser's session has them. Without room, the request is refused before anything is asked or kept.
+     */
+    @Test
+    void theGroupsOfAUserTakeRoomToo() throws Exception {
+        List<String> groups = IntStream.range(0, 200).mapToObj(number -> String.format("%0255d", number)).toList();
+        Owner owner = new Owner("key_a", "ten_a", "app_a");
+        String user = context.getBean(EndUsers.class).resolve(owner, "user-1");
+        String questions = "/v1/conversations/" + CONVERSATIONS.start(owner, user, null).conversationId() + "/messages";
+        TestApi.SESSION_GROUPS.keep(owner, "ses_160", groups, Instant.now().plusSeconds(60));
+        List<String> browser = List.of("Authorization", "Bearer " + TestApi.SESSION_TOKENS.issue(new SessionTokens.Session("ten_a", "app_a",
+                user, SessionTokens.IdentityLevel.VERIFIED, List.of(), Map.of(), null, "ses_160")).token());
+        Reader server = server("a");
+        Reader visitor = visitor("a");
+        for (int i = 0; i < SERVERS / HELD; i++) {
+            askAndReadNothing(context, server, server.longMessage());
+        }
+        for (int i = 0; i < VISITORS / HELD; i++) {
+            askAndReadNothing(context, visitor, visitor.longMessage());
+        }
+        awaitHeld(() -> SentRoom.servers(context, "ten_a"), SERVERS);
+        awaitHeld(() -> SentRoom.visitors(context, "ten_a"), VISITORS);
+        ANSWERS.calls.clear();
+        TestApi.RETRIEVAL.calls.clear();
+        Map<String, String> bodies = Map.of(questions, "{\"text\":\"Hi\",\"groups\":%s}",
+                "/v1/retrieve", "{\"query\":\"Hi\",\"external_user_id\":\"user-1\",\"groups\":%s}",
+                "/v1/sessions", "{\"external_user_id\":\"user-1\",\"identity_level\":\"verified\",\"groups\":%s}");
+
+        for (Map.Entry<String, String> body : bodies.entrySet()) {
+            assertBusy(post(server.headers(), body.getKey(), body.getValue().formatted(JSON.writeValueAsString(groups))));
+        }
+        assertBusy(post(browser, questions, "{\"text\":\"Hi\"}"));
+        assertThat(ANSWERS.calls).isEmpty();
+        assertThat(TestApi.RETRIEVAL.calls).isEmpty();
+
+        for (Map.Entry<String, String> body : bodies.entrySet()) {
+            assertThat(post(server.headers(), body.getKey(), body.getValue().formatted("[\"staff\"]")).statusCode()).as(body.getKey())
+                    .isBetween(200, 201);
+        }
+    }
+
+    private static HttpResponse<String> post(List<String> headers, String path, String body) throws Exception {
+        return HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + TestApi.port(context) + path))
+                .headers(headers.toArray(String[]::new)).header("Content-Type", "application/json").timeout(Duration.ofSeconds(20))
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
     }
 
     /** A question in the reader's conversation, whose answer comes as a stream. */

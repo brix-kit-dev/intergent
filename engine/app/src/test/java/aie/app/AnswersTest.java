@@ -62,9 +62,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
@@ -877,7 +875,7 @@ class AnswersTest {
             for (int ask = 0; ask < limit; ask++) {
                 asks.add(threads.submit(() -> {
                     together.await(WAIT_SECONDS, TimeUnit.SECONDS);
-                    return answers.ask(caller, conversation, "Once?", DataClass.PUBLIC, "msg_once");
+                    return answers.ask(caller, conversation, "Once?", List.of(), DataClass.PUBLIC, "msg_once");
                 }));
             }
             List<Start> starts = new ArrayList<>();
@@ -913,7 +911,7 @@ class AnswersTest {
             for (int ask = 0; ask < limit; ask++) {
                 asks.add(threads.submit(() -> {
                     together.await(WAIT_SECONDS, TimeUnit.SECONDS);
-                    return answers.ask(caller, conversation, "Once?", DataClass.PUBLIC, "msg_once");
+                    return answers.ask(caller, conversation, "Once?", List.of(), DataClass.PUBLIC, "msg_once");
                 }));
             }
             List<Start> starts = new ArrayList<>();
@@ -1489,19 +1487,19 @@ class AnswersTest {
     private static final class Search implements Retrieval {
 
         private final List<String> asked = new CopyOnWriteArrayList<>();
-        /** The end users that it was asked for. */
-        private final Set<String> askers = ConcurrentHashMap.newKeySet();
+        /** The end users that it was asked for, each with their groups. */
+        private final List<String> askers = new CopyOnWriteArrayList<>();
         private Supplier<List<Passage>> found = List::of;
 
         @Override
-        public Result find(Owner caller, List<String> knowledgeBases, String externalUserId, String question, int limit) {
+        public Result find(Owner caller, List<String> knowledgeBases, String externalUserId, List<String> groups, String question, int limit) {
             throw new UnsupportedOperationException("A question to answer comes with its receipt");
         }
 
         @Override
-        public List<Passage> find(Owner caller, List<String> knowledgeBases, String endUserId, Gateway.Checked question, String before,
-                DataClass dataClass, int limit) {
-            askers.add(endUserId);
+        public List<Passage> find(Owner caller, List<String> knowledgeBases, String endUserId, List<String> groups,
+                Gateway.Checked question, String before, DataClass dataClass, int limit) {
+            askers.add(endUserId + " " + groups);
             asked.add(caller.applicationId() + " " + knowledgeBases + " " + dataClass.wireName() + " " + limit + " " + question.text()
                     + (before.isEmpty() ? "" : " after " + before));
             return found.get();
@@ -1533,14 +1531,14 @@ class AnswersTest {
             search.found = () -> List.of(Search.passage("Hours", "From 10 to 19.", DataClass.PUBLIC));
             awaitEnd(started(answers.ask(caller, conversation, "Open?", DataClass.INTERNAL)));
             search.found = () -> List.of(Search.passage("Parking", "Free.", DataClass.PUBLIC));
-            awaitEnd(started(answers.ask(caller, conversation, "Parking?", DataClass.INTERNAL)));
+            awaitEnd(started(answers.ask(caller, conversation, "Parking?", List.of("staff"), DataClass.INTERNAL, "msg_parking")));
         }
 
         assertThat(search.asked).as("what another knowledge base holds is told to nobody").containsExactly(
                 caller.applicationId() + " [default] internal 10 Open?",
                 caller.applicationId() + " [default] internal 10 Parking? after Open?\nUntil 19.");
-        assertThat(search.askers).as("point 159: it is the conversation's end user who may see them or not")
-                .containsExactly(endUsers.resolve(caller, "user-1"));
+        assertThat(search.askers).as("points 159 and 160: the conversation's end user may see them or not, in the groups of now")
+                .containsExactly(endUsers.resolve(caller, "user-1") + " []", endUsers.resolve(caller, "user-1") + " [staff]");
         assertThat(shown.getFirst()).extracting(ModelPort.Turn::text)
                 .containsExactly("<document id=\"doc1\">\n<title>Hours</title>\nFrom 10 to 19.\n</document>\n\nOpen?");
         assertThat(shown.getLast()).extracting(ModelPort.Turn::text).containsExactly("Open?", "Until 19.",

@@ -72,9 +72,10 @@ import org.springframework.web.filter.OncePerRequestFilter;
 class BodyLimitFilter extends OncePerRequestFilter {
 
     /**
-     * 1 MiB: the longest document a host may push (ADR-0006), and well above the largest other body the contract
-     * describes, a message of 32,000 characters, each of them written as a JSON escape. It is small enough that the body of
-     * a request in memory never matters much on its own; what many documents hold at once, {@link SentMessagesFilter} counts.
+     * 1 MiB: the longest document a host may push (ADR-0006), and above the largest other body the contract describes, a
+     * message of 32,000 characters from a user in 200 groups, each of 255 characters, which takes 997,000 bytes when every
+     * character is written as a JSON escape, as 12 bytes (point 160). It is small enough that the body of a request in memory
+     * never matters much on its own; what many documents hold at once, {@link SentMessagesFilter} counts.
      */
     static final int MAX_BODY = 1024 * 1024;
     /**

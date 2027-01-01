@@ -124,8 +124,8 @@ public final class IndexRetrieval implements Retrieval {
     }
 
     @Override
-    public Result find(Owner caller, List<String> knowledgeBases, String externalUserId, String question, int limit) {
-        List<String> readers = readers(Optional.ofNullable(externalUserId));
+    public Result find(Owner caller, List<String> knowledgeBases, String externalUserId, List<String> groups, String question, int limit) {
+        List<String> readers = readers(Optional.ofNullable(externalUserId), groups);
         List<Base> there = bases(caller, knowledgeBases, readers);
         // An application has the default one from the start, even while it has no row.
         Optional<String> missing = knowledgeBases.stream().filter(named -> !named.equals(KnowledgeBases.DEFAULT)
@@ -135,19 +135,25 @@ public final class IndexRetrieval implements Retrieval {
     }
 
     @Override
-    public List<Passage> find(Owner caller, List<String> knowledgeBases, String endUserId, Gateway.Checked question, String before,
-            DataClass dataClass, int limit) {
-        List<String> readers = readers(endUsers.externalId(caller, endUserId));
+    public List<Passage> find(Owner caller, List<String> knowledgeBases, String endUserId, List<String> groups, Gateway.Checked question,
+            String before, DataClass dataClass, int limit) {
+        List<String> readers = readers(endUsers.externalId(caller, endUserId), groups);
         return find(caller, bases(caller, knowledgeBases, readers), readers, question.text(), before, question, dataClass, limit);
     }
 
     /**
-     * The entries of an acl that let someone in: that for everyone, and their own.
+     * The entries of an acl that let someone in: that for everyone, their own, and those of their groups.
      *
-     * @param externalUserId the host's ID of them, or empty for one whom the host has not checked
+     * @param externalUserId the host's ID of them, or empty for one whom the host has not checked. That one is in no group
+     *     either, whatever anybody says
      */
-    private static List<String> readers(Optional<String> externalUserId) {
-        return externalUserId.map(id -> List.of(Documents.PUBLIC, Documents.USER + id)).orElse(List.of(Documents.PUBLIC));
+    private static List<String> readers(Optional<String> externalUserId, List<String> groups) {
+        List<String> readers = new ArrayList<>(List.of(Documents.PUBLIC));
+        externalUserId.ifPresent(id -> {
+            readers.add(Documents.USER + id);
+            groups.forEach(group -> readers.add(Documents.GROUP + group));
+        });
+        return readers;
     }
 
     private List<Base> bases(Owner caller, List<String> named, List<String> readers) {

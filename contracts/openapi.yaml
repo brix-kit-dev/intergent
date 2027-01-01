@@ -1255,8 +1255,10 @@ components:
         Kept for at least 24 hours, separately for each tenant and application. The same key on a
         different request returns `idempotency_key_reused`: another body, another operation, or
         a stream (`Accept: text/event-stream`) where the first request asked for JSON, or the
-        other way round. A 401, 402, 403, 429 or 503 is not kept, as the request has done nothing
-        then: the same request with the same key runs once the cause is gone.
+        other way round. Bodies are compared byte by byte, so send a retry exactly as the first
+        request was, its lists in the same order too. A 401, 402, 403, 429 or 503 is not kept, as
+        the request has done nothing then: the same request with the same key runs once the cause
+        is gone.
       schema:
         type: string
         minLength: 1
@@ -1549,6 +1551,16 @@ components:
         random for their browser, not one they typed, such as an email address.
       minLength: 1
       maxLength: 255
+    ExternalGroupIds:
+      type: array
+      description: |
+        The host's own identifiers of its groups, compared exactly as sent. Neither their order nor one that is there twice
+        makes a difference.
+      maxItems: 200
+      items:
+        type: string
+        minLength: 1
+        maxLength: 255
     IdentityLevel:
       type: string
       description: How far the host vouches for this end user.
@@ -1615,6 +1627,13 @@ components:
             the verified one of the same external_user_id, and neither reaches the other's
             conversations. `anonymous` belongs to site keys.
           enum: [unverified, verified]
+        groups:
+          allOf:
+            - $ref: "#/components/schemas/ExternalGroupIds"
+          description: |
+            The host's groups that this user is in, for the documents whose `acl` names one of them. They are for this token
+            alone and end with it: whoever joins or leaves a group is so with the next session. The browser cannot read them
+            in its token. They need `identity_level` `verified`.
         scopes:
           type: array
           description: What this token may do. Host actions compare these names.
@@ -1788,6 +1807,14 @@ components:
           type: string
           description: The data class the caller declares. The engine can only raise it.
           enum: [public, internal, personal, sensitive]
+        groups:
+          allOf:
+            - $ref: "#/components/schemas/ExternalGroupIds"
+          description: |
+            With a server key alone: the host's groups that the conversation's user is in now, for the documents whose `acl`
+            names one of them. They are for this question and no other, so send them each time. The user must be one whom the
+            host has verified, as in every conversation that a server key starts. A session token has the groups that
+            createSession gave it.
 
     Message:
       type: object
@@ -2247,7 +2274,7 @@ components:
           description: |
             Who may see the document: whoever is in any of these entries. `public` is anyone on the internet, `user:` with the
             user's `external_user_id` behind it is that user, once the host has verified who they are, and `group:` with the
-            host's identifier of a group is everyone in it. Nobody is in a group yet.
+            host's identifier of a group is everyone in it, as the host says when it starts a session or asks for a user.
 
             There is no default, so that nothing becomes public because somebody forgot this field. Identifiers are compared
             exactly as sent. Neither the order nor an entry that is there twice makes a difference, and they come back sorted,
@@ -2323,6 +2350,12 @@ components:
           description: |
             The user to search for, whom the host has verified (see CreateSessionRequest). Without it, only what everyone may
             see is found.
+        groups:
+          allOf:
+            - $ref: "#/components/schemas/ExternalGroupIds"
+          description: |
+            The host's groups that this user is in now, for the documents whose `acl` names one of them. They need
+            `external_user_id`, and are for this search alone.
         limit:
           type: integer
           description: How many passages to return at most.

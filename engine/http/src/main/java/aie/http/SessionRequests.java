@@ -1,5 +1,6 @@
 package aie.http;
 
+import aie.core.tenancy.api.SessionGroups;
 import aie.core.tenancy.api.SessionTokens;
 import aie.core.tenancy.api.SessionTokens.IdentityLevel;
 import aie.http.api.model.CreateSessionRequest;
@@ -11,10 +12,10 @@ import org.springframework.web.server.ResponseStatusException;
 
 /**
  * The checks on a {@code POST /v1/sessions} body, with the limits of the contract's CreateSessionRequest. The scopes
- * and context travel inside the token, which the browser sends in a request header, so they are kept small. A body
- * that fails a check gets 400 before anything is made, so it leaves no end user behind. The host's ID and the context
- * values take no NUL (point 37): the database cannot store one, and the context goes on to the host's actions (blueprint
- * 6.6).
+ * and context travel inside the token, which the browser sends in a request header, so they are kept small. The groups stay
+ * with the engine. A body that fails a check gets 400 before anything is made, so it leaves no end user behind. The host's
+ * IDs and the context values take no NUL (point 37): the database cannot store one, and the context goes on to the host's
+ * actions (blueprint 6.6).
  */
 final class SessionRequests {
 
@@ -33,8 +34,8 @@ final class SessionRequests {
      * A body that passed every check. A host that gives no level has not said that it checked the user, so the level is
      * {@code unverified} then (ADR-0005). The locale is in standard form, or null without one.
      */
-    record Checked(String externalId, IdentityLevel identityLevel, List<String> scopes, Map<String, String> context,
-            String locale) {
+    record Checked(String externalId, IdentityLevel identityLevel, List<String> groups, List<String> scopes,
+            Map<String, String> context, String locale) {
     }
 
     private SessionRequests() {
@@ -72,7 +73,30 @@ final class SessionRequests {
         IdentityLevel level = body.getIdentityLevel() == null
                 ? IdentityLevel.UNVERIFIED
                 : IdentityLevel.fromWireName(body.getIdentityLevel().getValue()).orElseThrow();
-        return new Checked(externalId, level, List.copyOf(scopes), Map.copyOf(context), locale);
+        List<String> groups = groups(body.getGroups());
+        if (!groups.isEmpty() && level != IdentityLevel.VERIFIED) {
+            throw refused("groups needs identity_level verified, as anyone can say that they are a user whom the host has not checked");
+        }
+        return new Checked(externalId, level, groups, List.copyOf(scopes), Map.copyOf(context), locale);
+    }
+
+    /** The host's IDs of a user's groups, as the contract's ExternalGroupIds allows them, each once, or none without any. */
+    static List<String> groups(List<String> value) {
+        if (value == null) {
+            return List.of();
+        }
+        if (value.size() > SessionGroups.MAX_GROUPS) {
+            throw refused("groups may have at most " + SessionGroups.MAX_GROUPS + " entries");
+        }
+        for (String group : value) {
+            if (group == null || group.isEmpty() || group.codePointCount(0, group.length()) > MAX_EXTERNAL_ID) {
+                throw refused("each group must have 1 to " + MAX_EXTERNAL_ID + " characters");
+            }
+            if (group.indexOf('\0') >= 0) {
+                throw refused("each group cannot hold a NUL character");
+            }
+        }
+        return value.stream().distinct().toList();
     }
 
     /**

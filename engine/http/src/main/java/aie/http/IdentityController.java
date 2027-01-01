@@ -1,11 +1,13 @@
 package aie.http;
 
+import aie.core.Ids;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.ApiKeyManagement;
 import aie.core.tenancy.api.ApiKeyManagement.CreatedKey;
 import aie.core.tenancy.api.ApiKeyManagement.KeyStoppedException;
 import aie.core.tenancy.api.ApiKeyManagement.WorkingKey;
 import aie.core.tenancy.api.EndUsers;
+import aie.core.tenancy.api.SessionGroups;
 import aie.core.tenancy.api.SessionTokens;
 import aie.core.tenancy.api.SessionTokens.IdentityLevel;
 import aie.core.tenancy.api.SessionTokens.Issued;
@@ -58,13 +60,18 @@ class IdentityController implements IdentityApi {
 
     private final ApiKeyManagement keys;
     private final EndUsers endUsers;
+    private final SessionGroups sessionGroups;
     private final SessionTokens sessionTokens;
+    private final SentMessagesFilter sent;
     private final HttpServletRequest request;
 
-    IdentityController(ApiKeyManagement keys, EndUsers endUsers, SessionTokens sessionTokens, HttpServletRequest request) {
+    IdentityController(ApiKeyManagement keys, EndUsers endUsers, SessionGroups sessionGroups, SessionTokens sessionTokens,
+            SentMessagesFilter sent, HttpServletRequest request) {
         this.keys = keys;
         this.endUsers = endUsers;
+        this.sessionGroups = sessionGroups;
         this.sessionTokens = sessionTokens;
+        this.sent = sent;
         this.request = request;
     }
 
@@ -171,18 +178,24 @@ class IdentityController implements IdentityApi {
      * A token for an end user of the caller's application, with the end user made the first time the host's ID is seen. A
      * user whom the host has not checked is another one than the checked one of the same ID (ADR-0005). For On-Behalf-Of,
      * the caller is already the lower tenant's application. The engine never stores a token, so the answer stored for an
-     * Idempotency-Key leaves it out (contract: Session.token).
+     * Idempotency-Key leaves it out (contract: Session.token). The user's groups are kept for as long as the token lives, and
+     * before anyone gets it, so no token names a session whose groups nobody knows (ADR-0007, rule 3).
      */
     @Override
     public ResponseEntity<Session> createSession(CreateSessionRequest body, @Nullable String idempotencyKey,
             @Nullable String engineVersion, @Nullable String traceparent, @Nullable String onBehalfOf) {
         SessionRequests.Checked checked = SessionRequests.check(body, sessionTokens);
+        sent.hold(request, "", checked.groups());
         Owner caller = caller();
         String endUserId = checked.identityLevel() == IdentityLevel.VERIFIED
                 ? endUsers.resolve(caller, checked.externalId())
                 : endUsers.resolveUnverified(caller, checked.externalId());
+        String sessionId = checked.groups().isEmpty() ? null : Ids.next("ses");
         Issued issued = sessionTokens.issue(new SessionTokens.Session(caller.tenantId(), caller.applicationId(), endUserId,
-                checked.identityLevel(), checked.scopes(), checked.context(), checked.locale()));
+                checked.identityLevel(), checked.scopes(), checked.context(), checked.locale(), sessionId));
+        if (sessionId != null) {
+            sessionGroups.keep(caller, sessionId, checked.groups(), issued.expiresAt());
+        }
         request.setAttribute(IdempotencyFilter.NOT_STORED, Set.of("token"));
         Session answer = new Session(issued.expiresAt().atOffset(ZoneOffset.UTC), endUserId, checked.identityLevel().wireName())
                 .token(issued.token())

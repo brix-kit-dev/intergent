@@ -22,6 +22,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -262,6 +263,24 @@ class KnowledgeControllerTest {
             HttpResponse<String> refused = send("POST", "/v1/retrieve", "{\"query\":\"q\",\"external_user_id\":\"" + id + "\"}");
             assertThat(refused.statusCode()).isEqualTo(400);
             assertThat(JSON.readValue(refused.body(), Problem.class).getDetail()).isEqualTo("external_user_id must have 1 to 255 characters");
+        }
+        assertThat(TestApi.RETRIEVAL.calls).hasSize(2);
+    }
+
+    /** Point 160: and in which groups that user is now. Nobody is in any without being somebody. */
+    @Test
+    void aSearchNamesTheGroupsOfItsUser() throws Exception {
+        String user = "{\"query\":\"q\",\"external_user_id\":\"jane\",\"groups\":";
+        assertThat(send("POST", "/v1/retrieve", user + "[\"staff\",\"客服 2 组\",\"staff\"]}").statusCode()).isEqualTo(200);
+        assertThat(send("POST", "/v1/retrieve", "{\"query\":\"q\",\"groups\":[]}").statusCode()).isEqualTo(200);
+        assertThat(TestApi.RETRIEVAL.calls).containsExactly("ten_test/app_test [default] for jane in [staff, 客服 2 组] 10 q",
+                "ten_test/app_test [default] 10 q");
+
+        for (Map.Entry<String, String> wrong : Map.of("{\"query\":\"q\",\"groups\":[\"staff\"]}",
+                "groups needs external_user_id, the user who is in them", user + "[\"\"]}", "each group must have 1 to 255 characters").entrySet()) {
+            HttpResponse<String> refused = send("POST", "/v1/retrieve", wrong.getKey());
+            assertThat(refused.statusCode()).isEqualTo(400);
+            assertThat(JSON.readValue(refused.body(), Problem.class).getDetail()).isEqualTo(wrong.getValue());
         }
         assertThat(TestApi.RETRIEVAL.calls).hasSize(2);
     }

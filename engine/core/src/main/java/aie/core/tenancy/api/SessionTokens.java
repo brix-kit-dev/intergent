@@ -12,10 +12,10 @@ import java.util.regex.Pattern;
 /**
  * The short-lived end user tokens of blueprint 6.5. The host's server trades its key for one, and the browser then
  * uses it. A token names its tenant, application and end user, how far the host vouches for that user, what the token
- * may do, the identifiers the host bound to the session, and the end user's language when the host gave one. It is
- * signed, so checking it reads no table (blueprint 7.6), and it ends after {@link #LIFETIME}. An anonymous one can be
- * traded for a new token of the same end user until {@link #RENEWAL_WINDOW} after that, and until {@link #RENEWAL_LIMIT}
- * after that visitor's first token.
+ * may do, the identifiers the host bound to the session, the end user's language when the host gave one, and the session
+ * itself when the engine keeps its {@link SessionGroups}. It is signed, so checking it reads no table (blueprint 7.6), and
+ * it ends after {@link #LIFETIME}. An anonymous one can be traded for a new token of the same end user until
+ * {@link #RENEWAL_WINDOW} after that, and until {@link #RENEWAL_LIMIT} after that visitor's first token.
  */
 public interface SessionTokens {
 
@@ -41,6 +41,7 @@ public interface SessionTokens {
     Pattern TENANT_ID = Pattern.compile("ten_[0-9A-Za-z]{1,60}");
     Pattern APPLICATION_ID = Pattern.compile("app_[0-9A-Za-z]{1,60}");
     Pattern END_USER_ID = Pattern.compile("eu_[0-9A-Za-z]{1,60}");
+    Pattern SESSION_ID = Pattern.compile("ses_[0-9A-Za-z]{1,60}");
 
     /** Whether the value is an ID of this shape. Null is not. */
     static boolean isId(Pattern shape, String value) {
@@ -132,7 +133,8 @@ public interface SessionTokens {
      * What a token says. {@code scopes} names what the token may do. {@code context} holds the business identifiers
      * the host bound to the session, such as an order number. The model cannot change them, but the browser can read
      * them, so they hold no secrets. {@code locale} is the end user's language as the host gave it, in the form
-     * {@link SessionTokens#standardLocale} returns, or null when the host gave none.
+     * {@link SessionTokens#standardLocale} returns, or null when the host gave none. {@code sessionId} is the engine's ID of
+     * the session, by which it finds its {@link SessionGroups}, or null for a session without groups.
      *
      * @throws IllegalArgumentException when an ID does not have its shape, such as {@link SessionTokens#TENANT_ID}, or
      *     the locale is not in that standard form
@@ -144,17 +146,27 @@ public interface SessionTokens {
             IdentityLevel identityLevel,
             List<String> scopes,
             Map<String, String> context,
-            String locale) {
+            String locale,
+            String sessionId) {
 
         public Session {
             requireId("tenant", TENANT_ID, tenantId);
             requireId("application", APPLICATION_ID, applicationId);
             requireId("end user", END_USER_ID, endUserId);
+            if (sessionId != null) {
+                requireId("own", SESSION_ID, sessionId);
+            }
             scopes = List.copyOf(scopes);
             context = Map.copyOf(context);
             if (locale != null && !standardLocale(locale).equals(Optional.of(locale))) {
                 throw new IllegalArgumentException("A session locale must be a BCP 47 tag in standard form, such as ja-JP");
             }
+        }
+
+        /** A session without groups. */
+        public Session(String tenantId, String applicationId, String endUserId, IdentityLevel identityLevel, List<String> scopes,
+                Map<String, String> context, String locale) {
+            this(tenantId, applicationId, endUserId, identityLevel, scopes, context, locale, null);
         }
     }
 

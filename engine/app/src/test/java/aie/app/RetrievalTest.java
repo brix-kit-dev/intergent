@@ -50,9 +50,11 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
 import java.util.function.Function;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -76,6 +78,8 @@ class RetrievalTest {
     /** An end user whom nobody has checked. */
     private static final String VISITOR = "eu_visitor";
     private static final String ID = "faq:returns";
+    /** The groups of somebody whom a document may let in by each of them. */
+    private static final List<String> IN_MANY = IntStream.range(0, 9).mapToObj(number -> "team " + number).toList();
     private static final Path SHOP = Path.of("src/test/resources/shop");
 
     @Container
@@ -212,7 +216,12 @@ class RetrievalTest {
 
     /** What the host's search for a user finds. */
     private static List<Passage> findFor(String user, Retrieval retrieval, Owner caller, List<String> bases, String question, int limit) {
-        return ((Retrieval.Result.Found) retrieval.find(caller, bases, user, question, limit)).passages();
+        return findFor(user, List.of(), retrieval, caller, bases, question, limit);
+    }
+
+    private static List<Passage> findFor(String user, List<String> groups, Retrieval retrieval, Owner caller, List<String> bases,
+            String question, int limit) {
+        return ((Retrieval.Result.Found) retrieval.find(caller, bases, user, groups, question, limit)).passages();
     }
 
     private static List<String> ids(Retrieval retrieval, Owner caller, String question, int limit) {
@@ -312,14 +321,41 @@ class RetrievalTest {
         }
     }
 
+    /** Point 160: and by whoever is in a group that its acl names, once, however many of their groups it names. */
+    @Test
+    void aDocumentIsFoundByTheGroupsThatItsAclNames() {
+        meaning = text -> new float[] {1, 0};
+        List<String> many = IntStream.range(0, 200).mapToObj(number -> "team " + number).toList();
+        for (Map.Entry<String, List<String>> document : Map.of("staff", List.of("group:staff"), "both", List.of("group:staff", "group:Staff"),
+                "user", List.of("user:staff"), "many", many.subList(0, 100).stream().map(each -> "group:" + each).toList()).entrySet()) {
+            addWithVectors(CALLER, document.getKey(), content("Returns", "returns for " + document.getKey(), DataClass.PUBLIC,
+                    document.getValue().toArray(String[]::new)), embeddings);
+        }
+
+        for (Retrieval search : List.of(retrieval, byBoth)) {
+            for (Map.Entry<List<String>, List<String>> groups : Map.of(List.of("staff"), List.of("staff", "both"), List.of("Staff"), List.of("both"),
+                    List.of("staff", "Staff", "others"), List.of("staff", "both"), many, List.of("many"), List.of("user:staff", "group:staff", "public"),
+                    List.<String>of(), List.<String>of(), List.<String>of()).entrySet()) {
+                assertThat(findFor("jane", groups.getKey(), search, CALLER, List.of(DEFAULT), "returns", 10)).as("in " + groups.getKey())
+                        .extracting(Passage::externalId).containsExactlyInAnyOrderElementsOf(groups.getValue());
+                assertThat(findFor(null, groups.getKey(), search, CALLER, List.of(DEFAULT), "returns", 10)).as("nobody it knows").isEmpty();
+            }
+        }
+    }
+
     /** ADR-0007 rule 4: anyone can say that they are a user whom the host has not checked. */
     @Test
     void onlyAUserWhomTheHostHasCheckedIsThatUser() {
         ingestion.run("ten_a", push(CALLER, "one", content("Returns", "returns, for Jane", DataClass.PUBLIC, "user:jane")).jobId());
         ingestion.run("ten_b", push(OTHER_TENANT, "one", content("Returns", "returns, for their Jane", DataClass.PUBLIC, "user:jane")).jobId());
+        ingestion.run("ten_a", push(CALLER, "staff", content("Returns", "returns, for the staff", DataClass.PUBLIC, "group:staff")).jobId());
         String checked = endUsers.resolve(CALLER, "jane");
 
         assertThat(foundBy(CALLER, checked)).containsExactly("returns, for Jane");
+        assertThat(foundBy(CALLER, checked, "staff")).containsExactlyInAnyOrder("returns, for Jane", "returns, for the staff");
+        assertThat(foundBy(CALLER, endUsers.resolveUnverified(CALLER, "jane"), "staff")).as("in no group either").isEmpty();
+        assertThat(foundBy(CALLER, endUsers.anonymous(CALLER), "staff")).isEmpty();
+        assertThat(foundBy(SAME_TENANT, checked, "staff")).isEmpty();
         assertThat(foundBy(CALLER, endUsers.resolveUnverified(CALLER, "jane"))).isEmpty();
         assertThat(foundBy(CALLER, endUsers.anonymous(CALLER))).isEmpty();
         assertThat(foundBy(CALLER, endUsers.resolve(CALLER, "john"))).isEmpty();
@@ -329,9 +365,9 @@ class RetrievalTest {
     }
 
     /** What an answer to this end user would draw on. */
-    private List<String> foundBy(Owner caller, String endUserId) {
+    private List<String> foundBy(Owner caller, String endUserId, String... groups) {
         try {
-            return retrieval.find(caller, List.of(DEFAULT), endUserId, checked("returns"), "", DataClass.PUBLIC, 10).stream()
+            return retrieval.find(caller, List.of(DEFAULT), endUserId, List.of(groups), checked("returns"), "", DataClass.PUBLIC, 10).stream()
                     .map(Passage::text).toList();
         } finally {
             MDC.remove(LogContext.DATA_CLASS);
@@ -432,7 +468,7 @@ class RetrievalTest {
     void aSearchGoesThroughTheKnowledgeBasesItNames() {
         KnowledgeBases bases = new DatabaseKnowledgeBases(database);
         meaning = text -> new float[] {1, 0};
-        assertThat(byBoth.find(CALLER, List.of(DEFAULT), null, "hours", 10)).as("before it has a row").isEqualTo(new Retrieval.Result.Found(List.of()));
+        assertThat(byBoth.find(CALLER, List.of(DEFAULT), null, List.of(), "hours", 10)).as("before it has a row").isEqualTo(new Retrieval.Result.Found(List.of()));
         for (String base : List.of("staff", "blog", DEFAULT)) {
             bases.put(CALLER, base, base);
             for (int i = 0; i < 12; i++) {
@@ -450,9 +486,9 @@ class RetrievalTest {
             assertThat(find(search, CALLER, List.of("staff", "empty", "blog"), "hours", 50)).hasSize(24).extracting(Passage::knowledgeBase)
                     .containsOnly("staff", "blog");
             assertThat(find(search, CALLER, List.of("empty"), "hours", 10)).isEmpty();
-            assertThat(search.find(CALLER, List.of("staff", "stuff", "theirs"), null, "hours", 10))
+            assertThat(search.find(CALLER, List.of("staff", "stuff", "theirs"), null, List.of(), "hours", 10))
                     .isEqualTo(new Retrieval.Result.NoKnowledgeBase("stuff"));
-            assertThat(search.find(CALLER, List.of("theirs"), null, "hours", 10)).isEqualTo(new Retrieval.Result.NoKnowledgeBase("theirs"));
+            assertThat(search.find(CALLER, List.of("theirs"), null, List.of(), "hours", 10)).isEqualTo(new Retrieval.Result.NoKnowledgeBase("theirs"));
         }
     }
 
@@ -461,9 +497,9 @@ class RetrievalTest {
     void aQuestionToAnswerPassesByAKnowledgeBaseThatIsGone() {
         add(CALLER, "hours", "Hours", "From 10 to 19.");
         try {
-            assertThat(retrieval.find(CALLER, List.of("gone", DEFAULT), VISITOR, checked("hours"), "", DataClass.PUBLIC, 10))
+            assertThat(retrieval.find(CALLER, List.of("gone", DEFAULT), VISITOR, List.of(), checked("hours"), "", DataClass.PUBLIC, 10))
                     .extracting(Passage::text).containsExactly("From 10 to 19.");
-            assertThat(retrieval.find(CALLER, List.of("gone"), VISITOR, checked("hours"), "", DataClass.PUBLIC, 10)).isEmpty();
+            assertThat(retrieval.find(CALLER, List.of("gone"), VISITOR, List.of(), checked("hours"), "", DataClass.PUBLIC, 10)).isEmpty();
         } finally {
             MDC.remove(LogContext.DATA_CLASS);
         }
@@ -489,7 +525,7 @@ class RetrievalTest {
         assertThat(find(byWords(slow, DataClass.INTERNAL), CALLER, List.of("staff", DEFAULT), "returns", 1))
                 .extracting(Passage::knowledgeBase).containsExactly(DEFAULT);
 
-        assertThat(retrieval.find(CALLER, List.of("staff", DEFAULT), null, "returns", 1)).isEqualTo(new Retrieval.Result.NoKnowledgeBase("staff"));
+        assertThat(retrieval.find(CALLER, List.of("staff", DEFAULT), null, List.of(), "returns", 1)).isEqualTo(new Retrieval.Result.NoKnowledgeBase("staff"));
     }
 
     /**
@@ -500,7 +536,11 @@ class RetrievalTest {
     @Test
     void aSearchAmongManyDocumentsIsNotSlow() throws SQLException {
         meaning = RetrievalTest::eastForHours;
-        addWithVectors(CALLER, "hours", "Hours", "We are here from 10 to 19.");
+        // Each document lets somebody in by 10 entries, but is once in the list of what they may see.
+        List<String> acl = new ArrayList<>(List.of("public"));
+        IN_MANY.forEach(group -> acl.add("group:" + group));
+        addWithVectors(CALLER, "hours", content("Hours", "We are here from 10 to 19.", DataClass.PUBLIC, acl.toArray(String[]::new)),
+                embeddings);
         TestDatabase.asAdmin(DATABASE, """
                 SET search_path = engine, extensions;
                 INSERT INTO knowledge_documents
@@ -540,21 +580,26 @@ class RetrievalTest {
                 INSERT INTO knowledge_readers
                     (tenant_id, application_id, knowledge_base_id, reader, document_id, version, data_class)
                 SELECT 'ten_' || n, 'app_' || n, 'kb_' || n, reader, document_id || '_' || n, 1, data_class
-                FROM knowledge_readers, generate_series(1, 100) n WHERE document_id LIKE 'doc_%00';
+                FROM knowledge_readers, generate_series(1, 100) n WHERE document_id LIKE 'doc_%00' AND reader = 'public';
                 ANALYZE;
                 """);
         assertSearchedInTime();
     }
 
-    /** That a search is done in 5 seconds, and gets to what it found by the primary key of each table. */
+    /**
+     * That a search is done in 5 seconds, and gets to what it found by the primary key of each table. It has a quarter of the
+     * usual memory, which a list with every entry in it does not fit into, as one of 40 entries for each does not otherwise.
+     */
     private void assertSearchedInTime() {
-        PgDatabase impatient = new PgDatabase(new DriverManagerDataSource(DATABASE.getJdbcUrl(), "engine_app", TestDatabase.APP_PASSWORD),
-                Duration.ofSeconds(5));
+        PgDatabase impatient = new PgDatabase(new DriverManagerDataSource(DATABASE.getJdbcUrl() + "&options=-c%20work_mem=1MB", "engine_app",
+                TestDatabase.APP_PASSWORD), Duration.ofSeconds(5));
         RecordingDatabase recording = new RecordingDatabase(impatient);
         Retrieval search = new IndexRetrieval(recording, applications, endUsers, new PgSearch(impatient), new PgVectors(impatient),
                 Optional.of(embeddings), DataClass.INTERNAL);
 
         assertThat(find(search, CALLER, "Hours", 50)).hasSize(50).first().returns("hours", Passage::externalId);
+        assertThat(findFor("jane", IN_MANY, search, CALLER, List.of(DEFAULT), "Hours", 50)).as("somebody in many groups").hasSize(50)
+                .first().returns("hours", Passage::externalId);
         assertThat(recording.plan("ten_a", "AS hit").findValuesAsString("Index Name")).contains("knowledge_documents_pkey",
                 "knowledge_document_versions_pkey", "knowledge_chunks_pkey", "knowledge_readers_pkey");
     }
@@ -791,7 +836,7 @@ class RetrievalTest {
         Gateway.Checked checked = checked("too late?");
         asked.clear();
         try {
-            assertThat(byBoth.find(CALLER, List.of(DEFAULT), VISITOR, checked, "", DataClass.PERSONAL, 10)).singleElement()
+            assertThat(byBoth.find(CALLER, List.of(DEFAULT), VISITOR, List.of(), checked, "", DataClass.PERSONAL, 10)).singleElement()
                     .extracting(Passage::externalId, Passage::dataClass).containsExactly("hours", DataClass.PUBLIC);
 
             assertThat(asked).singleElement().satisfies(question -> {
@@ -812,7 +857,7 @@ class RetrievalTest {
 
     private static List<String> follow(Retrieval retrieval, String before, String question, int limit) {
         try {
-            return retrieval.find(CALLER, List.of(DEFAULT), VISITOR, checked(question), before, DataClass.PUBLIC, limit).stream()
+            return retrieval.find(CALLER, List.of(DEFAULT), VISITOR, List.of(), checked(question), before, DataClass.PUBLIC, limit).stream()
                     .map(Passage::text).toList();
         } finally {
             MDC.remove(LogContext.DATA_CLASS);

@@ -24,6 +24,8 @@ public interface Documents {
     String PUBLIC = "public";
     /** In an acl, before the host's ID of a user: that user alone, once the host has checked who it is. */
     String USER = "user:";
+    /** In an acl, before the host's ID of a group: whoever is in it, once the host has checked who they are. */
+    String GROUP = "group:";
     /** What an acl may hold (ADR-0007, rule 1). IDs are compared as they are, so they may hold anything, spaces too. */
     Pattern READER = Pattern.compile("public|(user|group):[\\s\\S]{1,255}");
     int MAX_READERS = 100;

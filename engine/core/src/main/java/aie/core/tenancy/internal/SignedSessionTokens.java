@@ -45,6 +45,8 @@ public final class SignedSessionTokens implements SessionTokens {
     private static final String SCOPES = "scp";
     private static final String CONTEXT = "ctx";
     private static final String LOCALE = "loc";
+    /** Only a session with groups says which it is. */
+    private static final String SESSION = "sid";
     /** When a visitor's first token was issued. Only the later ones have it, as the first one's own issue time says it. */
     private static final String SINCE = "snc";
 
@@ -108,6 +110,9 @@ public final class SignedSessionTokens implements SessionTokens {
         }
         if (session.locale() != null) {
             claims.claim(LOCALE, session.locale());
+        }
+        if (session.sessionId() != null) {
+            claims.claim(SESSION, session.sessionId());
         }
         if (since != null) {
             claims.claim(SINCE, since.getEpochSecond());
@@ -189,8 +194,9 @@ public final class SignedSessionTokens implements SessionTokens {
         List<String> scopes = claims.getStringListClaim(SCOPES);
         Map<String, Object> context = claims.getJSONObjectClaim(CONTEXT);
         String locale = claims.getStringClaim(LOCALE);
+        String sessionId = claims.getStringClaim(SESSION);
         if (!SessionTokens.isId(TENANT_ID, tenantId) || !SessionTokens.isId(APPLICATION_ID, applicationId)
-                || !SessionTokens.isId(END_USER_ID, endUserId)
+                || !SessionTokens.isId(END_USER_ID, endUserId) || sessionId != null && !SessionTokens.isId(SESSION_ID, sessionId)
                 || level.isEmpty() || scopes != null && scopes.contains(null)
                 || locale != null && !SessionTokens.standardLocale(locale).equals(Optional.of(locale))) {
             return Optional.empty();
@@ -205,7 +211,7 @@ public final class SignedSessionTokens implements SessionTokens {
             }
         }
         return Optional.of(new Session(
-                tenantId, applicationId, endUserId, level.get(), scopes == null ? List.of() : scopes, strings, locale));
+                tenantId, applicationId, endUserId, level.get(), scopes == null ? List.of() : scopes, strings, locale, sessionId));
     }
 
     private static byte[] checked(byte[] key) {

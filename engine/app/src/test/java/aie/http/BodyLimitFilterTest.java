@@ -4,6 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
+import aie.core.tenancy.api.SessionGroups;
+import aie.core.tenancy.api.SessionTokens;
+import aie.modules.conversation.api.Messages;
 import java.io.InputStream;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -58,5 +61,15 @@ class BodyLimitFilterTest {
         new BodyLimitFilter(BodyLimits.DEFAULT).doFilter(anywhere, response, (limited, unused) ->
                 assertThatThrownBy(() -> limited.getInputStream().readNBytes(BodyLimitFilter.MAX_BODY))
                         .isInstanceOf(BodyLimitFilter.TooLarge.class).hasMessage("The body may be at most 64 KiB"));
+    }
+
+    /** What a message may hold at most, a user's groups included, when each character is written as two JSON escapes (point 160). */
+    @Test
+    void theLongestMessageOfTheContractFits() {
+        long character = "\\ud83d\\ude00".length();
+        long groups = SessionGroups.MAX_GROUPS * (SessionRequests.MAX_EXTERNAL_ID * character + "\"\",".length());
+        long rest = "{\"text\":\"\",\"data_class\":\"confidential\",\"locale\":\"\",\"groups\":[]}".length() + SessionTokens.MAX_LOCALE;
+
+        assertThat(Messages.MAX_TEXT * character + groups + rest).isLessThan(BodyLimitFilter.MAX_BODY);
     }
 }

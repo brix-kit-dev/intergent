@@ -20,6 +20,7 @@ import aie.core.tenancy.api.EveryTenant;
 import aie.core.tenancy.internal.DatabaseEndUsers;
 import aie.core.tenancy.internal.DatabaseEveryTenant;
 import aie.core.tenancy.internal.DatabaseIdempotencyKeys;
+import aie.core.tenancy.internal.DatabaseSessionGroups;
 import aie.core.trust.internal.DatabaseAudit;
 import aie.modules.conversation.internal.ConversationRetention;
 import aie.modules.conversation.internal.DatabaseMessages;
@@ -62,6 +63,8 @@ class WorkerRole {
     private static final Duration EVENTS_EVERY = Duration.ofHours(1);
     /** An anonymous end user is of no use to anyone any more long before they are removed. */
     private static final Duration VISITORS_EVERY = Duration.ofHours(1);
+    /** Nothing asks for the groups of a session whose token has ended. */
+    private static final Duration GROUPS_EVERY = Duration.ofHours(1);
     /** A conversation is kept for days, so an hour more is little. */
     private static final Duration CONVERSATIONS_EVERY = Duration.ofHours(1);
     /** What a removed one held must be gone soon, and until it is, searches go through it for nothing. */
@@ -109,6 +112,7 @@ class WorkerRole {
             EveryTenant tenants = new DatabaseEveryTenant(database);
             DatabaseMessages messages = new DatabaseMessages(database);
             DatabaseEndUsers endUsers = new DatabaseEndUsers(database);
+            DatabaseSessionGroups sessionGroups = new DatabaseSessionGroups(database);
             ConversationRetention retention = new ConversationRetention(database, keys);
             RemovedKnowledgeBases removedBases = new RemovedKnowledgeBases(database);
             PgScheduler scheduler = PgScheduler.of(address, password, List.of(
@@ -119,6 +123,8 @@ class WorkerRole {
                             () -> eventsRemoved(tenants.sum("old events", messages::removeOldEvents))),
                     new Recurring("remove-anonymous-end-users", VISITORS_EVERY,
                             () -> visitorsRemoved(tenants.sum("anonymous end users", endUsers::removeAnonymous))),
+                    new Recurring("remove-groups-of-ended-sessions", GROUPS_EVERY,
+                            () -> groupsRemoved(tenants.sum("groups of ended sessions", sessionGroups::removeEnded))),
                     new Recurring("remove-old-conversations", CONVERSATIONS_EVERY,
                             () -> conversationsRemoved(tenants.sum("old conversations", retention::removeOld))),
                     new Recurring("delete-removed-knowledge-bases", KNOWLEDGE_BASES_EVERY,
@@ -179,6 +185,12 @@ class WorkerRole {
     private static void visitorsRemoved(int endUsers) {
         if (endUsers > 0) {
             LOG.info("Removed {} anonymous end users who came {} days ago or more", endUsers, DatabaseEndUsers.ANONYMOUS_KEPT.toDays());
+        }
+    }
+
+    private static void groupsRemoved(int sessions) {
+        if (sessions > 0) {
+            LOG.info("Removed the groups of {} sessions that have ended", sessions);
         }
     }
 

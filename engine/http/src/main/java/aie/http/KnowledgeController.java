@@ -125,7 +125,12 @@ class KnowledgeController implements KnowledgeApi {
             throw refused("limit must be 1 to " + Retrieval.MAX_PASSAGES);
         }
         String user = body.getExternalUserId() == null ? null : SessionRequests.externalUserId(body.getExternalUserId());
-        return switch (retrieval.find(caller(), searched(body.getKnowledgeBases()), user, withoutNul("query", query), limit)) {
+        List<String> groups = SessionRequests.groups(body.getGroups());
+        if (user == null && !groups.isEmpty()) {
+            throw refused("groups needs external_user_id, the user who is in them");
+        }
+        sent.hold(request, query, groups);
+        return switch (retrieval.find(caller(), searched(body.getKnowledgeBases()), user, groups, withoutNul("query", query), limit)) {
             case Retrieval.Result.NoKnowledgeBase none -> throw new ResponseStatusException(HttpStatus.NOT_FOUND,
                     noKnowledgeBase(none.externalId()));
             case Retrieval.Result.Found found -> {

@@ -5,6 +5,7 @@ import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.trust.api.DataClass;
 import aie.modules.conversation.api.Messages.Asked;
 import aie.modules.conversation.api.Messages.CancelRequest;
+import java.util.List;
 import java.util.concurrent.CompletionStage;
 
 /**
@@ -39,7 +40,7 @@ public interface Answers {
      * @throws IllegalArgumentException for text that {@link Messages#ask} refuses
      */
     default Start ask(Owner caller, String conversationId, String text, DataClass floor) {
-        return ask(caller, conversationId, text, floor, Ids.next("msg"));
+        return ask(caller, conversationId, text, List.of(), floor, Ids.next("msg"));
     }
 
     /**
@@ -47,9 +48,11 @@ public interface Answers {
      * is answered once (point 81): when the conversation has this answer already, whichever instance started it, nothing
      * is stored or generated again.
      *
+     * @param groups the host's groups that the end user is in now, whose documents the answer may draw on too (ADR-0007, rule
+     *     3). They are for this question alone, and no good to one whom the host has not checked
      * @return {@link Start.AlreadyAsked} too, when the answer is there
      */
-    Start ask(Owner caller, String conversationId, String text, DataClass floor, String answerId);
+    Start ask(Owner caller, String conversationId, String text, List<String> groups, DataClass floor, String answerId);
 
     /**
      * Asks for an answer to be cancelled (blueprint 6.4): the request is kept with the answer, as

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import aie.app.TestApi.StandInAnswers.Outcome;
+import aie.core.tenancy.api.SessionTokens;
 import aie.http.AnswerWait;
 import aie.http.StreamLimit;
 import aie.http.api.model.Message;
@@ -16,8 +17,10 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,6 +44,7 @@ class MessageControllerTest {
     private static final TestApi.StandInAnswers ANSWERS = new TestApi.StandInAnswers();
     /** Conversations of browsers' end users, which a browser's request looks up before it does anything (M2-12-3). */
     private static final TestApi.StandInConversations CONVERSATIONS = new TestApi.StandInConversations();
+    private static final TestApi.StandInEndUsers END_USERS = new TestApi.StandInEndUsers();
     /** Ten times the second after which the wait test's answer ends, room for a busy machine (points 42 and 48). */
     private static final AnswerWait LONG_WAIT = new AnswerWait(Duration.ofSeconds(10));
     /** A character outside the Basic Multilingual Plane: one character, two UTF-16 units. */
@@ -54,8 +58,7 @@ class MessageControllerTest {
 
     @BeforeAll
     static void start() {
-        context = TestApi.start(TestApi.LOOKUP, new TestApi.StandInKeys(), new TestApi.StandInEndUsers(),
-                CONVERSATIONS, ANSWERS, "--server.port=0");
+        context = TestApi.start(TestApi.LOOKUP, new TestApi.StandInKeys(), END_USERS, CONVERSATIONS, ANSWERS, "--server.port=0");
         port = TestApi.port(context);
     }
 
@@ -488,6 +491,62 @@ class MessageControllerTest {
         problem(other, 404, "not_found");
         assertThat(other.body()).isEqualTo(unknown.body());
         assertThat(ANSWERS.calls).isEmpty();
+    }
+
+    /** Point 160, ADR-0007 rule 3: a server says with each question in which groups the user is, for a user it has checked. */
+    @ParameterizedTest
+    @ValueSource(strings = {"application/json", "text/event-stream"})
+    void aServerNamesTheGroupsWithEachQuestion(String accept) throws Exception {
+        String checked = conversationOf(END_USERS.resolve(TestApi.OWNER, "user-1"));
+
+        assertThat(sendTo(checked, "{\"text\":\"Hi\",\"groups\":[\"staff\",\"客服 2 组\",\"staff\"]}", "Accept", accept).statusCode())
+                .isEqualTo(200);
+        assertThat(sendTo(checked, "{\"text\":\"Hi\"}", "Accept", accept).statusCode()).isEqualTo(200);
+
+        assertThat(ANSWERS.calls).containsExactly("ten_test/app_test of [staff, 客服 2 组] asks in " + checked + ": Hi",
+                "ten_test/app_test asks in " + checked + ": Hi");
+        for (String endUserId : List.of(END_USERS.resolveUnverified(TestApi.OWNER, "user-1"), END_USERS.anonymous(TestApi.OWNER))) {
+            String unchecked = conversationOf(endUserId);
+            ANSWERS.calls.clear();
+            assertRefused(sendTo(unchecked, "{\"text\":\"Hi\",\"groups\":[\"staff\"]}", "Accept", accept),
+                    "groups needs a conversation of a user whom the host has verified, and this one is of another");
+            assertThat(sendTo(unchecked, "{\"text\":\"Hi\",\"groups\":[]}", "Accept", accept).statusCode()).isEqualTo(200);
+        }
+        ANSWERS.outcome = Outcome.MISSING;
+        problem(sendTo("conv_none", "{\"text\":\"Hi\",\"groups\":[\"staff\"]}", "Accept", accept), 404, "not_found");
+    }
+
+    @Test
+    void theGroupsOfAQuestionAreChecked() throws Exception {
+        String checked = conversationOf(END_USERS.resolve(TestApi.OWNER, "user-1"));
+        List<String> tooMany = IntStream.range(0, 201).mapToObj(Integer::toString).toList();
+
+        assertRefused(sendTo(checked, body(Map.of("text", "Hi", "groups", tooMany))), "groups may have at most 200 entries");
+        assertRefused(sendTo(checked, "{\"text\":\"Hi\",\"groups\":[\"\"]}"), "each group must have 1 to 255 characters");
+    }
+
+    /** What the host said when it made the token counts, and nothing that the browser says. */
+    @Test
+    void aBrowserIsInTheGroupsOfItsSession() throws Exception {
+        String endUserId = END_USERS.resolve(TestApi.OWNER, "user-1");
+        String own = conversationOf(endUserId);
+        TestApi.SESSION_GROUPS.keep(TestApi.OWNER, "ses_staff", List.of("staff"), Instant.now().plusSeconds(60));
+        String staff = "Bearer " + TestApi.SESSION_TOKENS.issue(new SessionTokens.Session("ten_test", "app_test", endUserId,
+                SessionTokens.IdentityLevel.VERIFIED, List.of(), Map.of(), null, "ses_staff")).token();
+        String without = "Bearer " + TestApi.sessionToken(endUserId);
+
+        answered(sendTo(own, "{\"text\":\"Hi\"}", "Authorization", staff));
+        answered(sendTo(own, "{\"text\":\"Hi\",\"groups\":null}", "Authorization", without));
+
+        assertThat(ANSWERS.calls).containsExactly("ten_test/app_test of [staff] asks in " + own + ": Hi",
+                "ten_test/app_test asks in " + own + ": Hi");
+        ANSWERS.calls.clear();
+        for (String token : List.of(staff, without)) {
+            for (String groups : List.of("[\"admin\"]", "[\"staff\"]", "[]")) {
+                assertRefused(sendTo(own, "{\"text\":\"Hi\",\"groups\":" + groups + "}", "Authorization", token),
+                        "A session token has the groups that the host gave it, so leave groups out");
+            }
+        }
     }
 
     @Test
