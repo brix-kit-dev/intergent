@@ -63,6 +63,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -87,6 +88,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -1640,6 +1642,78 @@ class AnswersTest {
             assertThat(answerOf(first).citations()).extracting(Messages.Citation::knowledgeBase, Messages.Citation::externalId)
                     .containsExactly(tuple("default", "Parking"), tuple("default", "Hours"), tuple("staff", "Hours"));
             assertThat(answerOf(second).citations()).isEmpty();
+        }
+    }
+
+    /**
+     * Point 188: the source that an answer names tells no more than the answer may. The telephone numbers and addresses in the
+     * title of a document that is not public are masked as they are in its text, and a page whose address holds one is not
+     * linked, as masked it would lead nowhere. So it is in the stream and in the message, also on a route that checks no answer.
+     */
+    @Test
+    void aSourceShowsNoNumberOfADocumentThatIsNotPublic() throws Exception {
+        String title = "返品の担当 田中 090-1234-5678 tanaka@example.co.jp 人事部 0312345678";
+        List<Retrieval.Passage> found = List.of(
+                source("staff-1", title, "https://shop.example/staff?tel=090-1234-5678", DataClass.INTERNAL),
+                source("staff-2", "返品", "https://shop.example/staff?mail=tanaka%40example.co.jp", DataClass.INTERNAL),
+                source("staff-3", "K-200 2026-12-31 JAN 4901234567890", "https://shop.example/articles/0312345678", DataClass.INTERNAL),
+                source("contact", "お問い合わせ 03-9876-5432", "https://shop.example/contact?tel=03-9876-5432", DataClass.PUBLIC),
+                source("staff-4", "夜間 03-9876-5432", "https://shop.example/night?tel=03-9876-5432", DataClass.INTERNAL));
+        Search search = new Search();
+        search.found = () -> found;
+        ModelPort model = (request, output) -> {
+            output.text("Yes [doc1][doc2][doc3][doc4][doc5].");
+            return new ModelPort.Completed(new ModelPort.Usage(3, 1));
+        };
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, TestApi.DEFAULT_ASSISTANT, search, stub(model))) {
+            Started started = started(answers.ask(caller, conversation, "Who?", DataClass.PUBLIC));
+            awaitEnd(started);
+
+            List<Messages.Citation> shown = List.of(
+                    new Messages.Citation("default", "staff-1", "返品の担当 田中 [phone] [email] 人事部 [number]", null),
+                    new Messages.Citation("default", "staff-2", "返品", null),
+                    new Messages.Citation("default", "staff-3", "K-200 2026-12-31 JAN 4901234567890", "https://shop.example/articles/0312345678"),
+                    new Messages.Citation("default", "contact", "お問い合わせ 03-9876-5432", "https://shop.example/contact?tel=03-9876-5432"),
+                    new Messages.Citation("default", "staff-4", "夜間 03-9876-5432", "https://shop.example/night?tel=03-9876-5432"));
+            assertThat(answerOf(started).citations()).isEqualTo(shown);
+            assertThat(messages.eventsAfter(caller, conversation, started.asked().answer().messageId(), 0, 1000))
+                    .extracting(Messages.Event::citation).filteredOn(Objects::nonNull).isEqualTo(shown);
+        }
+    }
+
+    private static Retrieval.Passage source(String id, String title, String url, DataClass dataClass) {
+        // Of so many digits only some are read closely where all texts are masked together.
+        return new Retrieval.Passage("default", id, title, url, null, Map.of(), 1, "Yes. " + "4901234567890 ".repeat(40), dataClass);
+    }
+
+    /**
+     * Point 188: however a page's address writes a telephone number or an email address. An identifier is
+     * neither, unless it passes for a payment card's number.
+     */
+    @ParameterizedTest
+    @CsvSource({"/staff?tel=090+1234+5678, false", "/staff?tel=%2B81+90+1234+5678, false", "/staff?tel=%252B81-90-1234-5678, false",
+            "/staff?q=090%25201234%25205678, false", "/login?next=https%3A%2F%2Fshop.example%2Fstaff%3Fmail%3Dtanaka%2540example.co.jp, false",
+            "/staff?mail=tanaka@example.co.jp, false", "/staff?phone_number=0312345678, false", "/staff?phoneNumber=0312345678, false",
+            "/tel/0312345678, false", "/staff?telNo=0312345678, false", "/staff?phonenumber=0312345678, false",
+            "/staff?mobilephone=0312345678, false", "/staff?contact_id=0312345678, true", "/staff?contactId=12345678, true",
+            "/call_ID/2025550123, true", "/staff/+81-90-1234-5678, false", "/staff?tel=０９０-１２３４-５６７８, false",
+            "/staff?q=100%&tel=%252B81-90-1234-5678, false", "/staff/tanaka_090_1234_5678.pdf, false",
+            "/staff?tel=+81%2090%201234%205678, false", "/articles/0312345678, true", "/blog/2026/12/31/1234567, true", "/hc/ja/articles/360012345678-Opening-hours, true",
+            "/products/4539578763621486, false", "/login?next=%2Fhours%3Fa%3D1%2B2, true", "/a_b/c_d?id=550e8400-e29b-41d4-a716-446655440000, true",
+            "/%E5%96%B6%E6%A5%AD?day=2026-12-31+10:00, true"})
+    void aPageWhoseAddressHoldsANumberIsNotLinked(String path, boolean linked) throws Exception {
+        String url = "https://shop.example" + path;
+        Search search = new Search();
+        search.found = () -> List.of(source("staff", "Staff", url, DataClass.INTERNAL));
+        ModelPort model = (request, output) -> {
+            output.text("Yes [doc1].");
+            return new ModelPort.Completed(new ModelPort.Usage(3, 1));
+        };
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, TestApi.DEFAULT_ASSISTANT, search, stub(model))) {
+            Started started = started(answers.ask(caller, conversation, "Who?", DataClass.PUBLIC));
+            awaitEnd(started);
+
+            assertThat(answerOf(started).citations()).containsExactly(new Messages.Citation("default", "staff", "Staff", linked ? url : null));
         }
     }
 

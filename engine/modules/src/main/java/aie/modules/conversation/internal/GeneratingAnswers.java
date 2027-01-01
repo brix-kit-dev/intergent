@@ -477,8 +477,8 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
 
     /** What the model is shown of the documents: what the search found on the question. */
     private static List<Gateway.Document> documents(Answer answer) {
-        return answer.passages.stream().map(passage -> new Gateway.Document(passage.title(), passage.text(), passage.dataClass()))
-                .toList();
+        return answer.passages.stream().map(passage -> new Gateway.Document(passage.title(), passage.text(), passage.url(),
+                passage.dataClass())).toList();
     }
 
     /** What the model is shown: the history before the answer, which ends with its question. */
@@ -709,12 +709,13 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
         }
 
         /** The documents that the answer rests on, each once, though several of its passages may bear it out. */
-        private List<Citation> citations(List<Integer> cited) {
+        private List<Citation> citations(List<Gateway.Cited> cited) {
             Map<List<String>, Citation> documents = new LinkedHashMap<>();
-            for (int place : cited) {
-                Passage passage = passages.get(place);
+            for (Gateway.Cited source : cited) {
+                Passage passage = passages.get(source.place());
+                // The title and the address are the gateway's, as the passage's own may hold what this reader must not see.
                 documents.putIfAbsent(List.of(passage.knowledgeBase(), passage.externalId()), new Citation(passage.knowledgeBase(),
-                        passage.externalId(), passage.title(), passage.url()));
+                        passage.externalId(), source.title(), source.url()));
             }
             return List.copyOf(documents.values());
         }

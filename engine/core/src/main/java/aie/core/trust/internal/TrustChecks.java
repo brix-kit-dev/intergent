@@ -78,6 +78,15 @@ public final class TrustChecks implements Checks {
         return masked(List.of(text)).getFirst();
     }
 
+    /** An identifier in an address often looks like a telephone number, so only what is likely one counts. */
+    @Override
+    public boolean holdPersonalData(List<String> texts) {
+        if (texts == null || texts.stream().anyMatch(Objects::isNull)) {
+            throw new IllegalArgumentException("Only a text can hold personal data");
+        }
+        return read(() -> texts.stream().anyMatch(text -> !redaction.redact(text, Likelihood.LIKELY).found().isEmpty()));
+    }
+
     @Override
     public List<String> masked(List<String> texts) {
         if (texts == null || texts.stream().anyMatch(Objects::isNull)) {

@@ -119,9 +119,15 @@ public interface Gateway {
      * A part of what the business has told the engine (blueprint 11.2).
      *
      * @param title the title of the document it is from
+     * @param url where people read that document, or null. No model is shown it
      * @param dataClass the class the host gave that document (blueprint 7.3)
      */
-    record Document(String title, String text, DataClass dataClass) {
+    record Document(String title, String text, String url, DataClass dataClass) {
+
+        /** A document that is nowhere to read. */
+        public Document(String title, String text, DataClass dataClass) {
+            this(title, text, null, dataClass);
+        }
     }
 
     /**
@@ -256,10 +262,10 @@ public interface Gateway {
     /**
      * The model finished its answer.
      *
-     * @param cited the place in the request of each document that the model says its answer rests on, from 0, in the order in
-     *     which the answer names them (point 152). The output got the answer without the marks that say so.
+     * @param cited each document that the model says its answer rests on, in the order in which the answer names them (point
+     *     152). The output got the answer without the marks that say so.
      */
-    record Completed(Usage usage, List<Integer> cited) implements Result {
+    record Completed(Usage usage, List<Cited> cited) implements Result {
 
         public Completed {
             cited = List.copyOf(cited);
@@ -269,6 +275,17 @@ public interface Gateway {
         public Completed(Usage usage) {
             this(usage, List.of());
         }
+    }
+
+    /**
+     * A document of the request as whoever gets the answer may see it (point 188).
+     *
+     * @param place its place in the request, from 0
+     * @param title its title, with the personal data masked as in what a model is shown
+     * @param url where people read it, or null when the request does not say, or when the address likely holds personal data and
+     *     the document is not public
+     */
+    record Cited(int place, String title, String url) {
     }
 
     /** The caller asked to stop, and the answer stopped. What was generated before stays generated. */

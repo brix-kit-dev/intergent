@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -729,7 +730,8 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
                         release(check.end(), output::lastText, stopped, released);
                     }
                 }
-                result = ending(request, model, prompt, outcome, stopped.get(), marks.cited());
+                result = ending(request, model, prompt, outcome, stopped.get(),
+                        marks.cited().stream().map(shown.sources()::get).toList());
                 described(span, result, outcome, cost, firstPiece.get());
                 telemetry.modelCallEnded(new TelemetryPort.ModelCall(caller.tenantId(), request.task(),
                         TelemetryPort.Operation.CHAT, model, paidBy.wireName(), ended(result).wireName(), errorType(result, outcome), took,
@@ -749,7 +751,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
 
     /** How the answer ended: blocked once the check stopped it, whatever the model said, or as the model ended it. */
     private static Result ending(Request request, String model, Prompt prompt, ModelPort.Result outcome, String stoppedBy,
-            List<Integer> cited) {
+            List<Cited> cited) {
         if (stoppedBy != null) {
             LOG.info("The output check stopped the answer of the model {} to the task {} by the rule {}",
                     model, request.task(), stoppedBy);
@@ -1178,9 +1180,10 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * question and the documents are put is each model's prompt to say (blueprint 8.7).
      *
      * @param before the turns before the question
+     * @param sources each of the documents as the answer may name it (point 188)
      * @param checks the checks of the answer, which know what its public documents say (point 134)
      */
-    private record Shown(List<ModelPort.Turn> before, String question, List<Document> documents, Checks checks) {
+    private record Shown(List<ModelPort.Turn> before, String question, List<Document> documents, List<Cited> sources, Checks checks) {
 
         List<ModelPort.Turn> with(Prompt prompt) {
             List<ModelPort.Turn> turns = new ArrayList<>(before);
@@ -1207,7 +1210,24 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
                 case ASSISTANT -> new ModelPort.Turn(ModelPort.Role.ASSISTANT, texts.next());
             });
         }
-        return new Shown(before, texts.next(), shown, knowing);
+        List<Cited> sources = documents.isEmpty() ? List.of() : reading.inTurn(tenantId, () -> sources(knowing, documents));
+        return new Shown(before, texts.next(), shown, sources, knowing);
+    }
+
+    /**
+     * The documents as an answer may name them, whoever it is for. Their titles are masked as for a model but by themselves, as
+     * of all the texts that a model is shown, those before the last ones are masked more roughly where there are many digits.
+     */
+    private static List<Cited> sources(Checks checks, List<Document> documents) {
+        List<String> titles = checks.masked(documents.stream().map(Document::title).toList());
+        return IntStream.range(0, documents.size())
+                .mapToObj(place -> new Cited(place, titles.get(place), address(checks, documents.get(place)))).toList();
+    }
+
+    /** The document's address as it is, or null when it holds someone's data. That of a public document is no secret. */
+    private static String address(Checks checks, Document document) {
+        String url = document.url();
+        return url == null || document.dataClass() == DataClass.PUBLIC || !PageAddress.holdsPersonalData(url, checks) ? url : null;
     }
 
     /** For how many tenants anything is read here, or waits to be. */

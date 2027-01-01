@@ -39,6 +39,16 @@ public interface Checks {
     }
 
     /**
+     * Whether any of these texts likely holds personal data (point 188). It is asked of what cannot be masked in part, such as
+     * the ways to read the address of a page, which would then lead nowhere: whoever asks leaves the whole of it out.
+     *
+     * @throws IllegalArgumentException for a text that is missing
+     */
+    default boolean holdPersonalData(List<String> texts) {
+        return texts.stream().anyMatch(text -> !masked(text).equals(text));
+    }
+
+    /**
      * These checks for a call that is shown texts which everyone may read, such as what a business publishes (point 134). A
      * telephone number or an email address that stands in one of them is no one's secret: neither what the model is shown nor
      * what it writes is masked of it. Everything else is checked and masked as before.

@@ -78,6 +78,7 @@ class TrustChecksTest {
             for (int i = 0; i < 100; i++) {
                 all.add(texts.submit(() -> checks.input("customer_chat", "Hello")));
                 all.add(texts.submit(() -> checks.masked("Hello")));
+                all.add(texts.submit(() -> checks.holdPersonalData(List.of("Hello"))));
             }
             for (Future<?> text : all) {
                 text.get(30, TimeUnit.SECONDS);
@@ -117,6 +118,34 @@ class TrustChecksTest {
         assertThatThrownBy(() -> checks.masked(Arrays.asList("Hello", null))).isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("Only a text can be masked");
         assertThatThrownBy(() -> checks.masked((List<String>) null)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /**
+     * Point 188: of what cannot be masked in part, only what is likely personal data counts, as an address would otherwise be
+     * left out for many an identifier. What is published is none.
+     */
+    @Test
+    void whatCannotBeMaskedInPartIsSaidToHoldPersonalData() {
+        RedactionPort redaction = new RedactionPort() {
+            @Override
+            public Redacted redact(String text, Likelihood least) {
+                boolean found = text.contains("0901") || text.contains("1234567890") && least == Likelihood.POSSIBLE;
+                return new Redacted(found ? "[n]" : text, found ? Set.of(RedactionPort.Kind.PHONE) : Set.of());
+            }
+
+            @Override
+            public RedactionPort knowing(List<String> published) {
+                return (text, least) -> new Redacted(text, Set.of());
+            }
+        };
+        Checks checks = new TrustChecks(content -> new ModerationPort.Allowed(), redaction);
+
+        assertThat(checks.holdPersonalData(List.of("/a/1234567890", "", "/a/0901"))).isTrue();
+        assertThat(checks.holdPersonalData(List.of("/a/1234567890", ""))).isFalse();
+        assertThat(checks.knowing(List.of("0901")).holdPersonalData(List.of("/a/0901"))).isFalse();
+        assertThatThrownBy(() -> checks.holdPersonalData(Arrays.asList("a", null))).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Only a text can hold personal data");
+        assertThatThrownBy(() -> checks.holdPersonalData(null)).isInstanceOf(IllegalArgumentException.class);
     }
 
     /** Point 134: the checks of a call know what its public texts say, in what the model is shown and in what it writes. */

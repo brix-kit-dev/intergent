@@ -1171,7 +1171,7 @@ paths:
         Any part of a document may appear in an answer to anyone whom its `acl` lets in and who may use an assistant that draws
         on its knowledge base, and in no answer to anyone else. `data_class` says which models may read the document, and keeps none of its text from those whom `acl`
         lets in, with one exception: the telephone numbers and the email addresses of a document that is not `public` are
-        masked. What somebody was told while they were let in stays in that conversation, which may come back to it.
+        masked, in its text and in its title, and a citation leaves out an address that holds one. What somebody was told while they were let in stays in that conversation, which may come back to it.
 
         The knowledge base must be there already, or the document is `not_found` and nothing is kept. An identifier is of its
         knowledge base: in another one it names another document.
@@ -1831,7 +1831,7 @@ components:
       type: string
       description: |
         The host's own identifier for the document, compared exactly as sent. An address cannot hold `.` or `..` in this
-        place, so neither can name a document.
+        place, so neither can name a document. A citation shows it as it is, so put nothing personal in it.
       pattern: "^[0-9A-Za-z._:-]+$"
       minLength: 1
       maxLength: 200
@@ -2188,7 +2188,8 @@ components:
       type: object
       description: |
         A document that an answer rests on, as the model says. The title and the address are those of the time of the
-        question, whatever became of the document.
+        question, whatever became of the document. Both are for the reader of the answer: of a document that is not
+        `public`, they are checked for telephone numbers, email addresses and card numbers, as the answer's text is.
       required: [knowledge_base, external_id]
       properties:
         knowledge_base:
@@ -2196,12 +2197,16 @@ components:
           description: The host's identifier for the knowledge base that the document is in.
         external_id:
           type: string
-          description: The host's identifier for the source document.
+          description: The host's identifier for the source document, as it is.
         title:
           type: string
+          description: May hold placeholders such as `[phone]`, `[email]` or `[number]`, as the text of an answer may.
         url:
           type: string
           format: uri
+          description: |
+            Missing when the document has none. Also missing when the document is not `public` and its address seems to hold a
+            telephone number, an email address or a card number, as masked it would lead nowhere.
         quote:
           type: string
           description: The words of the document. Not sent yet.
@@ -2613,7 +2618,7 @@ components:
       properties:
         title:
           type: string
-          description: What people know the document by, not spaces alone. A citation shows it.
+          description: What people know the document by, not spaces alone. A citation shows it to whoever reads the answer.
           minLength: 1
           maxLength: 300
         content:
@@ -2667,7 +2672,9 @@ components:
 
     DocumentUrl:
       type: string
-      description: Where people can read the document, as an http or https address. A citation links to it.
+      description: |
+        Where people can read the document, as an http or https address. A citation links to it, unless the address seems to
+        hold personal data (see Citation).
       maxLength: 2048
     Acl:
       type: array
@@ -2903,7 +2910,9 @@ components:
 
     Passage:
       type: object
-      description: A piece of a document, and where it is from.
+      description: |
+        A piece of a document, and where it is from. It is as the host sent it: nothing is masked, so check it before you show
+        it to someone else than the user that you asked for.
       required: [knowledge_base, external_id, title, attributes, version, content]
       properties:
         knowledge_base:

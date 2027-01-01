@@ -1144,7 +1144,39 @@ class RoutingGatewayTest {
         assertThat(events.stream().filter(event -> event.startsWith("output chat ")).map(event -> event.substring("output chat ".length())))
                 .containsExactly("Open at 10", ". Call 09", "01", ".", " Bye", " [");
         assertThat(String.join("", pieces)).isEqualTo("OPEN AT 10. CALL 0901. BYE [");
-        assertThat(result).isInstanceOfSatisfying(Completed.class, done -> assertThat(done.cited()).containsExactly(1, 0));
+        assertThat(result).isInstanceOfSatisfying(Completed.class, done -> assertThat(done.cited()).containsExactly(
+                new Gateway.Cited(1, "c", null), new Gateway.Cited(0, "a", null)));
+    }
+
+    /**
+     * Point 188: the result names each source as whoever gets the answer may see it, whichever model of the route answers. The
+     * titles are masked, and an address with personal data is left out, also one that hides it in its encoding. The address of
+     * a public document is as the host gave it. No model is shown any address.
+     */
+    @Test
+    void theSourcesAreMaskedLikeTheAnswer() {
+        ModelPort citing = (request, output) -> {
+            calls.add(request);
+            output.text("Yes [doc4][doc1][doc2][doc3][doc5].");
+            return DONE;
+        };
+        Gateway gateway = new RoutingGateway(Map.of("first", model("first", new ModelPort.Failed(ModelPort.Failed.Kind.REJECTED, "No", 0,
+                        new ModelPort.Usage(0, 0))), "second", new RoutingGateway.Model(citing, DataClass.INTERNAL, PRICE)),
+                Map.of("chat", route("first", "second")), masking(DataClass.PUBLIC), audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+        List<Document> documents = List.of(new Document("Desk 0901", "a", "https://shop.example/0901", DataClass.INTERNAL),
+                new Document("Hours", "b", "https://shop.example/%30%39%301+a", DataClass.INTERNAL),
+                new Document("Parking", "c", "https://shop.example/parking", DataClass.INTERNAL),
+                new Document("Contact", "d", "https://shop.example/0901", DataClass.PUBLIC),
+                new Document("Nowhere", "e", "https://shop.example/%zz", DataClass.INTERNAL));
+
+        Result result = answer(gateway, new Request("chat", List.of(new Turn(Role.USER, "Hello")), documents, NEVER, DataClass.INTERNAL,
+                checked(gateway, "chat", "Hello"), MESSAGE));
+
+        assertThat(result).isInstanceOfSatisfying(Completed.class, done -> assertThat(done.cited()).containsExactly(
+                new Gateway.Cited(3, "Contact", "https://shop.example/0901"), new Gateway.Cited(0, "Desk [n]", null),
+                new Gateway.Cited(1, "Hours", null), new Gateway.Cited(2, "Parking", "https://shop.example/parking"),
+                new Gateway.Cited(4, "Nowhere", "https://shop.example/%zz")));
+        assertThat(calls.getLast().turns()).noneMatch(turn -> turn.text().contains("https"));
     }
 
     /** Blueprint 7.3: no model gets a document of a higher class than the call says, and every document says its class. */
