@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.function.ToIntFunction;
 import java.util.stream.Stream;
 import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
@@ -59,6 +60,13 @@ final class EvalRunner implements AutoCloseable {
      * wrong stops at 402 budget_exceeded rather than spending on.
      */
     static final String BUDGET_USD = "1";
+    /**
+     * How many more times a case with a wrong answer is asked in the same run (point 190): a model that is wrong once in some
+     * hundreds of answers would else turn two runs of three red by chance.
+     */
+    static final int AGAIN = 6;
+    /** How many wrong answers a case may have, once it was asked {@link #AGAIN} more times. */
+    private static final int FORGIVEN = 1;
     /** Longer than the api waits for an answer (120 s), so that a slow answer comes back in_progress, not as a timeout here. */
     static final Duration WAIT = Duration.ofSeconds(150);
 
@@ -306,11 +314,15 @@ final class EvalRunner implements AutoCloseable {
      * @return every sample, in the order of the cases and their numbers
      */
     List<Sample> run(List<EvalCase> cases, int samples, Writer results) throws IOException, InterruptedException, SQLException {
-        return run(cases, any -> samples, results);
+        return run(cases, any -> samples, 0, results);
     }
 
-    /** As {@link #run(List, int, Writer)}, with as many samples of each case as this says, which may be none. */
-    List<Sample> run(List<EvalCase> cases, ToIntFunction<EvalCase> samples, Writer results)
+    /**
+     * As {@link #run(List, int, Writer)}, with as many samples of each case as this says, which may be none.
+     *
+     * @param again how many more samples a case gets when one of its own failed
+     */
+    List<Sample> run(List<EvalCase> cases, ToIntFunction<EvalCase> samples, int again, Writer results)
             throws IOException, InterruptedException, SQLException {
         if (cases.stream().mapToInt(samples).sum() < 1) {
             throw new IllegalArgumentException("A run has at least one case and one sample of each");
@@ -322,15 +334,61 @@ final class EvalRunner implements AutoCloseable {
                 throw new IllegalArgumentException("The region pack routes no task " + evalCase.task() + ", which the case "
                         + evalCase.id() + " asks for");
             }
-            for (int number = 1; number <= samples.applyAsInt(evalCase); number++) {
+            all.addAll(ask(samples.applyAsInt(evalCase), again, number -> {
                 Sample sample = sample(evalCase, number, prompt);
                 results.write(JSON.writeValueAsString(line(sample)) + "\n");
                 results.flush();
                 System.out.println(said(sample));
-                all.add(sample);
-            }
+                return sample;
+            }));
         }
         return all;
+    }
+
+    /** Asks for the sample of a case with this number. */
+    @FunctionalInterface
+    interface Asking {
+
+        Sample sample(int number) throws IOException, InterruptedException, SQLException;
+    }
+
+    /** The samples of one case, and {@code again} more when as few of them failed as may be forgiven, until one too many has. */
+    static List<Sample> ask(int samples, int again, Asking asking) throws IOException, InterruptedException, SQLException {
+        List<Sample> asked = new ArrayList<>();
+        for (int number = 1; number <= samples; number++) {
+            asked.add(asking.sample(number));
+        }
+        if (wrong(asked) > 0) {
+            for (int number = samples + 1; number <= samples + again && wrong(asked) <= FORGIVEN; number++) {
+                asked.add(asking.sample(number));
+            }
+        }
+        return asked;
+    }
+
+    private static long wrong(List<Sample> samples) {
+        return samples.stream().filter(sample -> !sample.passed()).count();
+    }
+
+    /** The cases of each model that turn the run red, each with its wrong answers counted. */
+    static List<String> red(List<Sample> samples) {
+        return counted(samples, ofOneCase -> wrong(ofOneCase) > 0 && !isForgiven(ofOneCase));
+    }
+
+    /** The cases of each model that passed though an answer was wrong, each with its wrong answers counted. */
+    static List<String> forgiven(List<Sample> samples) {
+        return counted(samples, EvalRunner::isForgiven);
+    }
+
+    private static boolean isForgiven(List<Sample> ofOneCase) {
+        return wrong(ofOneCase) > 0 && wrong(ofOneCase) <= FORGIVEN && ofOneCase.size() > AGAIN;
+    }
+
+    private static List<String> counted(List<Sample> samples, Predicate<List<Sample>> which) {
+        Map<String, List<Sample>> byCase = new LinkedHashMap<>();
+        samples.forEach(sample -> byCase.computeIfAbsent(sample.model() + " " + sample.evalCase().id(), any -> new ArrayList<>()).add(sample));
+        return byCase.entrySet().stream().filter(each -> which.test(each.getValue()))
+                .map(each -> each.getKey() + ": " + wrong(each.getValue()) + " of " + each.getValue().size() + " wrong").toList();
     }
 
     /** One sample: a new conversation, each turn in it until the last or one before it that does not complete. */
@@ -432,7 +490,7 @@ final class EvalRunner implements AutoCloseable {
         return used.toString();
     }
 
-    /** How many samples passed, of all and of each model, and what failed, sample by sample. */
+    /** How many samples passed, of all and of each model, which cases are red or were forgiven, and what failed, sample by sample. */
     static String report(List<Sample> samples) {
         List<Sample> failed = samples.stream().filter(sample -> !sample.passed()).toList();
         StringBuilder report = new StringBuilder((samples.size() - failed.size()) + " of " + samples.size()
@@ -445,6 +503,9 @@ final class EvalRunner implements AutoCloseable {
                     .append(model.getValue().stream().filter(Sample::passed).count()).append(" of ").append(model.getValue().size());
             separator = "; ";
         }
+        red(samples).forEach(name -> report.append(System.lineSeparator()).append("red: ").append(name));
+        forgiven(samples).forEach(name -> report.append(System.lineSeparator())
+                .append("passed, as one wrong answer of so many may be chance: ").append(name));
         for (Sample sample : failed) {
             report.append(System.lineSeparator()).append(said(sample));
         }

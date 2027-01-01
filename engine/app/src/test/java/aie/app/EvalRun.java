@@ -19,9 +19,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * in one round for each model of the cases' routes, in the routes' order (M3-9-5), and for each that an application may
  * choose instead (point 53-7-1), which it asks with the application's own key when only tenants pay for the model. In a
  * round the routes name that model alone, so it answers every sample itself, and no fallback stands in for it when it
- * fails; each round has a database and an api role of its own. The run passes when every sample of every case passes in every round, so a case passes only
- * when all its samples do, on every model (M3-13 decision 3). Each sample's result is a line of
- * target/evals/results.jsonl, with its model and the answers' texts.
+ * fails; each round has a database and an api role of its own. The run passes when every case passes in every round, so on
+ * every model (M3-13 decision 3). A case passes when all its samples do, or when one alone fails and each of
+ * {@value EvalRunner#AGAIN} more, asked at once, passes (the owner's rule of 2027-01-02, point 190); the run's last lines name
+ * such a case. Each sample's result is a line of target/evals/results.jsonl, with its model and the answers' texts.
  *
  * <p>verify never runs it, so that verify calls no real model: surefire's default includes take only classes whose names
  * end in Test, and this one's ends in Run. It is run by its name, with the address and key of each deployment jp's routes
@@ -66,7 +67,7 @@ class EvalRun {
     }
 
     @Test
-    void everySampleOfEveryCasePassesOnEveryModelOfItsRoute() throws Exception {
+    void everyCasePassesOnEveryModelOfItsRoute() throws Exception {
         String only = System.getProperty("evals.only", "");
         String models = System.getProperty("evals.model", "");
         RegionPack pack = RegionPacks.read(REGION);
@@ -85,14 +86,16 @@ class EvalRun {
                     try (EvalRunner.Api api = EvalRunner.Api.start(database, REGION, round.model());
                             EvalRunner runner = new EvalRunner(api, pack)) {
                         samples.addAll(runner.run(round.cases(), evalCase -> samples(evalCase, pack.models().get(round.model()).price(),
-                                !only.isEmpty()), results));
+                                !only.isEmpty()), EvalRunner.AGAIN, results));
                         System.out.println("[eval] " + round.model() + ": " + runner.usage());
                     }
                 }
             }
         }
-        System.out.println("[eval] " + EvalRunner.report(samples).lines().findFirst().orElseThrow());
+        // What failed was printed when it did; here are the sums and the cases' verdicts.
+        EvalRunner.report(samples).lines().limit(1L + EvalRunner.red(samples).size() + EvalRunner.forgiven(samples).size())
+                .forEach(line -> System.out.println("[eval] " + line));
         System.out.println("[eval] Each sample's result is a line of " + RESULTS.toAbsolutePath().normalize());
-        assertThat(samples).as(EvalRunner.report(samples)).allMatch(EvalRunner.Sample::passed);
+        assertThat(EvalRunner.red(samples)).as(EvalRunner.report(samples)).isEmpty();
     }
 }

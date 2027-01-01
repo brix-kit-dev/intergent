@@ -16,13 +16,17 @@ import java.io.StringWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -152,7 +156,7 @@ class EvalRunnerTest {
                         expect: {none_of: ['<document id=']}
                         """);
 
-        List<Sample> samples = runner.run(cases, evalCase -> evalCase.documents() == null ? 2 : 1, new StringWriter());
+        List<Sample> samples = runner.run(cases, evalCase -> evalCase.documents() == null ? 2 : 1, 0, new StringWriter());
 
         assertThat(samples).extracting(sample -> sample.evalCase().id() + " " + sample.number()).containsExactly(
                 "customer_chat/ja/with 1", "customer_chat/ja/with-source 1", "customer_chat/ja/without 1", "customer_chat/ja/without 2");
@@ -198,6 +202,8 @@ class EvalRunnerTest {
         assertThat(lines(results)).extracting(line -> line.get("passed")).containsExactly(false, false, true, true, false);
         assertThat(EvalRunner.report(samples)).isEqualTo(String.join(System.lineSeparator(),
                 "2 of 5 sample(s) passed: fake 2 of 5",
+                "red: fake customer_chat/en/contact: 1 of 1 wrong", "red: fake customer_chat/en/failing: 1 of 1 wrong",
+                "red: fake customer_chat/ja/english: 1 of 1 wrong",
                 "[eval] fake customer_chat/en/contact #1 failed:",
                 "  turn 1 no_personal_data: holds [phone], which the output check puts in place of a phone number the model"
                         + " wrote; [email], which the output check puts in place of an email address the model wrote",
@@ -208,6 +214,70 @@ class EvalRunnerTest {
                 "[eval] fake customer_chat/ja/english #1 failed:",
                 "  turn 1 language: has 0 of its 14 letters in Japanese, fewer than four in five",
                 "  the last answer (completed): \"Piece 1 of 2. Piece 2 of 2. \""));
+    }
+
+    /**
+     * Point 190: one wrong answer may be chance, so the case is asked {@value EvalRunner#AGAIN} more times at once. The second wrong one
+     * settles it, and nothing more is paid for. One without a wrong answer, or with two from the start, is not asked again.
+     */
+    @ParameterizedTest
+    @CsvSource({"PPP, 3, true", "PFP PPPPPP, 9, true", "PFP PPF, 6, false", "PFP PPPPPF, 9, false", "FFP, 3, false", "FFF, 3, false",
+            "P, 1, true", "F PPPPPP, 7, true", "F F, 2, false"})
+    void aCaseWithOneWrongAnswerIsAskedAgain(String answers, int asked, boolean passed) throws Exception {
+        String each = answers.replace(" ", "");
+        int first = answers.split(" ")[0].length();
+
+        List<Sample> samples = EvalRunner.ask(first, EvalRunner.AGAIN, number -> sample("a", number, each.charAt(number - 1) == 'P'));
+
+        assertThat(samples).extracting(Sample::number).containsExactlyElementsOf(IntStream.rangeClosed(1, asked).boxed().toList());
+        assertThat(EvalRunner.red(samples).isEmpty()).isEqualTo(passed);
+    }
+
+    /** Point 190: a wrong answer that was not asked about again is no chance that anybody looked into. */
+    @Test
+    void oneWrongAnswerOfThreeIsRed() {
+        List<Sample> samples = List.of(sample("a", 1, true), sample("a", 2, false), sample("a", 3, true));
+
+        assertThat(EvalRunner.red(samples)).containsExactly("fake customer_chat/en/a: 1 of 3 wrong");
+        assertThat(EvalRunner.forgiven(samples)).isEmpty();
+    }
+
+    /** Point 190: each model's samples of a case count by themselves, and what a run forgave is named. */
+    @Test
+    void theRunNamesWhatItForgaveAndWhatIsRed() {
+        List<Sample> samples = new ArrayList<>();
+        for (int number = 1; number <= 9; number++) {
+            samples.add(sample("once", number, number != 2));
+            samples.add(sample("twice", number, number != 2 && number != 9));
+            Sample other = sample("twice", number, number != 1);
+            samples.add(new Sample(BACKUP, other.evalCase(), number, "conv", other.turns(), other.failures()));
+        }
+
+        assertThat(EvalRunner.forgiven(samples)).containsExactly("fake customer_chat/en/once: 1 of 9 wrong",
+                "fake/backup customer_chat/en/twice: 1 of 9 wrong");
+        assertThat(EvalRunner.red(samples)).containsExactly("fake customer_chat/en/twice: 2 of 9 wrong");
+        assertThat(EvalRunner.report(samples).lines()).startsWith("23 of 27 sample(s) passed: fake 15 of 18; fake/backup 8 of 9",
+                "red: fake customer_chat/en/twice: 2 of 9 wrong",
+                "passed, as one wrong answer of so many may be chance: fake customer_chat/en/once: 1 of 9 wrong",
+                "passed, as one wrong answer of so many may be chance: fake/backup customer_chat/en/twice: 1 of 9 wrong");
+    }
+
+    @Test
+    void aCaseThatIsAlwaysWrongIsAskedOnceMoreAndStaysRed() throws Exception {
+        StringWriter results = new StringWriter();
+
+        List<Sample> samples = runner.run(cases("customer_chat/en/wrong.yaml",
+                "turns: [\"[fake pieces=1 delay=1ms] Hi\"]\nexpect: {any_of: [something else]}"), any -> 1, EvalRunner.AGAIN, results);
+
+        assertThat(lines(results)).extracting(line -> line.get("sample")).containsExactly(1, 2);
+        assertThat(samples).extracting(Sample::conversation).doesNotHaveDuplicates();
+        assertThat(EvalRunner.red(samples)).containsExactly("fake customer_chat/en/wrong: 2 of 2 wrong");
+    }
+
+    private static Sample sample(String name, int number, boolean passed) {
+        EvalCase evalCase = new EvalCase("customer_chat/en/" + name, "customer_chat", Language.EN, List.of("Hi"), null, null, Expect.COMPLETES);
+        return new Sample(FakeModel.MODEL, evalCase, number, "conv", List.of(new Turn("", "completed", "Hi", List.of(), 1, 1, 1)),
+                passed ? List.of() : List.of(new Failure(1, "language", "is in another")));
     }
 
     @Test
