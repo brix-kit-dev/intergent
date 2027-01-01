@@ -13,8 +13,6 @@ import aie.ports.Tx;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
@@ -32,8 +30,8 @@ import org.slf4j.LoggerFactory;
 public final class DatabaseDocuments implements Documents {
 
     private static final String FIND = """
-            SELECT d.external_id, d.version, d.searchable_version, d.searchable_version IS NOT NULL AS ever_searchable, d.created_at,
-                d.updated_at,
+            SELECT d.document_id, d.external_id, d.version, d.searchable_version, d.searchable_version IS NOT NULL AS ever_searchable,
+                d.created_at, d.updated_at,
                 v.job_id, v.title, v.url, v.locale, v.data_class, v.acl, v.content_hash
             FROM knowledge_documents d
             JOIN knowledge_document_versions v
@@ -88,6 +86,18 @@ public final class DatabaseDocuments implements Documents {
                 (tenant_id, application_id, document_id, version, job_id, title, url, locale, data_class, acl, content, content_hash)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
+    private static final String CHANGE = """
+            UPDATE knowledge_document_versions SET url = ?, locale = ?, data_class = ?, acl = ?
+            WHERE tenant_id = ? AND document_id = ? AND version = ?
+            """;
+    private static final String CHANGED = """
+            UPDATE knowledge_documents SET updated_at = now() WHERE document_id = ?
+            """;
+    /** Null leaves what is there. */
+    private static final String CHANGE_ADDRESS = """
+            UPDATE knowledge_document_versions SET url = coalesce(?, url), locale = coalesce(?, locale)
+            WHERE tenant_id = ? AND document_id = ? AND version = ?
+            """;
 
     private static final Logger LOG = LoggerFactory.getLogger(DatabaseDocuments.class);
 
@@ -109,23 +119,30 @@ public final class DatabaseDocuments implements Documents {
         if (!EXTERNAL_ID.matcher(externalId).matches()) {
             throw new IllegalArgumentException("A document needs an ID of the host's");
         }
-        if (content.acl().isEmpty() || content.acl().size() > MAX_READERS
-                || !content.acl().stream().allMatch(reader -> READER.matcher(reader).matches())) {
-            throw new IllegalArgumentException("A document needs an acl of 1 to " + MAX_READERS + " entries, each " + READER);
-        }
-        DataClass dataClass = content.dataClass() == null ? applications.defaultDataClass(caller) : content.dataClass();
-        if (dataClass.compareTo(ceiling) > 0) {
-            return new Pushed.AboveCeiling(dataClass, ceiling);
-        }
-        String hash = hash(content, dataClass);
+        requireAcl(content.acl());
+        Said said = new Said(content.url(), content.locale(),
+                content.dataClass() == null ? applications.defaultDataClass(caller) : content.dataClass(), content.acl());
+        String hash = hash(content);
         Optional<Place> there = database.inTenantTx(caller.tenantId(), tx -> place(tx, caller, knowledgeBase, externalId));
         if (there.isEmpty()) {
             return new Pushed.NoKnowledgeBase();
         }
         Place place = there.get();
         Optional<Found> before = database.inTenantTx(caller.tenantId(), tx -> find(tx, place));
+        // A new one that no model may read could never be used. One that is there may be raised so high, and is used no more.
+        boolean aboveCeiling = said.dataClass().compareTo(ceiling) > 0;
+        if (before.isEmpty() && aboveCeiling) {
+            return new Pushed.AboveCeiling(said.dataClass(), ceiling);
+        }
         if (before.isPresent() && before.get().hash().equals(hash) && isTakenIn(caller, before.get().document())) {
-            return new Pushed.Taken(before.get().document());
+            Document last = before.get().document();
+            Optional<Changed> same = said.equals(Said.of(last)) ? Optional.of(new Changed(last, last))
+                    : database.inTenantTx(caller.tenantId(), tx -> held(tx, place).filter(now -> now.isVersionOf(before.get()))
+                            .map(now -> say(tx, place, now, said)));
+            if (same.isPresent()) {
+                return new Pushed.Taken(logged(caller, same.get()));
+            }
+            // Another push or a removal came in between, and so before this one.
         }
         int pieces = Chunks.about(content.text());
         Optional<Pushed> over = overLimit(place, pieces);
@@ -134,38 +151,102 @@ public final class DatabaseDocuments implements Documents {
         }
         int seen = before.map(found -> found.document().version()).orElse(0);
         String jobId = jobs.start(caller, DocumentIngestion.TYPE);
-        Optional<Written> done = database.inTenantTx(caller.tenantId(), tx -> {
+        Written done = database.inTenantTx(caller.tenantId(), tx -> {
             if (!place(tx, caller, knowledgeBase, externalId).equals(there)) {
-                return Optional.empty(); // The knowledge base was removed in between.
+                return new Written(new Pushed.NoKnowledgeBase(), null, jobId); // The knowledge base was removed in between.
             }
             String documentId = Ids.next("doc");
             long version = 1;
             Document overtaken = null;
-            while (tx.update(ADD_DOCUMENT, documentId, caller.tenantId(), caller.applicationId(), place.baseId(), externalId, pieces) == 0) {
-                List<String> held = hold(tx, place);
-                if (held.isEmpty()) {
-                    continue; // It was removed in between, so there is one to add after all.
+            while (aboveCeiling || tx.update(ADD_DOCUMENT, documentId, caller.tenantId(), caller.applicationId(), place.baseId(),
+                    externalId, pieces) == 0) {
+                Optional<Found> now = held(tx, place);
+                if (now.isEmpty()) {
+                    // It was removed in between, so there is one to add after all.
+                    if (aboveCeiling) {
+                        return new Written(new Pushed.AboveCeiling(said.dataClass(), ceiling), null, jobId);
+                    }
+                    continue;
                 }
-                Found now = find(tx, place).orElseThrow();
-                if (now.document().version() > seen && now.hash().equals(hash)) {
-                    return Optional.of(new Written(now.document(), jobId)); // The same push came twice at once, and the other was first.
+                overtaken = now.get().document();
+                if (overtaken.version() > seen && now.get().hash().equals(hash)) {
+                    // The same text came twice at once, and the other was first.
+                    Changed changed = say(tx, place, now.get(), said);
+                    return new Written(new Pushed.Taken(changed.now()), changed, jobId);
                 }
-                documentId = held.getFirst();
+                documentId = now.get().id();
                 version = tx.query(NEXT_VERSION, row -> row.number("version"), pieces, documentId).getFirst();
-                overtaken = now.document();
                 break;
             }
             tx.update(REMOVE_OVERTAKEN, documentId);
-            tx.update(ADD_VERSION, caller.tenantId(), caller.applicationId(), documentId, version, jobId, content.title(), content.url(),
-                    content.locale(), dataClass.wireName(), content.acl(), content.text(), hash);
-            return Optional.of(new Written(find(tx, place).orElseThrow().document(),
-                    overtaken == null || overtaken.isSearchable() ? null : overtaken.jobId()));
+            tx.update(ADD_VERSION, caller.tenantId(), caller.applicationId(), documentId, version, jobId, content.title(), said.url(),
+                    said.locale(), said.dataClass().wireName(), said.acl(), content.text(), hash);
+            if (overtaken != null && overtaken.searchableVersion() != null) {
+                Readers.narrow(tx, caller.tenantId(), documentId, overtaken.searchableVersion(), said.dataClass(), said.acl());
+            }
+            Document now = find(tx, place).orElseThrow().document();
+            return new Written(new Pushed.Taken(now), overtaken == null ? null : new Changed(overtaken, now),
+                    overtaken == null || overtaken.isSearchable() ? null : overtaken.jobId());
         });
-        String needless = done.isPresent() ? done.get().needless() : jobId;
-        if (needless != null) {
-            cancel(caller, needless);
+        if (done.needless() != null) {
+            cancel(caller, done.needless());
         }
-        return done.<Pushed>map(written -> new Pushed.Taken(written.document())).orElseGet(Pushed.NoKnowledgeBase::new);
+        if (done.changed() != null) {
+            logged(caller, done.changed());
+        }
+        return done.pushed();
+    }
+
+    private static void requireAcl(List<String> acl) {
+        if (acl.isEmpty() || acl.size() > MAX_READERS || !acl.stream().allMatch(reader -> READER.matcher(reader).matches())) {
+            throw new IllegalArgumentException("A document needs an acl of 1 to " + MAX_READERS + " entries, each " + READER);
+        }
+    }
+
+    @Override
+    public Optional<Document> change(Owner caller, String knowledgeBase, String externalId, Change change) {
+        if (change.acl() != null) {
+            requireAcl(change.acl());
+        }
+        return database.inTenantTx(caller.tenantId(), tx -> place(tx, caller, knowledgeBase, externalId)
+                .flatMap(place -> held(tx, place).map(now -> {
+                    Document latest = now.document();
+                    if (latest.searchableVersion() != null && !latest.isSearchable()) {
+                        // Unlike in a push, these do not come with the newer text, and so do not wait for it.
+                        tx.update(CHANGE_ADDRESS, change.url(), change.locale(), caller.tenantId(), now.id(), latest.searchableVersion());
+                    }
+                    return say(tx, place, now, Said.of(latest).with(change));
+                }))).map(changed -> logged(caller, changed));
+    }
+
+    /**
+     * From now on the host says this of the document, which is held. That is so for the version that was pushed last, and for
+     * the one that searches find while it is another, whose readers only get fewer by it.
+     */
+    private static Changed say(Tx tx, Place place, Found now, Said said) {
+        Document latest = now.document();
+        if (said.equals(Said.of(latest))) {
+            return new Changed(latest, latest);
+        }
+        String tenantId = place.caller().tenantId();
+        tx.update(CHANGE, said.url(), said.locale(), said.dataClass().wireName(), said.acl(), tenantId, now.id(), latest.version());
+        tx.update(CHANGED, now.id());
+        if (latest.isSearchable()) {
+            Readers.set(tx, tenantId, now.id(), latest.version());
+        } else if (latest.searchableVersion() != null) {
+            Readers.narrow(tx, tenantId, now.id(), latest.searchableVersion(), said.dataClass(), said.acl());
+        }
+        return new Changed(latest, find(tx, place).orElseThrow().document());
+    }
+
+    /** Nothing else tells afterwards whose key let others see it. */
+    private static Document logged(Owner caller, Changed changed) {
+        Document now = changed.now();
+        if (!changed.before().acl().equals(now.acl()) || changed.before().dataClass() != now.dataClass()) {
+            LOG.info("The acl or the data class of the document {} in {} of the application {} was changed with the key {}",
+                    now.externalId(), now.knowledgeBase(), caller.applicationId(), caller.keyId());
+        }
+        return now;
     }
 
     /**
@@ -210,16 +291,11 @@ public final class DatabaseDocuments implements Documents {
     /** A job that is about to make a version of it searchable holds the document too, so it is either done or finds nothing. */
     @Override
     public boolean remove(Owner caller, String knowledgeBase, String externalId) {
-        Optional<Document> removed = database.inTenantTx(caller.tenantId(), tx -> {
-            Optional<Place> place = place(tx, caller, knowledgeBase, externalId);
-            List<String> held = place.map(there -> hold(tx, there)).orElse(List.of());
-            if (held.isEmpty()) {
-                return Optional.empty();
-            }
-            Document document = find(tx, place.get()).orElseThrow().document();
-            tx.update(REMOVE, held.getFirst());
-            return Optional.of(document);
-        });
+        Optional<Document> removed = database.inTenantTx(caller.tenantId(), tx ->
+                place(tx, caller, knowledgeBase, externalId).flatMap(place -> held(tx, place)).map(found -> {
+                    tx.update(REMOVE, found.id());
+                    return found.document();
+                }));
         // Nothing else tells afterwards whose key it was.
         removed.ifPresent(document -> LOG.info("The document {} in {} of the application {} was removed with the key {}", externalId,
                 knowledgeBase, caller.applicationId(), caller.keyId()));
@@ -232,24 +308,25 @@ public final class DatabaseDocuments implements Documents {
         return DatabaseKnowledgeBases.id(tx, caller, knowledgeBase).map(id -> new Place(caller, id, knowledgeBase, externalId));
     }
 
-    private static List<String> hold(Tx tx, Place place) {
-        return tx.query(HOLD, row -> row.string("document_id"), place.names());
+    /** The document as it is once nobody else is changing it, and stays until the transaction ends. Empty when there is none. */
+    private static Optional<Found> held(Tx tx, Place place) {
+        return tx.query(HOLD, row -> row.string("document_id"), place.names()).isEmpty() ? Optional.empty() : find(tx, place);
     }
 
     private static Optional<Found> find(Tx tx, Place place) {
         return tx.query(FIND, row -> Found.of(place.knowledgeBase(), row), place.names()).stream().findFirst();
     }
 
-    /** One hash of all that was pushed. Each part comes with its length, so that no two pushes run together to the same. */
-    private static String hash(Content content, DataClass dataClass) {
+    /**
+     * One hash of all that a job takes in: the title, which goes into the index with every piece, and the text. Each comes with
+     * its length, so that no two pushes run together to the same.
+     */
+    private static String hash(Content content) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            List<String> parts = new ArrayList<>(Arrays.asList(content.title(), content.url(), content.locale(), dataClass.wireName()));
-            parts.addAll(content.acl());
-            parts.add(content.text());
-            for (String part : parts) {
-                byte[] bytes = part == null ? new byte[0] : part.getBytes(StandardCharsets.UTF_8);
-                digest.update(((part == null ? -1 : bytes.length) + ":").getBytes(StandardCharsets.UTF_8));
+            for (String part : List.of(content.title(), content.text())) {
+                byte[] bytes = part.getBytes(StandardCharsets.UTF_8);
+                digest.update((bytes.length + ":").getBytes(StandardCharsets.UTF_8));
                 digest.update(bytes);
             }
             return HexFormat.of().formatHex(digest.digest());
@@ -274,15 +351,39 @@ public final class DatabaseDocuments implements Documents {
     /**
      * What a push came to.
      *
+     * @param changed what it changed of a document that was there, or null
      * @param needless a job that has nothing to do now, or null
      */
-    private record Written(Document document, String needless) {
+    private record Written(Pushed pushed, Changed changed, String needless) {
     }
 
-    private record Found(Document document, String hash) {
+    /** A document as it was, read while nobody else could change it, and as it is now. */
+    private record Changed(Document before, Document now) {
+    }
+
+    /** What a host says of a document beside its text. It takes effect without a job. */
+    private record Said(String url, String locale, DataClass dataClass, List<String> acl) {
+
+        static Said of(Document document) {
+            return new Said(document.url(), document.locale(), document.dataClass(), document.acl());
+        }
+
+        Said with(Change change) {
+            return new Said(change.url() == null ? url : change.url(), change.locale() == null ? locale : change.locale(),
+                    change.dataClass() == null ? dataClass : change.dataClass(), change.acl() == null ? acl : change.acl());
+        }
+    }
+
+    /** @param id the engine's own ID of it */
+    private record Found(String id, Document document, String hash) {
+
+        /** Whether it is the same push still, whatever has been said of it since. */
+        boolean isVersionOf(Found before) {
+            return id.equals(before.id) && document.version() == before.document.version();
+        }
 
         static Found of(String knowledgeBase, Row row) {
-            return new Found(new Document(knowledgeBase, row.string("external_id"), row.string("title"), row.string("url"),
+            return new Found(row.string("document_id"), new Document(knowledgeBase, row.string("external_id"), row.string("title"), row.string("url"),
                     row.string("locale"), DataClass.fromWireName(row.string("data_class")).orElseThrow(),
                     row.strings("acl"), Math.toIntExact(row.number("version")), searchable(row),
                     row.string("job_id"), row.time("created_at"), row.time("updated_at")), row.string("content_hash"));

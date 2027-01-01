@@ -975,22 +975,25 @@ paths:
       summary: Push a document for answers to draw on, or push it again in place of the one before.
       description: |
         Any part of a document in `default` may appear in an answer to anyone whom its `acl` lets in, and in no answer to
-        anyone else. To change who may see it, push it again: until that version is in, the one before stays as it was, `acl`
-        included. `data_class` says which models may read the document, and keeps none of its text from those whom `acl` lets
-        in, with one exception: the telephone numbers and the email addresses of a document that is not `public` are masked.
-        What somebody was told while they were let in stays in that conversation, which may come back to it.
+        anyone else. `data_class` says which models may read the document, and keeps none of its text from those whom `acl`
+        lets in, with one exception: the telephone numbers and the email addresses of a document that is not `public` are
+        masked. What somebody was told while they were let in stays in that conversation, which may come back to it.
 
         The knowledge base must be there already, or the document is `not_found` and nothing is kept. An identifier is of its
         knowledge base: in another one it names another document.
 
-        Send the whole document each time. The engine numbers its versions and takes each in with a job: until that has
-        `succeeded`, searches find the version before. Pushing the same again does nothing, unless the last job did not
-        succeed. When a newer version arrives before a job is done, that job ends as `canceled`. The push that reaches the
-        engine last wins, so wait for the answer to one before you push the same document again.
+        Send the whole document each time, as a push replaces all that was said of it: one without `data_class` is of the
+        application's default again. The engine numbers its versions and takes each in with a job: until that has
+        `succeeded`, searches find the version before, for those whom its own `acl` lets in and each that was sent since.
+        When `title` and `content` are the same as before, nothing is taken in again, unless the last job did not succeed,
+        and the rest takes effect at once; only `url` and `locale` wait for a version that is still to come. patchDocument
+        sends the rest alone. When a newer version arrives before a job is done, that job ends as `canceled`. The push that
+        reaches the engine last wins, so wait for the answer to one before you push the same document again.
 
-        A document of a class above what the models that answer may read is `no_eligible_model`, and nothing is kept. So it is
-        with one that is too much for the application, which is `knowledge_limit_exceeded`: its documents may have 10,000
-        pieces of some 500 characters of Japanese or 1,500 of English. One that takes the place of another with as many always fits.
+        A new document of a class above what the models that answer may read is `no_eligible_model`, and nothing is kept. One
+        that is there already is kept, and is in no answer from then on. A document that is too much for the application is
+        `knowledge_limit_exceeded`, and nothing is kept: its documents may have 10,000 pieces of some 500 characters of
+        Japanese or 1,500 of English. One that takes the place of another with as many always fits.
       tags: [knowledge]
       x-callers: [server]
       requestBody:
@@ -1001,7 +1004,7 @@ paths:
               $ref: "#/components/schemas/PutDocumentRequest"
       responses:
         "200":
-          description: The document is as it was, and searches find it.
+          description: Searches find this text already, and the rest of what was pushed has taken effect.
           headers:
             Request-Id:
               $ref: "#/components/headers/RequestId"
@@ -1032,6 +1035,52 @@ paths:
           $ref: "#/components/responses/RateLimited"
         "503":
           $ref: "#/components/responses/Unavailable"
+    patch:
+      operationId: patchDocument
+      summary: Change who may see a document, or what else you say of it, without pushing its text again.
+      description: |
+        What the body holds takes effect at once, for each answer that starts after this one. No job takes the document in
+        again, so `version` and `job_id` stay the same. What the body leaves out stays as it was, and a field that is `null`
+        counts as left out. To take `url` or `locale` away, push the document again without it. The next push of the whole
+        document replaces what you change here, so change it in your own system as well.
+
+        While the version that was pushed last is still to come, searches find the one before, and of that one a change only
+        ever takes away: whoever is to see it must be let in by its own `acl`, by the newer version's, and by each that was
+        sent since. When these are more than ten, none of which holds another, nobody sees it. Of their classes the highest
+        counts. So nobody new sees a paragraph that you took out just before you opened the document to more people, and that
+        stays so if the job of the newer version fails. But wait for the answer to the push first: one that was refused has
+        taken nothing out. Once `searchable_version` has reached `version`, the document is as you described it last.
+
+        A document whose `data_class` is raised above what the models that answer may read is in none of those answers, until
+        it is lowered again.
+      tags: [knowledge]
+      x-callers: [server]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PatchDocumentRequest"
+      responses:
+        "200":
+          description: The document as it is now.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Document"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
     get:
       operationId: getDocument
       summary: Read what the engine keeps of a document, without its text.
@@ -1039,7 +1088,7 @@ paths:
       x-callers: [server]
       responses:
         "200":
-          description: The document as it was pushed last.
+          description: The document as it was pushed last, with what was changed of it since.
           headers:
             Request-Id:
               $ref: "#/components/headers/RequestId"
@@ -2257,9 +2306,7 @@ components:
           enum: [text, markdown, html]
           default: text
         url:
-          type: string
-          description: Where people can read the document, as an http or https address. A citation links to it.
-          maxLength: 2048
+          $ref: "#/components/schemas/DocumentUrl"
         locale:
           $ref: "#/components/schemas/Locale"
         data_class:
@@ -2270,25 +2317,49 @@ components:
             `[phone]`, `[number]` and `[email]`.
           enum: [public, internal, personal, sensitive]
         acl:
-          type: array
-          description: |
-            Who may see the document: whoever is in any of these entries. `public` is anyone on the internet, `user:` with the
-            user's `external_user_id` behind it is that user, once the host has verified who they are, and `group:` with the
-            host's identifier of a group is everyone in it, as the host says when it starts a session or asks for a user.
+          allOf:
+            - $ref: "#/components/schemas/Acl"
+          description: Who may see the document. There is no default, so that nothing becomes public because somebody forgot this field.
 
-            There is no default, so that nothing becomes public because somebody forgot this field. Identifiers are compared
-            exactly as sent. Neither the order nor an entry that is there twice makes a difference, and they come back sorted,
-            each once.
-          minItems: 1
-          maxItems: 100
-          items:
-            type: string
-            maxLength: 261
-            pattern: "^(public|(user|group):[\\s\\S]{1,255})$"
+    PatchDocumentRequest:
+      type: object
+      description: At least one of these.
+      minProperties: 1
+      properties:
+        url:
+          $ref: "#/components/schemas/DocumentUrl"
+        locale:
+          $ref: "#/components/schemas/Locale"
+        data_class:
+          type: string
+          description: Which models may read the document, as in PutDocumentRequest.
+          enum: [public, internal, personal, sensitive]
+        acl:
+          $ref: "#/components/schemas/Acl"
+
+    DocumentUrl:
+      type: string
+      description: Where people can read the document, as an http or https address. A citation links to it.
+      maxLength: 2048
+    Acl:
+      type: array
+      description: |
+        Who may see something: whoever is in any of these entries. `public` is anyone on the internet, `user:` with the user's
+        `external_user_id` behind it is that user, once the host has verified who they are, and `group:` with the host's
+        identifier of a group is everyone in it, as the host says when it starts a session or asks for a user.
+
+        Identifiers are compared exactly as sent. Neither the order nor an entry that is there twice makes a difference, and
+        they come back sorted, each once.
+      minItems: 1
+      maxItems: 100
+      items:
+        type: string
+        maxLength: 261
+        pattern: "^(public|(user|group):[\\s\\S]{1,255})$"
 
     Document:
       type: object
-      description: A document as it was pushed last.
+      description: A document as it was pushed last, with what was changed of it since.
       required: [knowledge_base, external_id, title, data_class, acl, version, searchable_version, job_id, created_at, updated_at]
       properties:
         knowledge_base:
@@ -2326,7 +2397,7 @@ components:
         updated_at:
           type: string
           format: date-time
-          description: When the latest version was pushed.
+          description: When the latest version was pushed, or what you say of the document was changed after that.
 
     RetrieveRequest:
       type: object

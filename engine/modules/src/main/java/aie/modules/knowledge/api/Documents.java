@@ -35,9 +35,19 @@ public interface Documents {
 
     /**
      * Takes a document, the whole of it each time, in place of the one the application pushed under this ID before. That one
-     * is found until a worker has taken the new one in. The same as before is not taken in again, unless that failed.
+     * is found until a worker has taken the new one in, by whoever may see both. The same title and text as before are not
+     * taken in again, unless that failed: the rest is changed as {@link #change} does.
      */
     Pushed push(Owner caller, String knowledgeBase, String externalId, Content content);
+
+    /**
+     * Changes what the host says of a document, and not its text, so nothing is taken in again and it takes effect at once.
+     * While the text that was pushed last is still to come, whoever may see the one before is only ever fewer: see ADR-0007,
+     * rule 7.
+     *
+     * @return the document as it is now, or empty when there is none
+     */
+    Optional<Document> change(Owner caller, String knowledgeBase, String externalId, Change change);
 
     /** The caller's application's document as it was pushed last, without its text, or empty. */
     Optional<Document> find(Owner caller, String knowledgeBase, String externalId);
@@ -62,8 +72,24 @@ public interface Documents {
     record Content(String title, String text, String url, String locale, DataClass dataClass, List<String> acl) {
 
         public Content {
-            acl = acl.stream().distinct().sorted().toList();
+            acl = inOneOrder(acl);
         }
+    }
+
+    /**
+     * What a host changes of a document. What is null stays as it is.
+     *
+     * @param acl as in {@link Content}
+     */
+    record Change(String url, String locale, DataClass dataClass, List<String> acl) {
+
+        public Change {
+            acl = acl == null ? null : inOneOrder(acl);
+        }
+    }
+
+    private static List<String> inOneOrder(List<String> acl) {
+        return acl.stream().distinct().sorted().toList();
     }
 
     sealed interface Pushed {
@@ -75,7 +101,7 @@ public interface Documents {
         record NoKnowledgeBase() implements Pushed {
         }
 
-        /** No model that answers takes a class this high, so nothing was kept. */
+        /** No model that answers takes a class this high, so nothing was kept. Only a document that is new is refused for it. */
         record AboveCeiling(DataClass dataClass, DataClass ceiling) implements Pushed {
         }
 
@@ -95,7 +121,7 @@ public interface Documents {
      * @param version counts what was pushed under this ID, from 1, and from 1 again once the document was removed
      * @param searchableVersion the version that searches find, or null before the first was taken in
      * @param jobId the job that takes the latest version in
-     * @param updatedAt when the latest version was pushed
+     * @param updatedAt when the latest version was pushed, or what the host says of it was changed after that
      */
     record Document(String knowledgeBase, String externalId, String title, String url, String locale, DataClass dataClass,
             List<String> acl, int version, Integer searchableVersion, String jobId, Instant createdAt, Instant updatedAt) {

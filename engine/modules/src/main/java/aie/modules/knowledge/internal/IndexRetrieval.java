@@ -64,14 +64,13 @@ public final class IndexRetrieval implements Retrieval {
                     AND c.position = hit.position
                 OFFSET 0) AS found
             WHERE found.application_id = ? AND found.knowledge_base_id = ANY (?) AND (
-                SELECT true FROM knowledge_readers r
+                SELECT bit_or(r.lists) = max(r.all_lists) FROM knowledge_readers r
                 WHERE r.tenant_id = ? AND r.document_id = hit.document_id AND r.version = hit.version AND r.reader = ANY (?)
-                    AND r.data_class = ANY (?)
-                LIMIT 1)
+                    AND r.data_class = ANY (?))
             ORDER BY hit.place
             """;
     private static final String HIT = "(?::integer, ?, ?::integer, ?::integer)";
-    /** Those of the named knowledge bases that are there, and whether these readers may see anything in each. */
+    /** Those of the named knowledge bases that are there, and whether any acl in each names one of these readers. */
     private static final String BASES = """
             SELECT b.external_id, b.knowledge_base_id, EXISTS (
                     SELECT FROM knowledge_readers r
@@ -241,7 +240,7 @@ public final class IndexRetrieval implements Retrieval {
      * A knowledge base that is there.
      *
      * @param id the engine's own ID of it
-     * @param hasAny whether the one who asks may see anything in it
+     * @param hasAny whether there may be anything in it for the one who asks
      */
     private record Base(String externalId, String id, boolean hasAny) {
     }

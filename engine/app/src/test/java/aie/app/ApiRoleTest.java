@@ -1858,7 +1858,7 @@ class ApiRoleTest {
     }
 
     /**
-     * Points 159 and 160 on the real api, beside a worker: a document's acl decides what a search for a user finds and what an
+     * Points 159 to 161 on the real api, beside a worker: a document's acl decides what a search for a user finds and what an
      * answer to them draws on, by who they are and by the groups they are in now. Whoever only says that they are that user
      * gets what is for everyone.
      */
@@ -1903,6 +1903,21 @@ class ApiRoleTest {
                 .contains("hours for everyone.").doesNotContain("Jane", "Support");
         assertThat(shownToTheModel(key, "{\"external_user_id\":\"john\"}", supports)).contains("hours for everyone.", "hours for Support.")
                 .doesNotContain("Jane");
+
+        // Point 161: whom a document is for changes with the answer to the request, though no worker runs.
+        String everyones = "/v1/knowledge-bases/default/documents/everyone";
+        HttpResponse<String> changed = modelKeys("PATCH", everyones, key, "{\"acl\":[\"user:jane\"]}");
+        assertThat(changed.statusCode()).as(changed.body()).isEqualTo(200);
+        assertThat(changed.body()).contains("\"acl\":[\"user:jane\"]", "\"version\":1", "\"searchable_version\":1");
+        assertThat(postJson("/v1/retrieve", key, "{\"query\":\"opening hours\"}").body()).doesNotContain("hours for");
+        assertThat(shownToTheModel(unchecked, "{}")).doesNotContain("hours for");
+        assertThat(shownToTheModel(checked, "{}")).contains("hours for everyone.", "hours for Jane.");
+        String push = "{\"title\":\"Hours\",\"content\":\"%s\",\"acl\":[\"public\"]}";
+        assertThat(modelKeys("PUT", everyones, key, push.formatted("Opening hours for everyone.")).statusCode()).as("the same text").isEqualTo(200);
+        assertThat(shownToTheModel(unchecked, "{}")).contains("hours for everyone.").doesNotContain("Jane", "Support");
+        assertThat(modelKeys("PUT", everyones, key, push.formatted("Opening hours for all.").replace("public", "user:john")).statusCode())
+                .as("another text, which no worker takes in").isEqualTo(202);
+        assertThat(shownToTheModel(unchecked, "{}")).as("the text of before is taken back at once").doesNotContain("hours for");
     }
 
     private static String shownToTheModel(String credential, String conversation) throws Exception {

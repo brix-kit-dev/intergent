@@ -17,6 +17,7 @@ import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.internal.DatabaseApplications;
 import aie.core.trust.api.DataClass;
 import aie.modules.knowledge.api.Documents;
+import aie.modules.knowledge.api.Documents.Change;
 import aie.modules.knowledge.api.Documents.Content;
 import aie.modules.knowledge.api.Documents.Pushed;
 import aie.modules.knowledge.api.KnowledgeBases;
@@ -256,15 +257,38 @@ class DocumentVectorsTest {
                 """)).containsExactly("30 3");
     }
 
+    /**
+     * Point 161: the job of what is of too high a class for the model waits, and makes its vectors once the host says that it is
+     * of a lower one. Nothing else has to start it, which could fail after the change is kept.
+     */
     @Test
-    void aDocumentOfAClassThatTheModelDoesNotTakeGetsNoJob() throws SQLException {
+    void aDocumentWhoseClassIsLoweredGetsItsVectors() throws SQLException {
         ceiling = DataClass.PUBLIC;
         push("Open from nine.", DataClass.INTERNAL);
         runNext();
-
-        assertThat(scheduled).isEmpty();
+        assertThat(runNext()).contains(Duration.ofMinutes(1));
         assertThat(asked).isEmpty();
-        assertThat(statuses()).containsExactly("document_ingestion succeeded");
+
+        documents.change(CALLER, DEFAULT, ID, new Change(null, null, DataClass.PUBLIC, null));
+
+        assertThat(runNext()).isEmpty();
+        assertThat(stored()).containsExactly("faq:opening-hours v1 #1 " + SPACE + " app_a [21,1]");
+        assertThat(statuses()).containsExactly("document_ingestion succeeded", "document_vectors succeeded");
+    }
+
+    /** Its job is there and has not run when the host says that the document is of a class that the model may not read: it waits. */
+    @Test
+    void aDocumentWhoseClassIsRaisedIsShownToTheModelNoMore() throws SQLException {
+        push("Open from nine.", DataClass.PUBLIC);
+        runNext();
+        documents.change(CALLER, DEFAULT, ID, new Change(null, null, DataClass.PERSONAL, null));
+
+        assertThat(runNext()).isPresent();
+        assertThat(asked).isEmpty();
+
+        documents.change(CALLER, DEFAULT, ID, new Change(null, null, DataClass.PUBLIC, null));
+        runNext();
+        assertThat(stored()).hasSize(1);
     }
 
     /** As after a worker that died before it could say that it was done. */

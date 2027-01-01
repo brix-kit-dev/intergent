@@ -25,6 +25,7 @@ import aie.core.tenancy.internal.DatabaseApplications;
 import aie.core.tenancy.internal.DatabaseEndUsers;
 import aie.core.trust.api.DataClass;
 import aie.modules.knowledge.api.Documents;
+import aie.modules.knowledge.api.Documents.Change;
 import aie.modules.knowledge.api.Documents.Content;
 import aie.modules.knowledge.api.Documents.Document;
 import aie.modules.knowledge.api.Documents.Pushed;
@@ -49,6 +50,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -374,20 +376,172 @@ class RetrievalTest {
         }
     }
 
-    /** A version brings its own acl. Until it is in, the one before is for those it was for. */
+    /** Point 161: once a text is in, what the host says of it counts for the next search, whether it lets in more or fewer. */
+    @Test
+    void aChangeCountsFromTheNextSearchOn() {
+        meaning = text -> new float[] {1, 0};
+        addWithVectors(CALLER, ID, content("Returns", "returns", DataClass.PUBLIC, "user:jane"), embeddings);
+        addWithVectors(SAME_TENANT, ID, content("Returns", "returns", DataClass.PUBLIC, "user:jane"), embeddings);
+
+        change(null, "group:staff");
+        assertThat(textsFor("jane")).isEmpty();
+        assertThat(textsFor("john", "staff")).containsExactly("returns");
+        change(null, "public");
+        assertThat(textsFor(null)).containsExactly("returns");
+        change(DataClass.PERSONAL);
+        assertThat(textsFor("jane", "staff")).as("no model that answers may read it").isEmpty();
+        change(DataClass.PUBLIC);
+        assertThat(textsFor(null)).containsExactly("returns");
+        documents.change(CALLER, DEFAULT, ID, new Change("https://shop.example/returns", "en", null, null));
+        assertThat(find(retrieval, CALLER, "returns", 10)).extracting(Passage::url, Passage::locale)
+                .containsExactly(tuple("https://shop.example/returns", "en"));
+        assertThat(find(retrieval, SAME_TENANT, "returns", 10)).as("another application's document of the same ID").isEmpty();
+    }
+
+    /**
+     * Point 161, ADR-0007 rule 7: until a newer text is in, searches find the one before, for those alone whom every acl lets in
+     * that was sent since. It may be a different entry of each that does.
+     */
+    @Test
+    void untilANewerTextIsInTheOneBeforeIsForThoseWhomEachAclLetsIn() {
+        meaning = text -> new float[] {1, 0};
+        addWithVectors(CALLER, ID, content("Returns", "old returns", DataClass.PUBLIC, "user:jane", "user:john", "group:staff"), embeddings);
+        Document newer = push(CALLER, ID, content("Returns", "new returns", DataClass.PUBLIC, "user:jane", "user:mary", "group:shop"));
+
+        assertThat(textsFor("jane")).as("in both").containsExactly("old returns");
+        assertThat(textsFor("john")).as("in the first alone").isEmpty();
+        assertThat(textsFor("mary")).as("in the second alone").isEmpty();
+        assertThat(textsFor("john", "shop")).containsExactly("old returns");
+        assertThat(textsFor("mary", "staff")).containsExactly("old returns");
+        assertThat(textsFor("ann", "staff", "shop")).containsExactly("old returns");
+        assertThat(textsFor("ann", "staff")).isEmpty();
+        assertThat(textsFor(null)).isEmpty();
+
+        change(null, "public");
+        assertThat(textsFor("jane")).containsExactly("old returns");
+        assertThat(textsFor("mary")).as("nobody new").isEmpty();
+        assertThat(textsFor(null)).isEmpty();
+
+        change(null, "user:mary");
+        assertThat(textsFor("jane")).isEmpty();
+        assertThat(textsFor("mary")).isEmpty();
+        assertThat(textsFor("mary", "staff")).containsExactly("old returns");
+
+        ingestion.run("ten_a", newer.jobId());
+        assertThat(found("mary")).containsExactly("new returns");
+        assertThat(found("jane", "staff", "shop")).isEmpty();
+    }
+
+    /**
+     * ADR-0007 rule 7: a host takes a paragraph out, and then opens the document to everyone. Nobody new sees the paragraph, and
+     * not either when the newer text does not come in.
+     */
+    @Test
+    void whatTheHostTookOutIsSeenByNobodyNew() throws SQLException {
+        Document before = push(CALLER, ID, content("Returns", "returns, and a secret", DataClass.PUBLIC, "group:staff"));
+        ingestion.run("ten_a", before.jobId());
+        push(CALLER, ID, content("Returns", "returns", DataClass.PUBLIC, "group:staff"));
+        change(null, "public");
+        TestDatabase.asAdmin(DATABASE, "UPDATE engine.jobs_jobs SET status = 'failed', error_code = 'internal_error', finished_at = now()"
+                + " WHERE status = 'queued'");
+
+        assertThat(found(null)).isEmpty();
+        assertThat(found("jane", "staff")).containsExactly("returns, and a secret");
+
+        Document again = push(CALLER, ID, content("Returns", "returns", DataClass.PUBLIC));
+        assertThat(found(null)).isEmpty();
+        ingestion.run("ten_a", again.jobId());
+        assertThat(found(null)).containsExactly("returns");
+    }
+
+    /** A version brings its own acl. Until it is in, the one before is for nobody whom that does not name. */
     @Test
     void aNewVersionIsForThoseItNames() {
         add(CALLER, ID, "Returns", "returns, for everyone");
         Document second = push(CALLER, ID, content("Returns", "returns, for Jane", DataClass.PUBLIC, "user:jane"));
-        assertThat(found(CALLER, "returns")).containsExactly("returns, for everyone");
-        assertThat(findFor("jane", retrieval, CALLER, List.of(DEFAULT), "returns", 10)).extracting(Passage::text)
-                .containsExactly("returns, for everyone");
+        assertThat(found(null)).as("taken back at once").isEmpty();
+        assertThat(found("jane")).containsExactly("returns, for everyone");
 
         ingestion.run("ten_a", second.jobId());
 
-        assertThat(found(CALLER, "returns")).isEmpty();
-        assertThat(findFor("jane", retrieval, CALLER, List.of(DEFAULT), "returns", 10)).extracting(Passage::text)
-                .containsExactly("returns, for Jane");
+        assertThat(found(null)).isEmpty();
+        assertThat(found("jane")).containsExactly("returns, for Jane");
+    }
+
+    /** One acl after another while no newer text comes in, and none holds another: from the eleventh on the text is for nobody. */
+    @Test
+    void aTextThatTooManyAclsNarrowIsForNobody() {
+        String[] groups = IntStream.rangeClosed(0, 10).mapToObj(number -> "g" + number).toArray(String[]::new);
+        Document before = push(CALLER, ID, content("Returns", "old returns", DataClass.PUBLIC, "group:g0"));
+        ingestion.run("ten_a", before.jobId());
+        Document newer = push(CALLER, ID, content("Returns", "new returns", DataClass.PUBLIC, "group:g1"));
+        for (int i = 2; i <= 9; i++) {
+            change(null, "group:g" + i);
+        }
+        assertThat(found("jane", groups)).containsExactly("old returns");
+        assertThat(found("jane", Arrays.copyOfRange(groups, 1, 11))).as("all but the first").isEmpty();
+        assertThat(found("jane", Arrays.copyOfRange(groups, 0, 9))).as("all but the last").isEmpty();
+
+        change(null, "group:g10");
+        assertThat(found("jane", groups)).isEmpty();
+        change(null, "public");
+        assertThat(found("jane", groups)).isEmpty();
+
+        ingestion.run("ten_a", newer.jobId());
+        assertThat(found(null)).containsExactly("new returns");
+    }
+
+    /** ADR-0007 rule 7: by the highest class that was named since. The newer text comes in with the one named last. */
+    @Test
+    void untilANewerTextIsInTheClassOfTheOneBeforeOnlyRises() {
+        Document before = push(CALLER, ID, content("Returns", "old returns", DataClass.INTERNAL));
+        ingestion.run("ten_a", before.jobId());
+        Document newer = push(CALLER, ID, content("Returns", "new returns", DataClass.PUBLIC));
+        assertThat(classes(DataClass.INTERNAL)).containsExactly(DataClass.INTERNAL);
+
+        change(DataClass.PERSONAL);
+        assertThat(classes(DataClass.INTERNAL)).isEmpty();
+        change(DataClass.PUBLIC);
+        assertThat(classes(DataClass.INTERNAL)).isEmpty();
+        assertThat(classes(DataClass.PERSONAL)).containsExactly(DataClass.PERSONAL);
+
+        ingestion.run("ten_a", newer.jobId());
+        assertThat(classes(DataClass.PUBLIC)).containsExactly(DataClass.PUBLIC);
+    }
+
+    /** So a text that turns out to hold what no model may read is in no answer from the push of the newer one on. */
+    @Test
+    void aNewerTextOfAHigherClassRaisesTheOneBeforeAtOnce() {
+        Document before = push(CALLER, ID, content("Returns", "old returns", DataClass.INTERNAL));
+        ingestion.run("ten_a", before.jobId());
+
+        push(CALLER, ID, content("Returns", "new returns", DataClass.PERSONAL));
+
+        assertThat(classes(DataClass.INTERNAL)).isEmpty();
+        assertThat(classes(DataClass.PERSONAL)).containsExactly(DataClass.PERSONAL);
+    }
+
+    /** Changes the document's acl, and nothing else when it names none, and its class unless that is null. */
+    private void change(DataClass dataClass, String... acl) {
+        assertThat(documents.change(CALLER, DEFAULT, ID, new Change(null, null, dataClass, acl.length == 0 ? null : List.of(acl)))).isPresent();
+    }
+
+    /** What this user finds who is in these groups, by words. */
+    private List<String> found(String user, String... groups) {
+        return findFor(user, List.of(groups), retrieval, CALLER, List.of(DEFAULT), "returns", 10).stream().map(Passage::text).toList();
+    }
+
+    /** What this user finds by words, which is also what they find by meaning alone. */
+    private List<String> textsFor(String user, String... groups) {
+        List<String> byWords = found(user, groups);
+        assertThat(findFor(user, List.of(groups), byBoth, CALLER, List.of(DEFAULT), "zzz", 10)).as("by meaning").extracting(Passage::text)
+                .isEqualTo(byWords);
+        return byWords;
+    }
+
+    /** Of which class the passages are that models up to this one are shown. */
+    private List<DataClass> classes(DataClass ceiling) {
+        return find(byWords(index, ceiling), CALLER, "returns", 10).stream().map(Passage::dataClass).toList();
     }
 
     /**
@@ -395,7 +549,7 @@ class RetrievalTest {
      * readers are asked once more, and the search goes on without what may no longer be seen.
      */
     @ParameterizedTest
-    @ValueSource(strings = {"reader = 'user:jane'", "data_class = 'personal'", "version = r.version + 1"})
+    @ValueSource(strings = {"reader = 'user:jane'", "data_class = 'personal'", "version = r.version + 1", "all_lists = 3"})
     void whatMayNoLongerBeSeenIsNotReadThoughTheSearchFoundIt(String change) throws SQLException {
         add(CALLER, "first", "Returns", "returns returns");
         add(CALLER, "second", "Parcels", "returns");

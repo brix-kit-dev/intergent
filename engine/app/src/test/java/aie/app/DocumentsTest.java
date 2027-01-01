@@ -3,6 +3,7 @@ package aie.app;
 import static aie.modules.knowledge.api.KnowledgeBases.DEFAULT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
 import aie.adapters.storepg.PgDatabase;
 import aie.adapters.storepg.PgSearch;
@@ -16,6 +17,7 @@ import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.internal.DatabaseApplications;
 import aie.core.trust.api.DataClass;
 import aie.modules.knowledge.api.Documents;
+import aie.modules.knowledge.api.Documents.Change;
 import aie.modules.knowledge.api.Documents.Content;
 import aie.modules.knowledge.api.Documents.Document;
 import aie.modules.knowledge.api.Documents.Pushed;
@@ -24,6 +26,8 @@ import aie.modules.knowledge.internal.DatabaseDocuments;
 import aie.modules.knowledge.internal.DocumentIngestion;
 import aie.ports.DatabaseBusyException;
 import java.io.IOException;
+import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -37,9 +41,15 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -176,21 +186,208 @@ class DocumentsTest {
         assertThat(scheduled).isEmpty();
     }
 
-    /** Whatever of a push changes makes a new version, not its text alone. */
+    /** The title is taken in with every piece of the text, so another one makes a new version as another text does. */
     @Test
-    void anyChangeMakesANewVersion() {
-        List<Content> changes = List.of(
-                new Content("t", "c", null, null, null, List.of("public")),
-                new Content("tc", "c", null, null, null, List.of("public")),
-                new Content("t", "c", "https://a.example/", null, null, List.of("public")),
-                new Content("t", "c", null, "ja", null, List.of("public")),
-                new Content("t", "c", null, "ja", DataClass.PUBLIC, List.of("public")),
-                new Content("t", "c", null, "ja", DataClass.PUBLIC, List.of("user:a user:b")),
-                new Content("t", "c", null, "ja", DataClass.PUBLIC, List.of("user:a", "user:b")),
-                new Content("t", "user:bc", null, "ja", DataClass.PUBLIC, List.of("user:a")));
+    void anotherTitleOrTextMakesANewVersion() {
+        List<String[]> pushes = List.of(new String[] {"t", "c"}, new String[] {"tc", "c"}, new String[] {"t", "cc"}, new String[] {"tc", "c"});
 
-        assertThat(changes).extracting(change -> push(CALLER, ID, change).version()).containsExactly(1, 2, 3, 4, 5, 6, 7, 8);
-        assertThat(push(CALLER, ID, changes.getLast()).version()).isEqualTo(8);
+        assertThat(pushes).extracting(each -> push(CALLER, ID, new Content(each[0], each[1], null, null, null, List.of("public"))).version())
+                .containsExactly(1, 2, 3, 4);
+    }
+
+    /**
+     * Point 161, ADR-0007 rule 7: what the host says of a document beside its text takes effect at once, by a push of the same
+     * text or by a change, before the document is in or afterwards, and nothing is taken in again.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void whatIsSaidOfATextChangesAtOnce(boolean isIn) throws SQLException {
+        Document first = push(CALLER, ID, new Content("t", "c", "https://a.example/", "ja", DataClass.PUBLIC, List.of("public")));
+        if (isIn) {
+            runJobs();
+        }
+        scheduled.clear();
+
+        Document pushed = push(CALLER, ID, new Content("t", "c", null, "en", null, List.of("user:b", "user:a")));
+        assertThat(pushed).returns(1, Document::version).returns(first.jobId(), Document::jobId).returns(isIn, Document::isSearchable)
+                .returns(null, Document::url).returns("en", Document::locale).returns(DataClass.INTERNAL, Document::dataClass)
+                .returns(List.of("user:a", "user:b"), Document::acl).returns(first.createdAt(), Document::createdAt);
+        assertThat(pushed.updatedAt()).isAfter(first.updatedAt());
+        assertThat(readers()).isEqualTo(isIn ? List.of("ten_a app_a default 1 internal user:a", "ten_a app_a default 1 internal user:b") : List.of());
+
+        Document changed = documents.change(CALLER, DEFAULT, ID, new Change("https://b.example/", null, null, null)).orElseThrow();
+        assertThat(changed).usingRecursiveComparison().ignoringFields("url", "updatedAt").isEqualTo(pushed);
+        assertThat(changed.url()).isEqualTo("https://b.example/");
+        assertThat(documents.change(CALLER, DEFAULT, ID, new Change(null, "ja", DataClass.PUBLIC, List.of("group:g", "group:g"))).orElseThrow())
+                .returns("https://b.example/", Document::url).returns("ja", Document::locale).returns(DataClass.PUBLIC, Document::dataClass)
+                .returns(List.of("group:g"), Document::acl);
+        assertThat(readers()).isEqualTo(isIn ? List.of("ten_a app_a default 1 public group:g") : List.of());
+
+        Document last = documents.find(CALLER, DEFAULT, ID).orElseThrow();
+        assertThat(documents.change(CALLER, DEFAULT, ID, new Change(last.url(), last.locale(), last.dataClass(), last.acl())))
+                .as("nothing is new").contains(last);
+        assertThat(scheduled).isEmpty();
+        if (!isIn) {
+            runner.run("ten_a", first.jobId());
+            assertThat(readers()).as("the version comes in as it was described last").containsExactly("ten_a app_a default 1 public group:g");
+        }
+    }
+
+    /** What comes with a newer text waits for it, so that no old text is linked to the page of a new one. A change does not. */
+    @Test
+    void theAddressOfTheVersionInUseChangesByAChangeAlone() throws SQLException {
+        push(CALLER, ID, new Content("t", "old", "https://a.example/", "ja", null, List.of("public")));
+        runJobs();
+        push(CALLER, ID, new Content("t", "new", "https://b.example/", "en", null, List.of("public")));
+        push(CALLER, ID, new Content("t", "new", "https://c.example/", "en", null, List.of("public")));
+        assertThat(addresses()).containsExactly("1 https://a.example/ ja", "2 https://c.example/ en");
+
+        documents.change(CALLER, DEFAULT, ID, new Change(null, "fr", null, null));
+        assertThat(addresses()).containsExactly("1 https://a.example/ fr", "2 https://c.example/ fr");
+        documents.change(CALLER, DEFAULT, ID, new Change("https://c.example/", null, null, null));
+        assertThat(addresses()).as("the newer version has it already").containsExactly("1 https://c.example/ fr", "2 https://c.example/ fr");
+    }
+
+    private static List<String> addresses() throws SQLException {
+        return TestDatabase.firstColumn(DATABASE,
+                "SELECT concat_ws(' ', version, url, locale) FROM engine.knowledge_document_versions ORDER BY 1");
+    }
+
+    /** Two changes at the same moment: the later starts from what the earlier has written, so neither undoes the other. */
+    @Test
+    void twoChangesAtOnceBothStay() throws Exception {
+        push(CALLER, ID, content("a"));
+        try (Connection holding = DriverManager.getConnection(DATABASE.getJdbcUrl(), DATABASE.getUsername(), DATABASE.getPassword());
+                ExecutorService threads = Executors.newFixedThreadPool(2)) {
+            holding.setAutoCommit(false);
+            holding.createStatement().execute("SELECT document_id FROM engine.knowledge_documents FOR UPDATE");
+            List<Future<Optional<Document>>> changes = Stream.of(new Change(null, null, null, List.of("user:jane")),
+                    new Change("https://b.example/", null, null, null))
+                    .map(change -> threads.submit(() -> documents.change(CALLER, DEFAULT, ID, change))).toList();
+            await().atMost(Duration.ofSeconds(20)).until(() -> TestDatabase.firstColumn(DATABASE, """
+                    SELECT count(*) FROM pg_stat_activity WHERE usename = 'engine_app' AND wait_event_type = 'Lock'
+                    """).equals(List.of("2")));
+            holding.rollback();
+            for (Future<Optional<Document>> change : changes) {
+                assertThat(change.get(20, TimeUnit.SECONDS)).isPresent();
+            }
+        }
+
+        assertThat(documents.find(CALLER, DEFAULT, ID).orElseThrow()).returns(List.of("user:jane"), Document::acl)
+                .returns("https://b.example/", Document::url);
+    }
+
+    /**
+     * Nothing else tells afterwards who let others see a document. So the log names the key of each request that changed its acl
+     * or its class, by what was there when it was written: here another change came in while a push was under way.
+     */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void theLogNamesWhoChangedWhoMaySeeADocument(CapturedOutput output) {
+        Owner other = new Owner("key_a3", "ten_a", "app_a");
+        push(CALLER, ID, content("a"));
+        runJobs();
+        push(CALLER, ID, content("a"));
+        documents.change(CALLER, DEFAULT, ID, new Change("https://b.example/", null, null, List.of("public")));
+        assertThat(output).as("nothing of the kind has changed").doesNotContain("was changed with the key");
+
+        Jobs between = new DatabaseJobs(database, (tenantId, jobId, ahead) ->
+                documents.change(other, DEFAULT, ID, new Change(null, null, null, List.of("user:jane"))));
+        new DatabaseDocuments(database, between, new DatabaseApplications(database), DataClass.INTERNAL).push(CALLER, DEFAULT, ID, content("b"));
+        documents.change(other, DEFAULT, ID, new Change(null, null, DataClass.PERSONAL, null));
+
+        assertThat(output.getOut().lines().filter(line -> line.contains("was changed with the key")))
+                .extracting(line -> line.substring(line.indexOf("The acl"))).containsExactly(changedWith("key_a3"), changedWith("key_a"),
+                        changedWith("key_a3"));
+    }
+
+    private static String changedWith(String key) {
+        return "The acl or the data class of the document " + ID + " in default of the application app_a was changed with the key " + key;
+    }
+
+    /** Nobody but its application changes what is said of a document (T-3). */
+    @Test
+    void aDocumentIsChangedByItsApplicationAlone() throws SQLException {
+        push(CALLER, ID, content("a"));
+        runJobs();
+        Change change = new Change(null, null, null, List.of("user:mallory"));
+
+        assertThat(documents.change(SAME_TENANT, DEFAULT, ID, change)).isEmpty();
+        assertThat(documents.change(OTHER_TENANT, DEFAULT, ID, change)).isEmpty();
+        assertThat(documents.change(CALLER, "staff", ID, change)).isEmpty();
+        assertThat(documents.change(CALLER, DEFAULT, "another", change)).isEmpty();
+
+        assertThat(readers()).containsExactly("ten_a app_a default 1 public public");
+    }
+
+    /** The job has read the document before, and lets in whom it names by the time that it is in. */
+    @Test
+    void aChangeWhileTheJobRunsComesWithIt() throws SQLException {
+        Document pushed = push(CALLER, ID, content("a"));
+        DocumentIngestion slow = new DocumentIngestion(database, new PgSearch(database), text -> {
+            documents.change(CALLER, DEFAULT, ID, new Change(null, null, DataClass.INTERNAL, List.of("user:jane")));
+            return text.length();
+        }, Optional.empty());
+
+        assertThat(slow.run("ten_a", pushed.jobId())).isEqualTo(JobHandler.Outcome.DONE);
+
+        assertThat(readers()).containsExactly("ten_a app_a default 1 internal user:jane");
+    }
+
+    /**
+     * ADR-0007: a document may turn out to be of a class that no model may read. So one that is there is raised to it, by
+     * whichever request, with a new text too; a new one is refused, and so is one that was removed in between.
+     */
+    @Test
+    void aDocumentThatIsThereMayBeRaisedAboveWhatTheModelsRead() throws SQLException {
+        push(CALLER, ID, content("a"));
+        runJobs();
+
+        assertThat(documents.change(CALLER, DEFAULT, ID, new Change(null, null, DataClass.SENSITIVE, null)).orElseThrow().dataClass())
+                .isEqualTo(DataClass.SENSITIVE);
+        Content raised = new Content("t", "b", null, null, DataClass.PERSONAL, List.of("public"));
+        assertThat(push(CALLER, ID, raised)).returns(2, Document::version).returns(DataClass.PERSONAL, Document::dataClass);
+        runJobs();
+        assertThat(readers()).containsExactly("ten_a app_a default 2 personal public");
+
+        Jobs removing = new DatabaseJobs(database, (tenantId, jobId, ahead) -> documents.remove(CALLER, DEFAULT, ID));
+        assertThat(new DatabaseDocuments(database, removing, new DatabaseApplications(database), DataClass.INTERNAL)
+                .push(CALLER, DEFAULT, ID, new Content("t", "c", null, null, DataClass.PERSONAL, List.of("public"))))
+                .isEqualTo(new Pushed.AboveCeiling(DataClass.PERSONAL, DataClass.INTERNAL));
+        assertThat(rows("knowledge_documents")).containsExactly("0");
+    }
+
+    /** The push that is written last has the last word, though the text that it repeats is no longer the latest. */
+    @Test
+    void theSameTextAgainAfterAnotherIsANewVersion() {
+        push(CALLER, ID, content("a"));
+        List<Document> between = new ArrayList<>();
+        Jobs slow = new Jobs() {
+
+            @Override
+            public String start(Owner caller, String type) {
+                return jobs.start(caller, type);
+            }
+
+            @Override
+            public void cancel(Owner caller, String jobId) {
+                jobs.cancel(caller, jobId);
+            }
+
+            /** Asked whether the first text is being taken in: by the time of the answer there is another. */
+            @Override
+            public Optional<Job> find(Owner caller, String jobId) {
+                Optional<Job> found = jobs.find(caller, jobId);
+                between.add(push(CALLER, ID, content("b")));
+                return found;
+            }
+        };
+
+        Pushed again = new DatabaseDocuments(database, slow, new DatabaseApplications(database), DataClass.INTERNAL)
+                .push(CALLER, DEFAULT, ID, new Content("営業時間", "a", null, null, DataClass.PUBLIC, List.of("user:jane")));
+
+        assertThat(between).extracting(Document::version).containsExactly(2);
+        assertThat(((Pushed.Taken) again).document()).returns(3, Document::version).returns(List.of("user:jane"), Document::acl);
     }
 
     /** Point 159: a host may have its list from a set, which comes in another order each night. Taking a document in costs money. */
@@ -215,7 +412,7 @@ class DocumentsTest {
         List<String> first = List.of("ten_a app_a default 1 internal group:a", "ten_a app_a default 1 internal user:b c");
         assertThat(readers()).isEqualTo(first);
 
-        push(CALLER, ID, new Content("t", "c", null, null, DataClass.PUBLIC, List.of("public")));
+        push(CALLER, ID, new Content("t", "new", null, null, DataClass.PUBLIC, List.of("public")));
         assertThat(readers()).isEqualTo(first);
         runJobs();
         assertThat(readers()).containsExactly("ten_a app_a default 2 public public");
@@ -637,6 +834,8 @@ class DocumentsTest {
                 List.of("public", "role:1"), List.of("user:" + "a".repeat(256)))) {
             Content content = new Content("t", "c", null, null, null, acl);
             assertThatThrownBy(() -> documents.push(CALLER, DEFAULT, ID, content)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> documents.change(CALLER, DEFAULT, ID, new Change(null, null, null, acl)))
+                    .isInstanceOf(IllegalArgumentException.class);
         }
         assertThat(push(CALLER, ID, new Content("t", "c", null, null, null, many.subList(0, 100))).acl()).hasSize(100);
         assertThat(push(CALLER, ID, new Content("t", "c", null, null, null, List.of("user:" + "😀".repeat(255)))).acl()).hasSize(1);

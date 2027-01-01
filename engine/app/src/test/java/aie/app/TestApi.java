@@ -441,6 +441,8 @@ final class TestApi {
         final List<String> calls = new CopyOnWriteArrayList<>();
         /** What was pushed last, as it came. */
         volatile Content pushed;
+        /** What was changed last, as it came. */
+        volatile Change changed;
         /** The class above which a push is refused. */
         volatile DataClass ceiling = DataClass.SENSITIVE;
         /** Whether the application is full, so that a push is refused. */
@@ -478,6 +480,18 @@ final class TestApi {
                     "job_1", PUSHED_AT, PUSHED_AT);
             kept.put(at, next);
             return new Pushed.Taken(next);
+        }
+
+        @Override
+        public Optional<Document> change(Owner caller, String knowledgeBase, String externalId, Change change) {
+            calls.add("change " + at(caller, knowledgeBase, externalId));
+            changed = change;
+            return Optional.ofNullable(kept.computeIfPresent(at(caller, knowledgeBase, externalId), (at, before) -> new Document(
+                    knowledgeBase, externalId, before.title(), change.url() == null ? before.url() : change.url(),
+                    change.locale() == null ? before.locale() : change.locale(),
+                    change.dataClass() == null ? before.dataClass() : change.dataClass(),
+                    change.acl() == null ? before.acl() : change.acl(), before.version(), before.searchableVersion(),
+                    before.jobId(), PUSHED_AT, PUSHED_AT.plusSeconds(60))));
         }
 
         @Override

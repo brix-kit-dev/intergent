@@ -128,7 +128,7 @@ class TenantIsolationTest {
                     INSERT INTO knowledge_chunks (tenant_id, document_id, version, position, content)
                     VALUES ('{tenant}', 'doc_{tenant}', 1, 1, 'Open')
                     """),
-            Sample.appendOnly("knowledge_readers", """
+            Sample.removable("knowledge_readers", """
                     INSERT INTO knowledge_readers (tenant_id, application_id, knowledge_base_id, reader, document_id, version, data_class)
                     VALUES ('{tenant}', 'app_{tenant}', 'kb_{tenant}', 'public', 'doc_{tenant}', 1, 'public')
                     """),

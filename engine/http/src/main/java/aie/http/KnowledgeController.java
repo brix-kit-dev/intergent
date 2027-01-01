@@ -3,10 +3,12 @@ package aie.http;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.trust.api.DataClass;
 import aie.http.api.KnowledgeApi;
+import aie.http.api.model.PatchDocumentRequest;
 import aie.http.api.model.PutDocumentRequest;
 import aie.http.api.model.RetrieveRequest;
 import aie.http.api.model.RetrieveResponse;
 import aie.modules.knowledge.api.Documents;
+import aie.modules.knowledge.api.Documents.Change;
 import aie.modules.knowledge.api.Documents.Content;
 import aie.modules.knowledge.api.Documents.Document;
 import aie.modules.knowledge.api.Documents.Pushed;
@@ -44,6 +46,8 @@ class KnowledgeController implements KnowledgeApi {
     private static final String READER_RULE = "each entry of acl must be public, or user: or group: followed by an ID of 1 to "
             + SessionRequests.MAX_EXTERNAL_ID + " characters";
 
+    private static final Change NOTHING = new Change(null, null, null, null);
+
     /** How many passages a search returns when it does not say. */
     private static final int PASSAGES = 10;
     /** A question is a sentence or two, and all that is searched for is in its first words. */
@@ -66,7 +70,7 @@ class KnowledgeController implements KnowledgeApi {
         this.request = request;
     }
 
-    /** The document as it is kept: 202 while a job is to take it in, and 200 when it was pushed like this before and is found. */
+    /** The document as it is kept: 202 while a job is to take it in, and 200 when its text was pushed before and is found. */
     @Override
     public ResponseEntity<aie.http.api.model.Document> putDocument(String knowledgeBase, String externalId, PutDocumentRequest body,
             @Nullable String engineVersion, @Nullable String traceparent, @Nullable String onBehalfOf) {
@@ -87,6 +91,21 @@ class KnowledgeController implements KnowledgeApi {
                     + " have about " + refused.pieces() + " pieces of text, and it may have " + Documents.MAX_PIECES
                     + ", so nothing was kept. Remove others first");
         };
+    }
+
+    /** What the body leaves out stays, and null is as if left out, as in every body: only another push takes something away. */
+    @Override
+    public ResponseEntity<aie.http.api.model.Document> patchDocument(String knowledgeBase, String externalId, PatchDocumentRequest body,
+            @Nullable String engineVersion, @Nullable String traceparent, @Nullable String onBehalfOf) {
+        String base = knowledgeBase(knowledgeBase);
+        String id = externalId(externalId);
+        Change change = new Change(url(body.getUrl()), SessionRequests.locale(body.getLocale()), dataClass(body.getDataClass()),
+                body.getAcl() == null ? null : acl(body.getAcl()));
+        if (change.equals(NOTHING)) {
+            throw refused("the body must have at least one of acl, data_class, url and locale");
+        }
+        return documents.change(caller(), base, id, change).map(document -> ResponseEntity.ok(shown(document)))
+                .orElseThrow(() -> notIn(base));
     }
 
     @Override
@@ -233,6 +252,10 @@ class KnowledgeController implements KnowledgeApi {
     }
 
     private static @Nullable DataClass dataClass(PutDocumentRequest.@Nullable DataClassEnum named) {
+        return named == null ? null : DataClass.fromWireName(named.getValue()).orElseThrow();
+    }
+
+    private static @Nullable DataClass dataClass(PatchDocumentRequest.@Nullable DataClassEnum named) {
         return named == null ? null : DataClass.fromWireName(named.getValue()).orElseThrow();
     }
 

@@ -67,12 +67,12 @@ public final class DocumentVectors implements JobHandler {
     }
 
     /**
-     * Starts the job of a version, unless it has one. A version of a class that the model does not take gets none, and is
-     * found by its words alone.
+     * Starts the job of a version, unless it has one. One of a class that the model does not take has a job too, which waits:
+     * the host may say at any time that the document is of a lower class.
      */
-    void startFor(String tenantId, String applicationId, String documentId, long version, DataClass dataClass) {
-        if (dataClass.compareTo(embeddings.ceiling()) > 0 || !database.inTenantTx(tenantId,
-                tx -> tx.query(HAS_JOB, row -> row.string("job_id"), tenantId, documentId, version)).isEmpty()) {
+    void startFor(String tenantId, String applicationId, String documentId, long version) {
+        if (!database.inTenantTx(tenantId, tx -> tx.query(HAS_JOB, row -> row.string("job_id"), tenantId, documentId, version))
+                .isEmpty()) {
             return;
         }
         Owner application = new Owner(null, tenantId, applicationId);
@@ -102,7 +102,7 @@ public final class DocumentVectors implements JobHandler {
             return Outcome.DONE;
         }
         if (version.dataClass().compareTo(embeddings.ceiling()) > 0) {
-            LOG.warn("Document {} gets no vectors now: the model takes nothing of the class {}", of.documentId(),
+            LOG.info("Document {} waits for its vectors: the model takes nothing of the class {}", of.documentId(),
                     version.dataClass().wireName());
             return Outcome.LATER;
         }

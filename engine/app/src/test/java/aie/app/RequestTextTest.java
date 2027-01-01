@@ -62,23 +62,25 @@ class RequestTextTest {
     /** A page the stand-in site key lists, for the operation that takes no credential but a site key. */
     private static final String PAGE = "https://shop.example.com";
     /** A body for each operation that passes every check and holds every value of the operation's schema. */
-    private static final Map<String, String> BODIES = Map.of(
-            "createSession", "{\"external_user_id\":\"u1\",\"identity_level\":\"verified\",\"groups\":[\"staff\"],\"scopes\":[\"faq\"],"
-                    + "\"context\":{\"order_id\":\"A-1001\"},\"locale\":\"ja-JP\"}",
-            "createAnonymousSession", "{\"site_key\":\"" + TestApi.SITE_KEY + "\",\"locale\":\"ja-JP\","
+    private static final Map<String, String> BODIES = Map.ofEntries(
+            Map.entry("createSession", "{\"external_user_id\":\"u1\",\"identity_level\":\"verified\",\"groups\":[\"staff\"],"
+                    + "\"scopes\":[\"faq\"],\"context\":{\"order_id\":\"A-1001\"},\"locale\":\"ja-JP\"}"),
+            Map.entry("createAnonymousSession", "{\"site_key\":\"" + TestApi.SITE_KEY + "\",\"locale\":\"ja-JP\","
                     + "\"previous_token\":\"" + TestApi.SESSION_TOKENS.issue(new SessionTokens.Session("ten_test", "app_test",
-                            "eu_1", SessionTokens.IdentityLevel.ANONYMOUS, List.of(), Map.of(), null)).token() + "\"}",
-            "createApiKey", "{\"name\":\"ci\",\"expires_at\":\"2099-01-01T00:00:00Z\"}",
-            "createConversation", "{\"external_user_id\":\"host-user-1\",\"locale\":\"ja-JP\"}",
-            "createMessage", "{\"text\":\"Hi\",\"locale\":\"ja-JP\",\"data_class\":\"internal\",\"groups\":[\"staff\"]}",
-            "putModelKey", "{\"api_key\":\"" + FakeModelKeys.anthropic(37) + "\",\"attestation_version\":\""
-                    + ModelKeysControllerTest.ATTESTATION_VERSION + "\"}",
-            "putModelChoice", "{\"models\":[\"anthropic/claude-haiku-5-5\"]}",
-            "putKnowledgeBase", "{\"name\":\"Staff\"}",
-            "putDocument", "{\"title\":\"FAQ\",\"content\":\"Open\",\"url\":\"https://shop.example/faq\",\"locale\":\"ja-JP\","
-                    + "\"data_class\":\"internal\",\"format\":\"text\",\"acl\":[\"public\"]}",
-            "retrieve", "{\"query\":\"When do you open?\",\"knowledge_bases\":[\"default\"],\"external_user_id\":\"user-1\","
-                    + "\"groups\":[\"staff\"],\"limit\":5}");
+                            "eu_1", SessionTokens.IdentityLevel.ANONYMOUS, List.of(), Map.of(), null)).token() + "\"}"),
+            Map.entry("createApiKey", "{\"name\":\"ci\",\"expires_at\":\"2099-01-01T00:00:00Z\"}"),
+            Map.entry("createConversation", "{\"external_user_id\":\"host-user-1\",\"locale\":\"ja-JP\"}"),
+            Map.entry("createMessage", "{\"text\":\"Hi\",\"locale\":\"ja-JP\",\"data_class\":\"internal\",\"groups\":[\"staff\"]}"),
+            Map.entry("putModelKey", "{\"api_key\":\"" + FakeModelKeys.anthropic(37) + "\",\"attestation_version\":\""
+                    + ModelKeysControllerTest.ATTESTATION_VERSION + "\"}"),
+            Map.entry("putModelChoice", "{\"models\":[\"anthropic/claude-haiku-5-5\"]}"),
+            Map.entry("putKnowledgeBase", "{\"name\":\"Staff\"}"),
+            Map.entry("putDocument", "{\"title\":\"FAQ\",\"content\":\"Open\",\"url\":\"https://shop.example/faq\",\"locale\":\"ja-JP\","
+                    + "\"data_class\":\"internal\",\"format\":\"text\",\"acl\":[\"public\"]}"),
+            Map.entry("patchDocument", "{\"url\":\"https://shop.example/faq\",\"locale\":\"ja-JP\",\"data_class\":\"internal\","
+                    + "\"acl\":[\"public\"]}"),
+            Map.entry("retrieve", "{\"query\":\"When do you open?\",\"knowledge_bases\":[\"default\"],\"external_user_id\":\"user-1\","
+                    + "\"groups\":[\"staff\"],\"limit\":5}"));
     /** The strings that are credentials, as operation and path. Wrong in any way, a credential reads as unknown. */
     private static final Set<String> CREDENTIALS = Set.of("createAnonymousSession: site_key");
     /** Stands in a path for every value of a map, such as each value of a session's context. */
@@ -404,6 +406,11 @@ class RequestTextTest {
             // A choice is kept once the application has placed its own key for the provider of each model it chose.
             TestApi.MODEL_KEYS.place(TestApi.OWNER, "anthropic", ModelKey.of(FakeModelKeys.anthropic(38)),
                     ModelKeysControllerTest.ATTESTATION_VERSION);
+        }
+        if (operation.operationId().equals("patchDocument")) {
+            // Only a document that is there can be changed.
+            Operation push = operations().stream().filter(other -> other.operationId().equals("putDocument")).findFirst().orElseThrow();
+            assertThat(send(push, body(push)).statusCode()).isEqualTo(202);
         }
         HttpResponse<String> response = send(operation, body(operation));
 

@@ -10,6 +10,7 @@ import aie.http.api.model.Job;
 import aie.http.api.model.KnowledgeBase;
 import aie.http.api.model.KnowledgeBaseList;
 import aie.http.api.model.Problem;
+import aie.modules.knowledge.api.Documents.Change;
 import aie.modules.knowledge.api.Documents.Content;
 import aie.modules.knowledge.api.Retrieval.Passage;
 import java.net.URI;
@@ -250,6 +251,57 @@ class KnowledgeControllerTest {
         assertThat(response.statusCode()).as(response.body()).isEqualTo(202);
         assertThat(JSON.readValue(response.body(), Document.class).getAcl())
                 .containsExactly("group:営業", "user:Jane Doe", "user:" + "😀".repeat(255));
+    }
+
+    /** Point 161: what the body leaves out stays, and null is as if left out. The text is not sent again. */
+    @Test
+    void whatIsSaidOfADocumentIsChangedWithoutItsText() throws Exception {
+        send("PUT", FAQ, "{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\"c\",\"url\":\"https://a.example/\",\"locale\":\"ja\"}");
+
+        HttpResponse<String> response = send("PATCH", FAQ,
+                "{\"acl\":[\"user:Jane Doe\",\"group:営業\",\"user:Jane Doe\"],\"data_class\":\"personal\",\"url\":null}");
+
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        assertThat(TestApi.DOCUMENTS.changed).isEqualTo(new Change(null, null, DataClass.PERSONAL, List.of("group:営業", "user:Jane Doe")));
+        assertThat(JSON.readValue(response.body(), Document.class)).returns("t", Document::getTitle)
+                .returns(URI.create("https://a.example/"), Document::getUrl).returns("ja", Document::getLocale)
+                .returns("personal", Document::getDataClass).returns(List.of("group:営業", "user:Jane Doe"), Document::getAcl)
+                .returns(1, Document::getVersion).returns("job_1", Document::getJobId);
+        assertThat(send("PATCH", FAQ, "{\"url\":\"https://b.example/\",\"locale\":\"en-us\"}").statusCode()).isEqualTo(200);
+        assertThat(TestApi.DOCUMENTS.changed).isEqualTo(new Change("https://b.example/", "en-US", null, null));
+        assertThat(TestApi.DOCUMENTS.calls).containsExactly("push ten_test/app_test default faq:1", "change ten_test/app_test default faq:1",
+                "change ten_test/app_test default faq:1");
+    }
+
+    /** A host that means to take everybody's sight of a document sends an empty acl, and is told that it has to say who. */
+    @Test
+    void aChangeThatSaysNothingOrIsWrongIsRefused() throws Exception {
+        String nothing = "the body must have at least one of acl, data_class, url and locale";
+        for (Map.Entry<String, String> wrong : Map.of("{}", nothing, "{\"acl\":null,\"url\":null}", nothing,
+                "{\"acl\":[]}", "acl must say who may see the document, in a list of 1 to 100 entries, such as [\"public\"]",
+                "{\"acl\":[\"staff\"]}", "each entry of acl must be public, or user: or group: followed by an ID of 1 to 255 characters",
+                "{\"data_class\":\"secret\"}", "data_class must be one of: public, internal, personal, sensitive",
+                "{\"url\":\"javascript:alert(1)\"}", URL_RULE,
+                "{\"acl\":[\"public\"],\"title\":\"t\"}", "title is not a field of this request").entrySet()) {
+            HttpResponse<String> response = send("PATCH", FAQ, wrong.getKey());
+
+            assertThat(response.statusCode()).as(wrong.getKey()).isEqualTo(400);
+            assertThat(JSON.readValue(response.body(), Problem.class).getDetail()).isEqualTo(wrong.getValue());
+        }
+        assertThat(TestApi.DOCUMENTS.calls).isEmpty();
+    }
+
+    @Test
+    void aDocumentThatIsNotThereIsNotChanged() throws Exception {
+        send("PUT", FAQ, "{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\"c\"}", "On-Behalf-Of", "ten_lower");
+
+        HttpResponse<String> response = send("PATCH", FAQ, "{\"acl\":[\"public\"]}");
+
+        assertThat(response.statusCode()).isEqualTo(404);
+        assertThat(JSON.readValue(response.body(), Problem.class).getCode()).isEqualTo("not_found");
+        HttpResponse<String> slip = send("PATCH", "/v1/knowledge-bases/no-such/documents/faq:1", "{\"acl\":[\"public\"]}");
+        assertThat(slip.statusCode()).isEqualTo(404);
+        assertThat(JSON.readValue(slip.body(), Problem.class).getDetail()).contains("no-such");
     }
 
     /** Point 159: the host's server says for whom it searches, and is believed. */
