@@ -58,7 +58,7 @@ class PathIdsTest {
             "putModelKey", "{\"api_key\":\"" + FakeModelKeys.anthropic(36) + "\",\"attestation_version\":\""
                     + ModelKeysControllerTest.ATTESTATION_VERSION + "\"}",
             "putModelChoice", "{\"models\":[\"anthropic/claude-haiku-5-5\"]}",
-            "putKnowledgeBase", "{\"name\":\"Staff\"}", "putDocument", "{\"title\":\"t\",\"content\":\"c\"}");
+            "putKnowledgeBase", "{\"name\":\"Staff\"}", "putDocument", "{\"title\":\"t\",\"content\":\"c\",\"acl\":[\"public\"]}");
 
     private static final TestApi.StandInKeys KEYS = new TestApi.StandInKeys();
     private static final TestApi.StandInEndUsers END_USERS = new TestApi.StandInEndUsers();

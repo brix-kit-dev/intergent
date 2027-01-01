@@ -357,16 +357,17 @@ final class TestApi {
 
         /** Every application has each, but for one whose ID begins with no. */
         @Override
-        public Result find(Owner caller, List<String> knowledgeBases, String question, int limit) {
-            calls.add(caller.tenantId() + "/" + caller.applicationId() + " " + knowledgeBases + " " + limit + " " + question);
+        public Result find(Owner caller, List<String> knowledgeBases, String externalUserId, String question, int limit) {
+            calls.add(caller.tenantId() + "/" + caller.applicationId() + " " + knowledgeBases
+                    + (externalUserId == null ? "" : " for " + externalUserId) + " " + limit + " " + question);
             return knowledgeBases.stream().filter(named -> named.startsWith("no")).findFirst()
                     .<Result>map(Result.NoKnowledgeBase::new).orElse(new Result.Found(passages));
         }
 
         @Override
-        public List<Passage> find(Owner caller, List<String> knowledgeBases, Gateway.Checked question, String before,
+        public List<Passage> find(Owner caller, List<String> knowledgeBases, String endUserId, Gateway.Checked question, String before,
                 DataClass dataClass, int limit) {
-            find(caller, knowledgeBases, question.text() + " (" + dataClass.wireName() + ")", limit);
+            find(caller, knowledgeBases, null, question.text() + " (" + dataClass.wireName() + ")", limit);
             return passages;
         }
 
@@ -904,6 +905,11 @@ final class TestApi {
         public String anonymous(Owner caller) {
             calls.add(caller.tenantId() + "/" + caller.applicationId() + " makes an anonymous end user");
             return "eu_stand" + made.incrementAndGet();
+        }
+
+        @Override
+        public Optional<String> externalId(Owner caller, String endUserId) {
+            throw new UnsupportedOperationException("Only the search asks this, and it is a stand-in too");
         }
     }
 

@@ -42,13 +42,7 @@ final class SessionRequests {
 
     /** The body as the token will carry it. {@code tokens} counts the bytes, so the limit is what the token holds. */
     static Checked check(CreateSessionRequest body, SessionTokens tokens) {
-        String externalId = body.getExternalUserId();
-        if (externalId == null || externalId.isEmpty() || externalId.codePointCount(0, externalId.length()) > MAX_EXTERNAL_ID) {
-            throw refused("external_user_id must have 1 to " + MAX_EXTERNAL_ID + " characters");
-        }
-        if (externalId.indexOf('\0') >= 0) {
-            throw refused("external_user_id cannot hold a NUL character");
-        }
+        String externalId = externalUserId(body.getExternalUserId());
         List<String> scopes = body.getScopes() == null ? List.of() : body.getScopes();
         if (scopes.size() > MAX_SCOPES) {
             throw refused("scopes may have at most " + MAX_SCOPES + " entries");
@@ -79,6 +73,20 @@ final class SessionRequests {
                 ? IdentityLevel.UNVERIFIED
                 : IdentityLevel.fromWireName(body.getIdentityLevel().getValue()).orElseThrow();
         return new Checked(externalId, level, List.copyOf(scopes), Map.copyOf(context), locale);
+    }
+
+    /**
+     * The host's ID of a user, as the contract's ExternalUserId allows it and the database can store it: without a NUL
+     * (point 37). The contract counts characters, not UTF-16 units.
+     */
+    static String externalUserId(String value) {
+        if (value == null || value.isEmpty() || value.codePointCount(0, value.length()) > MAX_EXTERNAL_ID) {
+            throw refused("external_user_id must have 1 to " + MAX_EXTERNAL_ID + " characters");
+        }
+        if (value.indexOf('\0') >= 0) {
+            throw refused("external_user_id cannot hold a NUL character");
+        }
+        return value;
     }
 
     /** The locale in standard form, or null without one. Anonymous sessions take it the same way. */

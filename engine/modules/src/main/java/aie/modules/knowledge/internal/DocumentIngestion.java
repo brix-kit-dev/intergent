@@ -23,7 +23,7 @@ public final class DocumentIngestion implements JobHandler {
     public static final String TYPE = "document_ingestion";
 
     private static final String READ = """
-            SELECT v.document_id, v.version, v.title, v.content, v.data_class, array_to_string(v.acl, ' ') AS acl, d.application_id
+            SELECT v.document_id, v.version, v.title, v.content, v.data_class, d.application_id
             FROM knowledge_document_versions v
             JOIN knowledge_documents d ON d.tenant_id = v.tenant_id AND d.document_id = v.document_id
             JOIN knowledge_bases b
@@ -44,7 +44,17 @@ public final class DocumentIngestion implements JobHandler {
     private static final String MAKE_SEARCHABLE = """
             UPDATE knowledge_documents SET searchable_version = ?, pieces = ? WHERE tenant_id = ? AND document_id = ?
             """;
-    /** Its pieces go with it. */
+    /** Who may see it, by which searches find it: each entry of its acl. What is not published has none. */
+    private static final String LET_IN = """
+            INSERT INTO knowledge_readers (tenant_id, application_id, knowledge_base_id, reader, document_id, version, data_class)
+            SELECT d.tenant_id, d.application_id, d.knowledge_base_id, a.reader, v.document_id, v.version, v.data_class
+            FROM knowledge_documents d
+            JOIN knowledge_document_versions v
+                ON v.tenant_id = d.tenant_id AND v.document_id = d.document_id AND v.version = d.searchable_version,
+                unnest(v.acl) AS a (reader)
+            WHERE d.tenant_id = ? AND d.document_id = ?
+            """;
+    /** Its pieces go with it, and so does who might see it. */
     private static final String REMOVE_BEFORE = """
             DELETE FROM knowledge_document_versions WHERE tenant_id = ? AND document_id = ? AND version < ?
             """;
@@ -91,7 +101,7 @@ public final class DocumentIngestion implements JobHandler {
         if (published == Outcome.DONE) {
             // Should this fail, the job runs again, finds the version published, and comes here once more.
             vectors.ifPresent(made -> made.startFor(tenantId, version.source().applicationId(), version.documentId(), version.number(),
-                    DataClass.fromWireName(version.source().dataClass()).orElseThrow()));
+                    version.dataClass()));
         }
         return published;
     }
@@ -111,6 +121,7 @@ public final class DocumentIngestion implements JobHandler {
                 add(tx, tenantId, version, chunks.subList(from, Math.min(chunks.size(), from + AT_ONCE)), from + 1);
             }
             tx.update(MAKE_SEARCHABLE, version.number(), chunks.size(), tenantId, version.documentId());
+            tx.update(LET_IN, tenantId, version.documentId());
             tx.update(REMOVE_BEFORE, tenantId, version.documentId(), version.number());
         }
         return Outcome.DONE;
@@ -126,11 +137,11 @@ public final class DocumentIngestion implements JobHandler {
     }
 
     /** @param source what the index is told of it */
-    private record Version(SearchPort.Version source, String text) {
+    private record Version(SearchPort.Version source, String text, DataClass dataClass) {
 
         static Version of(Row row) {
             return new Version(new SearchPort.Version(row.string("application_id"), row.string("document_id"), row.number("version"),
-                    row.string("title"), row.string("data_class"), List.of(row.string("acl").split(" "))), row.string("content"));
+                    row.string("title")), row.string("content"), DataClass.fromWireName(row.string("data_class")).orElseThrow());
         }
 
         String documentId() {

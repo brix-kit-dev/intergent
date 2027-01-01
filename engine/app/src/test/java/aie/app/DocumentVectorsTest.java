@@ -51,7 +51,7 @@ class DocumentVectorsTest {
     /** Each stored vector as the document, its version, the position and what it is made of. */
     private static final String STORED = """
             SELECT d.external_id || ' v' || k.version || ' #' || k.position || ' ' || k.space || ' ' || k.application_id || ' '
-                || k.data_class || ' ' || array_to_string(k.acl, ' ') || ' ' || k.embedding
+                || k.embedding
             FROM engine.knowledge_vectors k JOIN engine.knowledge_documents d USING (tenant_id, document_id)
             ORDER BY d.external_id, k.version, k.position
             """;
@@ -163,7 +163,7 @@ class DocumentVectorsTest {
 
         assertThat(asked).extracting(Embeddings.Request::tenantId, Embeddings.Request::applicationId, Embeddings.Request::dataClass,
                 Embeddings.Request::texts).containsExactly(tuple("ten_a", "app_a", DataClass.PUBLIC, List.of("Hours\nOpen from nine.")));
-        assertThat(stored()).containsExactly("faq:opening-hours v1 #1 " + SPACE + " app_a public public [21,1]");
+        assertThat(stored()).containsExactly("faq:opening-hours v1 #1 " + SPACE + " app_a [21,1]");
         assertThat(statuses()).containsExactly("document_ingestion succeeded", "document_vectors succeeded");
         assertThat(scheduled).isEmpty();
     }
@@ -252,8 +252,8 @@ class DocumentVectorsTest {
 
         assertThat(TestDatabase.firstColumn(DATABASE, """
                 SELECT length(document_id) || ' ' || num_nulls(pg_column_toast_chunk_id(document_id), pg_column_toast_chunk_id(space),
-                    pg_column_toast_chunk_id(acl), pg_column_toast_chunk_id(embedding)) FROM engine.knowledge_vectors
-                """)).containsExactly("30 4");
+                    pg_column_toast_chunk_id(embedding)) FROM engine.knowledge_vectors
+                """)).containsExactly("30 3");
     }
 
     @Test
@@ -293,7 +293,7 @@ class DocumentVectorsTest {
         assertThat(stored()).isEmpty();
         runNext();
 
-        assertThat(stored()).containsExactly("faq:opening-hours v2 #1 " + SPACE + " app_a public public [24,1]");
+        assertThat(stored()).containsExactly("faq:opening-hours v2 #1 " + SPACE + " app_a [24,1]");
     }
 
     /** No model reads its text any more, though a worker has yet to delete it. */
@@ -370,7 +370,7 @@ class DocumentVectorsTest {
         runNext();
         PgVectors store = new PgVectors(database);
         String document = TestDatabase.firstColumn(DATABASE, "SELECT document_id FROM engine.knowledge_documents").getFirst();
-        VectorStorePort.Version first = new VectorStorePort.Version("app_a", document, 1, "public", List.of("public"));
+        VectorStorePort.Version first = new VectorStorePort.Version("app_a", document, 1);
         store.add("ten_a", first, "test/others/3", 1, List.of(new float[] {1, 2, 3}));
 
         runNext();
@@ -384,17 +384,16 @@ class DocumentVectorsTest {
         push("Open from nine.", DataClass.PUBLIC);
         PgVectors store = new PgVectors(database);
         String document = TestDatabase.firstColumn(DATABASE, "SELECT document_id FROM engine.knowledge_documents").getFirst();
-        VectorStorePort.Version first = new VectorStorePort.Version("app_a", document, 1, "public", List.of("public", "staff"));
+        VectorStorePort.Version first = new VectorStorePort.Version("app_a", document, 1);
 
         store.add("ten_a", first, SPACE, 1, List.of(new float[] {1, 2}, new float[] {0.1f, -3.5e-5f}));
         store.add("ten_a", first, SPACE, 2, List.of(new float[] {9, 9}, new float[] {5, 6}));
 
-        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT position || ' ' || array_to_string(acl, ' ') || ' ' || round((embedding::extensions.vector::real[])[1]::numeric, 2)"
-                + " FROM engine.knowledge_vectors ORDER BY position")).containsExactly("1 public staff 1.00", "2 public staff 0.10",
-                        "3 public staff 5.00");
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT position || ' ' || round((embedding::extensions.vector::real[])[1]::numeric, 2)"
+                + " FROM engine.knowledge_vectors ORDER BY position")).containsExactly("1 1.00", "2 0.10", "3 5.00");
         assertThat(store.last("ten_a", first, SPACE)).isEqualTo(3);
         assertThat(store.last("ten_b", first, SPACE)).as("another tenant").isZero();
-        assertThatThrownBy(() -> store.add("ten_a", new VectorStorePort.Version("app_a", document, 2, "public", List.of("public")),
+        assertThatThrownBy(() -> store.add("ten_a", new VectorStorePort.Version("app_a", document, 2),
                 SPACE, 1, List.of(new float[] {1, 2}))).isInstanceOf(DatabaseException.class);
         assertThatThrownBy(() -> store.add("ten_b", first, SPACE, 1, List.of(new float[] {1, 2}))).isInstanceOf(DatabaseException.class);
     }

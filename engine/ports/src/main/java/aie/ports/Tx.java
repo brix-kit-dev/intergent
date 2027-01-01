@@ -6,7 +6,8 @@ import java.util.function.Function;
 /**
  * An open transaction. It belongs to the thread that opened it and stops working when that call ends.
  *
- * <p>SQL uses {@code ?} for each argument. Arguments may be strings, numbers, booleans and instants.
+ * <p>SQL uses {@code ?} for each argument. Arguments may be strings, numbers, booleans and instants, and lists of strings,
+ * each of which is an array of text in the database.
  */
 public interface Tx {
 

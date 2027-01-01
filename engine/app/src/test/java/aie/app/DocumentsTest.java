@@ -36,6 +36,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -183,10 +184,51 @@ class DocumentsTest {
                 new Content("tc", "c", null, null, null, List.of("public")),
                 new Content("t", "c", "https://a.example/", null, null, List.of("public")),
                 new Content("t", "c", null, "ja", null, List.of("public")),
-                new Content("t", "c", null, "ja", DataClass.PUBLIC, List.of("public")));
+                new Content("t", "c", null, "ja", DataClass.PUBLIC, List.of("public")),
+                new Content("t", "c", null, "ja", DataClass.PUBLIC, List.of("user:a user:b")),
+                new Content("t", "c", null, "ja", DataClass.PUBLIC, List.of("user:a", "user:b")),
+                new Content("t", "user:bc", null, "ja", DataClass.PUBLIC, List.of("user:a")));
 
-        assertThat(changes).extracting(change -> push(CALLER, ID, change).version()).containsExactly(1, 2, 3, 4, 5);
-        assertThat(push(CALLER, ID, new Content("t", "c", null, "ja", DataClass.PUBLIC, List.of("public"))).version()).isEqualTo(5);
+        assertThat(changes).extracting(change -> push(CALLER, ID, change).version()).containsExactly(1, 2, 3, 4, 5, 6, 7, 8);
+        assertThat(push(CALLER, ID, changes.getLast()).version()).isEqualTo(8);
+    }
+
+    /** Point 159: a host may have its list from a set, which comes in another order each night. Taking a document in costs money. */
+    @Test
+    void theSameAclInAnotherOrderIsTheSame() {
+        Document first = push(CALLER, ID, new Content("t", "c", null, null, null, List.of("user:b c", "group:a", "user:b c", "user:B C")));
+        assertThat(first.acl()).containsExactly("group:a", "user:B C", "user:b c");
+        runJobs();
+
+        Document again = push(CALLER, ID, new Content("t", "c", null, null, null, List.of("user:B C", "user:b c", "group:a")));
+
+        assertThat(again).returns(1, Document::version).returns(first.acl(), Document::acl);
+        assertThat(scheduled).isEmpty();
+    }
+
+    /** Point 159: who may see a document stands beside the version that searches find, with what else a search goes by. */
+    @Test
+    void whoMaySeeADocumentIsKeptForTheVersionThatSearchesFind() throws SQLException {
+        push(CALLER, ID, new Content("t", "c", null, null, DataClass.INTERNAL, List.of("user:b c", "group:a")));
+        assertThat(readers()).as("nobody finds it before it is in").isEmpty();
+        runJobs();
+        List<String> first = List.of("ten_a app_a default 1 internal group:a", "ten_a app_a default 1 internal user:b c");
+        assertThat(readers()).isEqualTo(first);
+
+        push(CALLER, ID, new Content("t", "c", null, null, DataClass.PUBLIC, List.of("public")));
+        assertThat(readers()).isEqualTo(first);
+        runJobs();
+        assertThat(readers()).containsExactly("ten_a app_a default 2 public public");
+
+        documents.remove(CALLER, DEFAULT, ID);
+        assertThat(readers()).isEmpty();
+    }
+
+    private static List<String> readers() throws SQLException {
+        return TestDatabase.firstColumn(DATABASE, """
+                SELECT concat_ws(' ', r.tenant_id, r.application_id, b.external_id, r.version, r.data_class, r.reader)
+                FROM engine.knowledge_readers r JOIN engine.knowledge_bases b USING (knowledge_base_id) ORDER BY 1
+                """);
     }
 
     /** A document whose job failed for good is taken in again when the host pushes it again as it was. */
@@ -346,7 +388,7 @@ class DocumentsTest {
 
     private static void assertNothingLeft() throws SQLException {
         for (String table : List.of("knowledge_documents", "knowledge_document_versions", "knowledge_chunks", "knowledge_search_terms",
-                "knowledge_vectors", "knowledge_vector_jobs")) {
+                "knowledge_vectors", "knowledge_vector_jobs", "knowledge_readers")) {
             assertThat(rows(table)).as(table).containsExactly("0");
         }
     }
@@ -590,9 +632,14 @@ class DocumentsTest {
     /** The module refuses what the web layer should have, so that no other caller of it can let such a document in. */
     @Test
     void anotherAclOrIdIsRefused() {
-        Content secret = new Content("t", "c", null, null, null, List.of("user:1"));
-
-        assertThatThrownBy(() -> documents.push(CALLER, DEFAULT, ID, secret)).isInstanceOf(IllegalArgumentException.class);
+        List<String> many = IntStream.rangeClosed(1, 101).mapToObj(n -> "user:" + n).toList();
+        for (List<String> acl : List.of(List.<String>of(), many, List.of("staff"), List.of("user:"), List.of("Public"),
+                List.of("public", "role:1"), List.of("user:" + "a".repeat(256)))) {
+            Content content = new Content("t", "c", null, null, null, acl);
+            assertThatThrownBy(() -> documents.push(CALLER, DEFAULT, ID, content)).isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThat(push(CALLER, ID, new Content("t", "c", null, null, null, many.subList(0, 100))).acl()).hasSize(100);
+        assertThat(push(CALLER, ID, new Content("t", "c", null, null, null, List.of("user:" + "😀".repeat(255)))).acl()).hasSize(1);
         for (String id : List.of("a/b", ".", "..", "")) {
             assertThatThrownBy(() -> documents.push(CALLER, DEFAULT, id, content("c"))).isInstanceOf(IllegalArgumentException.class);
         }

@@ -76,6 +76,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
@@ -1794,7 +1795,7 @@ class ApiRoleTest {
         try (ConfigurableApplicationContext worker = WorkerRole.start("--role=worker", address(), password(TestDatabase.APP_PASSWORD),
                 TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING)) {
             assertThat(modelKeys("PUT", "/v1/knowledge-bases/default/documents/hours", key,
-                    "{\"title\":\"Hours\",\"content\":\"From 10 to 19.\"}").statusCode()).isEqualTo(202);
+                    "{\"title\":\"Hours\",\"content\":\"From 10 to 19.\",\"acl\":[\"public\"]}").statusCode()).isEqualTo(202);
             await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE, vectors))
                     .containsExactly("1"));
         }
@@ -1824,7 +1825,7 @@ class ApiRoleTest {
         String tenant = provisioning.createTenant("jp1", null);
         String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "public")).key();
         String documents = "/v1/knowledge-bases/%s/documents/hours";
-        String body = "{\"title\":\"Hours\",\"content\":\"Opening hours for %s.\"}";
+        String body = "{\"title\":\"Hours\",\"content\":\"Opening hours for %s.\",\"acl\":[\"public\"]}";
 
         HttpResponse<String> made = modelKeys("PUT", "/v1/knowledge-bases/staff", key, "{\"name\":\"For staff\"}");
         assertThat(made.statusCode()).as(made.body()).isEqualTo(201);
@@ -1854,6 +1855,50 @@ class ApiRoleTest {
         assertThat(modelKeys("DELETE", "/v1/knowledge-bases/staff", key, null).statusCode()).isEqualTo(204);
         assertThat(modelKeys("GET", documents.formatted("staff"), key, null).statusCode()).isEqualTo(404);
         assertThat(postJson("/v1/retrieve", key, "{\"query\":\"opening hours\",\"knowledge_bases\":[\"staff\"]}").statusCode()).isEqualTo(404);
+    }
+
+    /**
+     * Point 159 on the real api, beside a worker: a document's acl decides what a search for a user finds and what an answer to
+     * them draws on. Whoever only says that they are that user gets what is for everyone.
+     */
+    @Test
+    void aDocumentReachesOnlyThoseItIsFor() throws Exception {
+        Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
+        String tenant = provisioning.createTenant("jp1", null);
+        String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "public")).key();
+        for (Map.Entry<String, String> document : Map.of("everyone", "public", "Jane", "user:jane", "Support", "group:support").entrySet()) {
+            HttpResponse<String> pushed = modelKeys("PUT", "/v1/knowledge-bases/default/documents/" + document.getKey(), key,
+                    "{\"title\":\"Hours\",\"content\":\"Opening hours for %s.\",\"acl\":[\"%s\"]}".formatted(document.getKey(), document.getValue()));
+            assertThat(pushed.statusCode()).as(pushed.body()).isEqualTo(202);
+        }
+        try (ConfigurableApplicationContext worker = WorkerRole.start("--role=worker", address(), password(TestDatabase.APP_PASSWORD),
+                TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING)) {
+            await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE,
+                    "SELECT count(*) FROM engine.knowledge_vectors WHERE tenant_id = '" + tenant + "'")).containsExactly("3"));
+        }
+
+        assertThat(postJson("/v1/retrieve", key, "{\"query\":\"opening hours\"}").body())
+                .contains("hours for everyone.").doesNotContain("Jane", "Support");
+        assertThat(postJson("/v1/retrieve", key, "{\"query\":\"opening hours\",\"external_user_id\":\"jane\"}").body())
+                .contains("hours for everyone.", "hours for Jane.").doesNotContain("Support");
+        assertThat(postJson("/v1/retrieve", key, "{\"query\":\"opening hours\",\"external_user_id\":\"support\"}").body())
+                .contains("hours for everyone.").doesNotContain("Jane", "Support");
+
+        String checked = sessionToken(key, "{\"external_user_id\":\"jane\",\"identity_level\":\"verified\"}");
+        String unchecked = sessionToken(key, "{\"external_user_id\":\"jane\"}");
+        assertThat(shownToTheModel(checked, "{}")).contains("hours for everyone.", "hours for Jane.").doesNotContain("Support");
+        assertThat(shownToTheModel(key, "{\"external_user_id\":\"jane\"}")).contains("hours for everyone.", "hours for Jane.")
+                .doesNotContain("Support");
+        assertThat(shownToTheModel(unchecked, "{}")).contains("hours for everyone.").doesNotContain("Jane", "Support");
+        assertThat(shownToTheModel(key, "{\"external_user_id\":\"john\"}")).contains("hours for everyone.").doesNotContain("Jane", "Support");
+    }
+
+    /** What the model gets with a question about the opening hours in a new conversation. */
+    private static String shownToTheModel(String credential, String conversation) throws Exception {
+        String id = JSON.readValue(startConversation(credential, UUID.randomUUID().toString(), conversation).body(), Conversation.class).getId();
+        HttpResponse<String> answered = sendMessage(credential, UUID.randomUUID().toString(), id, "{\"text\":\"[fake echo=turns] opening hours\"}");
+        assertThat(answered.statusCode()).as(answered.body()).isEqualTo(200);
+        return JSON.readValue(answered.body(), Message.class).getText();
     }
 
     /**

@@ -6,7 +6,6 @@ import aie.ports.VectorStorePort;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.stream.Collectors;
 
 /**
  * Keeps the vectors in PostgreSQL with pgvector, of half precision, which finds as well in half the room.
@@ -19,9 +18,9 @@ public final class PgVectors implements VectorStorePort {
 
     private static final String ADD = """
             INSERT INTO knowledge_vectors
-                (tenant_id, application_id, document_id, version, space, position, data_class, acl, embedding) VALUES
+                (tenant_id, application_id, document_id, version, space, position, embedding) VALUES
             """;
-    private static final String PIECE = "(?, ?, ?, ?, ?, ?, ?, string_to_array(?, ' '), ?::extensions.halfvec)";
+    private static final String PIECE = "(?, ?, ?, ?, ?, ?, ?::extensions.halfvec)";
     /** Two runs of one job may come together, and each has made its own of the same texts. */
     private static final String ONCE = " ON CONFLICT DO NOTHING";
     private static final String LAST = """
@@ -31,12 +30,10 @@ public final class PgVectors implements VectorStorePort {
 
     private static final String FIND = """
             SELECT document_id, version, position FROM knowledge_vectors
-            WHERE tenant_id = ? AND application_id = ? AND space = ? AND ? = ANY (acl)
-                AND data_class = ANY ((SELECT string_to_array(?, ' '))::text[])
+            WHERE tenant_id = ? AND application_id = ? AND space = ?
                 AND %s
-                AND document_id || '/' || version <> ALL ((SELECT string_to_array(?, ' '))::text[])
             ORDER BY embedding OPERATOR(extensions.<=>) (SELECT ?::extensions.halfvec), document_id, version, position LIMIT ?
-            """.formatted(PgSearch.OF_THE_BASES);
+            """.formatted(PgSearch.SEEN);
 
     private final PgDatabase database;
 
@@ -53,7 +50,7 @@ public final class PgVectors implements VectorStorePort {
         List<Object> values = new ArrayList<>();
         for (int i = 0; i < vectors.size(); i++) {
             values.addAll(List.of(tenantId, version.applicationId(), version.documentId(), version.number(), space, first + i,
-                    version.dataClass(), String.join(" ", version.acl()), text(vectors.get(i))));
+                    text(vectors.get(i))));
         }
         // They are paid for, so they are not given up at once while the database is busy.
         database.inTenantTx(tenantId, DatabasePort.UNDER_WAY,
@@ -68,13 +65,10 @@ public final class PgVectors implements VectorStorePort {
 
     @Override
     public List<Hit> find(String tenantId, Question question) {
-        String without = question.without().stream().map(which -> which.documentId() + "/" + which.version())
-                .collect(Collectors.joining(" "));
         return database.inSearchTx(tenantId, tx -> tx.query(FIND,
                 row -> new Hit(row.string("document_id"), row.number("version"), row.number("position")), tenantId,
-                question.applicationId(), question.space(), question.reader(), String.join(" ", question.dataClasses()), tenantId,
-                question.applicationId(), String.join(" ", question.knowledgeBases()), without, text(question.vector()),
-                question.limit()));
+                question.applicationId(), question.space(), tenantId, question.applicationId(), question.knowledgeBases(),
+                question.readers(), question.dataClasses(), text(question.vector()), question.limit()));
     }
 
     /** As pgvector reads it. */

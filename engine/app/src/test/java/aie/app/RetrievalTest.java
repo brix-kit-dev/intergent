@@ -20,7 +20,9 @@ import aie.core.jobs.api.Jobs;
 import aie.core.jobs.internal.DatabaseJobs;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.Applications;
+import aie.core.tenancy.api.EndUsers;
 import aie.core.tenancy.internal.DatabaseApplications;
+import aie.core.tenancy.internal.DatabaseEndUsers;
 import aie.core.trust.api.DataClass;
 import aie.modules.knowledge.api.Documents;
 import aie.modules.knowledge.api.Documents.Content;
@@ -50,7 +52,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Random;
-import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
@@ -72,6 +73,8 @@ class RetrievalTest {
     private static final Owner CALLER = new Owner("key_a", "ten_a", "app_a");
     private static final Owner SAME_TENANT = new Owner("key_a2", "ten_a", "app_a2");
     private static final Owner OTHER_TENANT = new Owner("key_b", "ten_b", "app_b");
+    /** An end user whom nobody has checked. */
+    private static final String VISITOR = "eu_visitor";
     private static final String ID = "faq:returns";
     private static final Path SHOP = Path.of("src/test/resources/shop");
 
@@ -86,6 +89,7 @@ class RetrievalTest {
     private final Documents documents = new DatabaseDocuments(database, jobs, new DatabaseApplications(database), DataClass.SENSITIVE);
     private final DocumentIngestion ingestion = new DocumentIngestion(database, index, TokenCount::of, Optional.empty());
     private final Applications applications = new DatabaseApplications(database);
+    private final EndUsers endUsers = new DatabaseEndUsers(database);
     /** By words alone, as where the region offers no vectors. */
     private final Retrieval retrieval = byWords(index, DataClass.INTERNAL);
     /** What a text means here: the vector it gets, or null for none. */
@@ -117,10 +121,10 @@ class RetrievalTest {
         }
     };
     private final PgVectors vectors = new PgVectors(database);
-    private final Retrieval byBoth = new IndexRetrieval(database, applications, index, vectors, Optional.of(embeddings), DataClass.INTERNAL);
+    private final Retrieval byBoth = new IndexRetrieval(database, applications, endUsers, index, vectors, Optional.of(embeddings), DataClass.INTERNAL);
 
     private Retrieval byWords(SearchPort index, DataClass ceiling) {
-        return new IndexRetrieval(database, applications, index, vectors, Optional.empty(), ceiling);
+        return new IndexRetrieval(database, applications, endUsers, index, vectors, Optional.empty(), ceiling);
     }
 
     @BeforeAll
@@ -155,7 +159,11 @@ class RetrievalTest {
     }
 
     private static Content content(String title, String text, DataClass dataClass) {
-        return new Content(title, text, null, null, dataClass, List.of(Documents.PUBLIC));
+        return content(title, text, dataClass, Documents.PUBLIC);
+    }
+
+    private static Content content(String title, String text, DataClass dataClass, String... acl) {
+        return new Content(title, text, null, null, dataClass, List.of(acl));
     }
 
     private Document push(Owner caller, String id, Content content) {
@@ -199,7 +207,12 @@ class RetrievalTest {
     }
 
     private static List<Passage> find(Retrieval retrieval, Owner caller, List<String> bases, String question, int limit) {
-        return ((Retrieval.Result.Found) retrieval.find(caller, bases, question, limit)).passages();
+        return findFor(null, retrieval, caller, bases, question, limit);
+    }
+
+    /** What the host's search for a user finds. */
+    private static List<Passage> findFor(String user, Retrieval retrieval, Owner caller, List<String> bases, String question, int limit) {
+        return ((Retrieval.Result.Found) retrieval.find(caller, bases, user, question, limit)).passages();
     }
 
     private static List<String> ids(Retrieval retrieval, Owner caller, String question, int limit) {
@@ -262,22 +275,109 @@ class RetrievalTest {
 
     /** What no model may read that answers, and what is not for everyone, takes no place among the passages either. */
     @Test
-    void aSearchLeavesOutWhatTheAskerMayNotHave() throws SQLException {
+    void aSearchLeavesOutWhatTheAskerMayNotHave() {
         for (int i = 0; i < 5; i++) {
             Document secret = push(CALLER, "secret-" + i, content("Returns returns", "returns returns returns", DataClass.PERSONAL));
             ingestion.run("ten_a", secret.jobId());
-            add(CALLER, "staff-" + i, "Returns returns", "returns returns staff");
+            Document staff = push(CALLER, "staff-" + i, content("Returns returns", "returns returns staff", DataClass.PUBLIC, "group:staff"));
+            ingestion.run("ten_a", staff.jobId());
         }
-        TestDatabase.asAdmin(DATABASE, """
-                UPDATE engine.knowledge_search_terms t SET acl = '{staff}' FROM engine.knowledge_documents d
-                WHERE d.document_id = t.document_id AND d.external_id LIKE 'staff-%'
-                """);
         Document internal = push(CALLER, "internal", content("Shipping", "No returns by ship.", DataClass.INTERNAL));
         ingestion.run("ten_a", internal.jobId());
 
         assertThat(find(retrieval, CALLER, "returns", 1)).extracting(Passage::externalId).containsExactly("internal");
         assertThat(find(byWords(index, DataClass.PUBLIC), CALLER, "returns", 10)).isEmpty();
         assertThat(find(byWords(index, DataClass.PERSONAL), CALLER, "returns", 10)).hasSize(6);
+    }
+
+    /**
+     * Point 159, ADR-0007 rule 1: a document is for whoever is in any entry of its acl. IDs are compared as they are, whatever
+     * signs they hold, and a group's ID is no user's.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"42", "Jane Doe", "jane doe", "a,b", "{a}", "\"a\"", "\\", "NULL", "public", "group:staff", "it's ％_", " ", "😀"})
+    void aDocumentIsFoundByWhomItsAclNames(String user) {
+        meaning = text -> new float[] {1, 0};
+        addWithVectors(CALLER, "everyone", content("Returns", "returns, for everyone", DataClass.PUBLIC), embeddings);
+        addWithVectors(CALLER, "one", content("Returns", "returns, for one user", DataClass.PUBLIC, "user:" + user), embeddings);
+        addWithVectors(CALLER, "two", content("Returns", "returns, for two users", DataClass.PUBLIC, "user:43", "user:" + user), embeddings);
+        addWithVectors(CALLER, "group", content("Returns", "returns, for a group", DataClass.PUBLIC, "group:" + user, "group:staff"), embeddings);
+
+        for (Retrieval search : List.of(retrieval, byBoth)) {
+            assertThat(findFor(user, search, CALLER, List.of(DEFAULT), "returns", 10)).extracting(Passage::externalId)
+                    .containsExactlyInAnyOrder("everyone", "one", "two");
+            assertThat(findFor("43", search, CALLER, List.of(DEFAULT), "returns", 10)).extracting(Passage::externalId)
+                    .containsExactlyInAnyOrder("everyone", "two");
+            assertThat(find(search, CALLER, "returns", 10)).as("nobody it knows").extracting(Passage::externalId).containsExactly("everyone");
+        }
+    }
+
+    /** ADR-0007 rule 4: anyone can say that they are a user whom the host has not checked. */
+    @Test
+    void onlyAUserWhomTheHostHasCheckedIsThatUser() {
+        ingestion.run("ten_a", push(CALLER, "one", content("Returns", "returns, for Jane", DataClass.PUBLIC, "user:jane")).jobId());
+        ingestion.run("ten_b", push(OTHER_TENANT, "one", content("Returns", "returns, for their Jane", DataClass.PUBLIC, "user:jane")).jobId());
+        String checked = endUsers.resolve(CALLER, "jane");
+
+        assertThat(foundBy(CALLER, checked)).containsExactly("returns, for Jane");
+        assertThat(foundBy(CALLER, endUsers.resolveUnverified(CALLER, "jane"))).isEmpty();
+        assertThat(foundBy(CALLER, endUsers.anonymous(CALLER))).isEmpty();
+        assertThat(foundBy(CALLER, endUsers.resolve(CALLER, "john"))).isEmpty();
+        assertThat(foundBy(CALLER, "jane")).as("the host's ID is not the engine's").isEmpty();
+        assertThat(foundBy(SAME_TENANT, checked)).as("another application's user").isEmpty();
+        assertThat(foundBy(OTHER_TENANT, checked)).as("another tenant's user").isEmpty();
+    }
+
+    /** What an answer to this end user would draw on. */
+    private List<String> foundBy(Owner caller, String endUserId) {
+        try {
+            return retrieval.find(caller, List.of(DEFAULT), endUserId, checked("returns"), "", DataClass.PUBLIC, 10).stream()
+                    .map(Passage::text).toList();
+        } finally {
+            MDC.remove(LogContext.DATA_CLASS);
+        }
+    }
+
+    /** A version brings its own acl. Until it is in, the one before is for those it was for. */
+    @Test
+    void aNewVersionIsForThoseItNames() {
+        add(CALLER, ID, "Returns", "returns, for everyone");
+        Document second = push(CALLER, ID, content("Returns", "returns, for Jane", DataClass.PUBLIC, "user:jane"));
+        assertThat(found(CALLER, "returns")).containsExactly("returns, for everyone");
+        assertThat(findFor("jane", retrieval, CALLER, List.of(DEFAULT), "returns", 10)).extracting(Passage::text)
+                .containsExactly("returns, for everyone");
+
+        ingestion.run("ten_a", second.jobId());
+
+        assertThat(found(CALLER, "returns")).isEmpty();
+        assertThat(findFor("jane", retrieval, CALLER, List.of(DEFAULT), "returns", 10)).extracting(Passage::text)
+                .containsExactly("returns, for Jane");
+    }
+
+    /**
+     * The text is read after the search, and by then a document may be for others, be of another class or be replaced. So its
+     * readers are asked once more, and the search goes on without what may no longer be seen.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"reader = 'user:jane'", "data_class = 'personal'", "version = r.version + 1"})
+    void whatMayNoLongerBeSeenIsNotReadThoughTheSearchFoundIt(String change) throws SQLException {
+        add(CALLER, "first", "Returns", "returns returns");
+        add(CALLER, "second", "Parcels", "returns");
+        assertThat(ids(retrieval, CALLER, "returns", 1)).containsExactly("first");
+        Between slow = new Between(index, () -> { }, () -> { });
+        slow.afterFind = () -> changeReaders(change);
+
+        assertThat(ids(byWords(slow, DataClass.INTERNAL), CALLER, "returns", 1)).containsExactly("second");
+    }
+
+    private static void changeReaders(String change) {
+        try {
+            TestDatabase.asAdmin(DATABASE, "ALTER TABLE engine.knowledge_readers DISABLE TRIGGER ALL; UPDATE engine.knowledge_readers r SET "
+                    + change + " FROM engine.knowledge_documents d WHERE d.document_id = r.document_id AND d.external_id = 'first';"
+                    + " ALTER TABLE engine.knowledge_readers ENABLE TRIGGER ALL");
+        } catch (SQLException e) {
+            throw new AssertionError(e);
+        }
     }
 
     /**
@@ -313,42 +413,6 @@ class RetrievalTest {
                 .containsExactly("new: returns");
     }
 
-    /**
-     * A version whose job stopped halfway is in the index and not published. A search leaves it out, but when its job goes on
-     * and publishes it before the next search, it takes the place of the version before, and is found.
-     */
-    @Test
-    void aVersionPublishedWhileItIsLeftOutIsFound() {
-        add(CALLER, ID, "Returns", "old: returns");
-        Document second = push(CALLER, ID, content("Returns", "new: returns returns", DataClass.PUBLIC));
-        DocumentIngestion stopped = new DocumentIngestion(database, new Between(index, () -> { }, () -> {
-            throw new IllegalStateException("stopped");
-        }), TokenCount::of, Optional.empty());
-        assertThatThrownBy(() -> stopped.run("ten_a", second.jobId())).hasMessage("stopped");
-        assertThat(found(CALLER, "returns")).containsExactly("old: returns");
-
-        List<Integer> left = new ArrayList<>();
-        SearchPort slow = new SearchPort() {
-
-            @Override
-            public void add(String tenantId, Version version, List<String> pieces) {
-                throw new UnsupportedOperationException();
-            }
-
-            @Override
-            public List<Hit> find(String tenantId, Question question) {
-                left.add(question.without().size());
-                if (left.size() == 2) {
-                    assertThat(ingestion.run("ten_a", second.jobId())).isEqualTo(JobHandler.Outcome.DONE);
-                }
-                return index.find(tenantId, question);
-            }
-        };
-        assertThat(find(byWords(slow, DataClass.INTERNAL), CALLER, "returns", 10)).extracting(Passage::text)
-                .containsExactly("new: returns returns");
-        assertThat(left).startsWith(0, 1, 0);
-    }
-
     /** The document is removed while its job cuts it: the index takes nothing in, and that is no failure of the job. */
     @Test
     void aDocumentRemovedWhileItIsCutLeavesNothingInTheIndex() throws SQLException {
@@ -368,7 +432,7 @@ class RetrievalTest {
     void aSearchGoesThroughTheKnowledgeBasesItNames() {
         KnowledgeBases bases = new DatabaseKnowledgeBases(database);
         meaning = text -> new float[] {1, 0};
-        assertThat(byBoth.find(CALLER, List.of(DEFAULT), "hours", 10)).as("before it has a row").isEqualTo(new Retrieval.Result.Found(List.of()));
+        assertThat(byBoth.find(CALLER, List.of(DEFAULT), null, "hours", 10)).as("before it has a row").isEqualTo(new Retrieval.Result.Found(List.of()));
         for (String base : List.of("staff", "blog", DEFAULT)) {
             bases.put(CALLER, base, base);
             for (int i = 0; i < 12; i++) {
@@ -386,9 +450,9 @@ class RetrievalTest {
             assertThat(find(search, CALLER, List.of("staff", "empty", "blog"), "hours", 50)).hasSize(24).extracting(Passage::knowledgeBase)
                     .containsOnly("staff", "blog");
             assertThat(find(search, CALLER, List.of("empty"), "hours", 10)).isEmpty();
-            assertThat(search.find(CALLER, List.of("staff", "stuff", "theirs"), "hours", 10))
+            assertThat(search.find(CALLER, List.of("staff", "stuff", "theirs"), null, "hours", 10))
                     .isEqualTo(new Retrieval.Result.NoKnowledgeBase("stuff"));
-            assertThat(search.find(CALLER, List.of("theirs"), "hours", 10)).isEqualTo(new Retrieval.Result.NoKnowledgeBase("theirs"));
+            assertThat(search.find(CALLER, List.of("theirs"), null, "hours", 10)).isEqualTo(new Retrieval.Result.NoKnowledgeBase("theirs"));
         }
     }
 
@@ -397,20 +461,25 @@ class RetrievalTest {
     void aQuestionToAnswerPassesByAKnowledgeBaseThatIsGone() {
         add(CALLER, "hours", "Hours", "From 10 to 19.");
         try {
-            assertThat(retrieval.find(CALLER, List.of("gone", DEFAULT), checked("hours"), "", DataClass.PUBLIC, 10))
+            assertThat(retrieval.find(CALLER, List.of("gone", DEFAULT), VISITOR, checked("hours"), "", DataClass.PUBLIC, 10))
                     .extracting(Passage::text).containsExactly("From 10 to 19.");
-            assertThat(retrieval.find(CALLER, List.of("gone"), checked("hours"), "", DataClass.PUBLIC, 10)).isEmpty();
+            assertThat(retrieval.find(CALLER, List.of("gone"), VISITOR, checked("hours"), "", DataClass.PUBLIC, 10)).isEmpty();
         } finally {
             MDC.remove(LogContext.DATA_CLASS);
         }
     }
 
-    /** Point 158-3: a knowledge base is removed between the search and the reading of what it found. */
+    /**
+     * Point 158-3: a knowledge base is removed between the search and the reading of what it found. It had more than a search
+     * looks at, and all better, so the others are searched once more.
+     */
     @Test
     void nothingIsFoundOfAKnowledgeBaseThatIsRemovedDuringTheSearch() {
         KnowledgeBases bases = new DatabaseKnowledgeBases(database);
         bases.put(CALLER, "staff", "For staff");
-        ingestion.run("ten_a", push(CALLER, "staff", ID, content("Returns", "returns, for staff", DataClass.PUBLIC)).jobId());
+        for (int i = 0; i < 51; i++) {
+            ingestion.run("ten_a", push(CALLER, "staff", ID + i, content("Returns", "returns, for staff", DataClass.PUBLIC)).jobId());
+        }
         add(CALLER, ID, "Parcels", "returns");
         assertThat(find(retrieval, CALLER, List.of("staff", DEFAULT), "returns", 1)).extracting(Passage::knowledgeBase)
                 .containsExactly("staff");
@@ -420,15 +489,16 @@ class RetrievalTest {
         assertThat(find(byWords(slow, DataClass.INTERNAL), CALLER, List.of("staff", DEFAULT), "returns", 1))
                 .extracting(Passage::knowledgeBase).containsExactly(DEFAULT);
 
-        assertThat(retrieval.find(CALLER, List.of("staff", DEFAULT), "returns", 1)).isEqualTo(new Retrieval.Result.NoKnowledgeBase("staff"));
+        assertThat(retrieval.find(CALLER, List.of("staff", DEFAULT), null, "returns", 1)).isEqualTo(new Retrieval.Result.NoKnowledgeBase("staff"));
     }
 
     /**
      * Right after many documents came, PostgreSQL has counted none of them. A search must not go through all of them for
-     * each piece then, which took half a minute for as many as these.
+     * each piece then, which took half a minute for as many as these, nor for each hit. Nor may it do so once they are counted,
+     * beside many smaller tenants.
      */
     @Test
-    void aSearchRightAfterManyDocumentsCameIsNotSlow() throws SQLException {
+    void aSearchAmongManyDocumentsIsNotSlow() throws SQLException {
         meaning = RetrievalTest::eastForHours;
         addWithVectors(CALLER, "hours", "Hours", "We are here from 10 to 19.");
         TestDatabase.asAdmin(DATABASE, """
@@ -441,23 +511,52 @@ class RetrievalTest {
                     (tenant_id, application_id, document_id, version, job_id, title, data_class, acl, content, content_hash)
                 SELECT tenant_id, application_id, 'doc_' || n, 1, 'job_' || n, 'Gifts', data_class, acl, 'We wrap them.', repeat('a', 64)
                 FROM knowledge_document_versions, generate_series(1, 9999) n;
-                INSERT INTO knowledge_search_terms
-                    (tenant_id, application_id, document_id, version, tokenizer, position, data_class, acl, terms)
-                SELECT tenant_id, application_id, 'doc_' || n, 1, tokenizer, 1, data_class, acl, 'gifts:1A wrap:2'
+                INSERT INTO knowledge_chunks (tenant_id, document_id, version, position, content)
+                SELECT tenant_id, 'doc_' || n, 1, 1, 'We wrap them.' FROM knowledge_chunks, generate_series(1, 9999) n;
+                INSERT INTO knowledge_readers
+                    (tenant_id, application_id, knowledge_base_id, reader, document_id, version, data_class)
+                SELECT tenant_id, application_id, knowledge_base_id, reader, 'doc_' || n, 1, data_class
+                FROM knowledge_readers, generate_series(1, 9999) n;
+                INSERT INTO knowledge_search_terms (tenant_id, application_id, document_id, version, tokenizer, position, terms)
+                SELECT tenant_id, application_id, 'doc_' || n, 1, tokenizer, 1, 'gifts:1A wrap:2'
                 FROM knowledge_search_terms, generate_series(1, 9999) n;
-                INSERT INTO knowledge_vectors
-                    (tenant_id, application_id, document_id, version, space, position, data_class, acl, embedding)
-                SELECT tenant_id, application_id, 'doc_' || n, 1, space, 1, data_class, acl, '[0,1]'
+                INSERT INTO knowledge_vectors (tenant_id, application_id, document_id, version, space, position, embedding)
+                SELECT tenant_id, application_id, 'doc_' || n, 1, space, 1, '[0,1]'
                 FROM knowledge_vectors, generate_series(1, 9999) n;
                 """);
+        assertSearchedInTime();
+
+        TestDatabase.asAdmin(DATABASE, """
+                SET search_path = engine, extensions;
+                SET session_replication_role = replica;
+                INSERT INTO knowledge_documents
+                    (document_id, tenant_id, application_id, knowledge_base_id, external_id, version, searchable_version, pieces)
+                SELECT document_id || '_' || n, 'ten_' || n, 'app_' || n, 'kb_' || n, external_id, 1, 1, 1
+                FROM knowledge_documents, generate_series(1, 100) n WHERE external_id LIKE 'gifts-%00';
+                INSERT INTO knowledge_document_versions
+                    (tenant_id, application_id, document_id, version, job_id, title, data_class, acl, content, content_hash)
+                SELECT 'ten_' || n, 'app_' || n, document_id || '_' || n, 1, job_id || '_' || n, title, data_class, acl, content, content_hash
+                FROM knowledge_document_versions, generate_series(1, 100) n WHERE document_id LIKE 'doc_%00';
+                INSERT INTO knowledge_readers
+                    (tenant_id, application_id, knowledge_base_id, reader, document_id, version, data_class)
+                SELECT 'ten_' || n, 'app_' || n, 'kb_' || n, reader, document_id || '_' || n, 1, data_class
+                FROM knowledge_readers, generate_series(1, 100) n WHERE document_id LIKE 'doc_%00';
+                ANALYZE;
+                """);
+        assertSearchedInTime();
+    }
+
+    /** That a search is done in 5 seconds, and gets to what it found by the primary key of each table. */
+    private void assertSearchedInTime() {
         PgDatabase impatient = new PgDatabase(new DriverManagerDataSource(DATABASE.getJdbcUrl(), "engine_app", TestDatabase.APP_PASSWORD),
                 Duration.ofSeconds(5));
-        List<String> base = TestDatabase.firstColumn(DATABASE, "SELECT knowledge_base_id FROM engine.knowledge_bases");
+        RecordingDatabase recording = new RecordingDatabase(impatient);
+        Retrieval search = new IndexRetrieval(recording, applications, endUsers, new PgSearch(impatient), new PgVectors(impatient),
+                Optional.of(embeddings), DataClass.INTERNAL);
 
-        assertThat(new PgSearch(impatient).find("ten_a", new SearchPort.Question("app_a", base, "hours", "public", List.of("public"), Set.of(), 10)))
-                .hasSize(1);
-        assertThat(new PgVectors(impatient).find("ten_a", new VectorStorePort.Question("app_a", base, space, new float[] {1, 0}, "public",
-                List.of("public"), Set.of(), 1))).hasSize(1);
+        assertThat(find(search, CALLER, "Hours", 50)).hasSize(50).first().returns("hours", Passage::externalId);
+        assertThat(recording.plan("ten_a", "AS hit").findValuesAsString("Index Name")).contains("knowledge_documents_pkey",
+                "knowledge_document_versions_pkey", "knowledge_chunks_pkey", "knowledge_readers_pkey");
     }
 
     /** A job that runs again puts the same into the index, in place of what was there. */
@@ -505,17 +604,17 @@ class RetrievalTest {
                 Duration.ofSeconds(30));
         PgSearch words = new PgSearch(fresh);
         PgVectors store = new PgVectors(fresh);
-        VectorStorePort.Version version = new VectorStorePort.Version("app_a", id, 1, "public", List.of("public"));
+        VectorStorePort.Version version = new VectorStorePort.Version("app_a", id, 1);
         try (Connection other = TestDatabase.admin(DATABASE); Statement statement = other.createStatement()) {
             other.setAutoCommit(false);
             statement.execute("LOCK TABLE " + String.join(", ", parts) + " IN ACCESS EXCLUSIVE MODE");
 
-            assertThat(words.find("ten_a", new SearchPort.Question("app_a", List.of(base), "hours", "public", List.of("public"), Set.of(), 10)))
+            assertThat(words.find("ten_a", new SearchPort.Question("app_a", List.of(base), "hours", List.of("public"), List.of("public"), 10)))
                     .containsExactly(new Hit(id, 1, 1));
-            assertThat(store.find("ten_a", new VectorStorePort.Question("app_a", List.of(base), space, new float[] {1, 0}, "public",
-                    List.of("public"), Set.of(), 10))).containsExactly(new Hit(id, 1, 1));
+            assertThat(store.find("ten_a", new VectorStorePort.Question("app_a", List.of(base), space, new float[] {1, 0},
+                    List.of("public"), List.of("public"), 10))).containsExactly(new Hit(id, 1, 1));
             assertThat(store.last("ten_a", version, space)).isEqualTo(1);
-            words.add("ten_a", new SearchPort.Version("app_a", id, 1, "Hours", "public", List.of("public")), List.of("From 9 to 18."));
+            words.add("ten_a", new SearchPort.Version("app_a", id, 1, "Hours"), List.of("From 9 to 18."));
             store.add("ten_a", version, space, 2, List.of(new float[] {1, 0}));
             assertThat(new DatabaseDocuments(fresh, jobs, applications, DataClass.SENSITIVE).remove(CALLER, DEFAULT, "hours")).isTrue();
         }
@@ -601,8 +700,9 @@ class RetrievalTest {
         meaning = RetrievalTest::eastForHours;
         addWithVectors(SAME_TENANT, "hours", "Hours", "We are here from 10 to 19.");
         push(CALLER, ID, content("Hours", "Not taken in yet.", DataClass.PUBLIC));
+        addWithVectors(CALLER, "staff", content("Hours", "For the staff from 9.", DataClass.PUBLIC, "user:jane"), embeddings);
 
-        assertThat(find(byBoth, CALLER, "too late?", 10)).isEmpty();
+        assertThat(find(byBoth, CALLER, "too late?", 10)).as("nor does one whose documents are not for who asks").isEmpty();
         assertThat(asked).isEmpty();
     }
 
@@ -662,7 +762,7 @@ class RetrievalTest {
         add(CALLER, "leaving", "Wrapping", "Wrapping paper.");
         leaving.afterFind = () -> documents.remove(CALLER, DEFAULT, "leaving");
 
-        assertThat(ids(new IndexRetrieval(database, applications, leaving, broken, Optional.of(embeddings), DataClass.INTERNAL), CALLER,
+        assertThat(ids(new IndexRetrieval(database, applications, endUsers, leaving, broken, Optional.of(embeddings), DataClass.INTERNAL), CALLER,
                 "wrapping", 10)).containsExactly("gifts");
         assertThat(searched).as("the vectors are tried once, as each try may wait").hasSize(1);
     }
@@ -691,7 +791,7 @@ class RetrievalTest {
         Gateway.Checked checked = checked("too late?");
         asked.clear();
         try {
-            assertThat(byBoth.find(CALLER, List.of(DEFAULT), checked, "", DataClass.PERSONAL, 10)).singleElement()
+            assertThat(byBoth.find(CALLER, List.of(DEFAULT), VISITOR, checked, "", DataClass.PERSONAL, 10)).singleElement()
                     .extracting(Passage::externalId, Passage::dataClass).containsExactly("hours", DataClass.PUBLIC);
 
             assertThat(asked).singleElement().satisfies(question -> {
@@ -712,7 +812,7 @@ class RetrievalTest {
 
     private static List<String> follow(Retrieval retrieval, String before, String question, int limit) {
         try {
-            return retrieval.find(CALLER, List.of(DEFAULT), checked(question), before, DataClass.PUBLIC, limit).stream()
+            return retrieval.find(CALLER, List.of(DEFAULT), VISITOR, checked(question), before, DataClass.PUBLIC, limit).stream()
                     .map(Passage::text).toList();
         } finally {
             MDC.remove(LogContext.DATA_CLASS);
@@ -780,9 +880,9 @@ class RetrievalTest {
         assertThat(find(byBoth, new Owner("key_x", "ten_a", "app_b"), "Send it back", 10)).as("another tenant's application").isEmpty();
         List<String> bases = TestDatabase.firstColumn(DATABASE, "SELECT knowledge_base_id FROM engine.knowledge_bases");
         assertThat(bases).hasSize(3);
-        assertThat(vectors.find("ten_a", new VectorStorePort.Question("app_b", bases, space, new float[] {1, 0}, Documents.PUBLIC,
-                List.of("public"), Set.of(), 10))).isEmpty();
-        assertThat(index.find("ten_a", new SearchPort.Question("app_b", bases, "returns", Documents.PUBLIC, List.of("public"), Set.of(), 10)))
+        assertThat(vectors.find("ten_a", new VectorStorePort.Question("app_b", bases, space, new float[] {1, 0}, List.of("public"),
+                List.of("public"), 10))).isEmpty();
+        assertThat(index.find("ten_a", new SearchPort.Question("app_b", bases, "returns", List.of("public"), List.of("public"), 10)))
                 .isEmpty();
 
         documents.remove(CALLER, DEFAULT, ID);
@@ -791,16 +891,12 @@ class RetrievalTest {
 
     /** What the asker may not have takes no place among the closest either. */
     @Test
-    void aSearchByMeaningLeavesOutWhatTheAskerMayNotHave() throws SQLException {
+    void aSearchByMeaningLeavesOutWhatTheAskerMayNotHave() {
         meaning = text -> text.startsWith("Shipping") ? new float[] {1, 1} : new float[] {1, 0};
         for (int i = 0; i < 5; i++) {
             addWithVectors(CALLER, "secret-" + i, content("Returns", "secret", DataClass.PERSONAL), embeddings);
-            addWithVectors(CALLER, "staff-" + i, "Returns", "staff");
+            addWithVectors(CALLER, "staff-" + i, content("Returns", "staff", DataClass.PUBLIC, "group:staff"), embeddings);
         }
-        TestDatabase.asAdmin(DATABASE, """
-                UPDATE engine.knowledge_vectors v SET acl = '{staff}' FROM engine.knowledge_documents d
-                WHERE d.document_id = v.document_id AND d.external_id LIKE 'staff-%'
-                """);
         addWithVectors(CALLER, "internal", content("Shipping", "By ship.", DataClass.INTERNAL), embeddings);
 
         assertThat(ids(byBoth, CALLER, "Send it back", 1)).containsExactly("internal");
@@ -840,7 +936,7 @@ class RetrievalTest {
             addWithVectors(CALLER, document[0], content(document[1], document[2], DataClass.PUBLIC), model);
         }
 
-        assertThat(missed(new IndexRetrieval(database, applications, index, vectors, Optional.of(model), DataClass.INTERNAL)))
+        assertThat(missed(new IndexRetrieval(database, applications, endUsers, index, vectors, Optional.of(model), DataClass.INTERNAL)))
                 .hasSizeLessThanOrEqualTo(4);
     }
 
@@ -861,7 +957,7 @@ class RetrievalTest {
                         ? model.embed(new Embeddings.Request(question.tenantId(), question.applicationId(), question.dataClass(),
                                 question.texts()))
                         : method.invoke(model, arguments));
-        Retrieval shop = new IndexRetrieval(database, applications, index, vectors, Optional.of(each), DataClass.INTERNAL);
+        Retrieval shop = new IndexRetrieval(database, applications, endUsers, index, vectors, Optional.of(each), DataClass.INTERNAL);
         List<String[]> questions = Files.readAllLines(SHOP.resolve("follow-ups.tsv")).stream().map(line -> line.split("\t")).toList();
         assertThat(questions).hasSize(44);
 

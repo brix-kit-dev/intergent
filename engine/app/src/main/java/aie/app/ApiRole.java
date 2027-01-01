@@ -198,7 +198,8 @@ class ApiRole {
                 context.registerBean(ModelOffers.class, () -> pack::offers);
                 context.registerBean(IdempotencyKeys.class, () -> new DatabaseIdempotencyKeys(database));
                 context.registerBean(LowerTenants.class, () -> new DatabaseLowerTenants(database));
-                context.registerBean(EndUsers.class, () -> new DatabaseEndUsers(database));
+                EndUsers endUsers = new DatabaseEndUsers(database);
+                context.registerBean(EndUsers.class, () -> endUsers);
                 Applications applications = new DatabaseApplications(database);
                 context.registerBean(Applications.class, () -> applications);
                 context.registerBean(SiteKeyLookup.class, () -> new DatabaseSiteKeyLookup(database));
@@ -222,8 +223,8 @@ class ApiRole {
                 context.registerBean(KnowledgeBases.class, () -> new DatabaseKnowledgeBases(database));
                 context.registerBean(Documents.class, () -> new DatabaseDocuments(database, jobs, applications, ceiling));
                 context.registerBean(PageReader.class, () -> PageText::of);
-                Retrieval retrieval = new IndexRetrieval(database, applications, new PgSearch(database), new PgVectors(database),
-                        embeddings, ceiling);
+                Retrieval retrieval = new IndexRetrieval(database, applications, endUsers, new PgSearch(database),
+                        new PgVectors(database), embeddings, ceiling);
                 context.registerBean(Retrieval.class, () -> retrieval);
                 EventSignals signals = new LocalEventSignals();
                 Messages messages = new DatabaseMessages(database, signals);

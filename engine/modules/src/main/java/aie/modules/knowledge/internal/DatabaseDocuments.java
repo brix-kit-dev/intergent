@@ -13,6 +13,8 @@ import aie.ports.Tx;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
@@ -32,7 +34,7 @@ public final class DatabaseDocuments implements Documents {
     private static final String FIND = """
             SELECT d.external_id, d.version, d.searchable_version, d.searchable_version IS NOT NULL AS ever_searchable, d.created_at,
                 d.updated_at,
-                v.job_id, v.title, v.url, v.locale, v.data_class, array_to_string(v.acl, ' ') AS acl, v.content_hash
+                v.job_id, v.title, v.url, v.locale, v.data_class, v.acl, v.content_hash
             FROM knowledge_documents d
             JOIN knowledge_document_versions v
                 ON v.tenant_id = d.tenant_id AND v.document_id = d.document_id AND v.version = d.version
@@ -84,7 +86,7 @@ public final class DatabaseDocuments implements Documents {
     private static final String ADD_VERSION = """
             INSERT INTO knowledge_document_versions
                 (tenant_id, application_id, document_id, version, job_id, title, url, locale, data_class, acl, content, content_hash)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, string_to_array(?, ' '), ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
     private static final Logger LOG = LoggerFactory.getLogger(DatabaseDocuments.class);
@@ -104,8 +106,12 @@ public final class DatabaseDocuments implements Documents {
 
     @Override
     public Pushed push(Owner caller, String knowledgeBase, String externalId, Content content) {
-        if (!EXTERNAL_ID.matcher(externalId).matches() || !content.acl().equals(List.of(PUBLIC))) {
-            throw new IllegalArgumentException("A document needs an ID of the host's and an acl of " + PUBLIC);
+        if (!EXTERNAL_ID.matcher(externalId).matches()) {
+            throw new IllegalArgumentException("A document needs an ID of the host's");
+        }
+        if (content.acl().isEmpty() || content.acl().size() > MAX_READERS
+                || !content.acl().stream().allMatch(reader -> READER.matcher(reader).matches())) {
+            throw new IllegalArgumentException("A document needs an acl of 1 to " + MAX_READERS + " entries, each " + READER);
         }
         DataClass dataClass = content.dataClass() == null ? applications.defaultDataClass(caller) : content.dataClass();
         if (dataClass.compareTo(ceiling) > 0) {
@@ -151,7 +157,7 @@ public final class DatabaseDocuments implements Documents {
             }
             tx.update(REMOVE_OVERTAKEN, documentId);
             tx.update(ADD_VERSION, caller.tenantId(), caller.applicationId(), documentId, version, jobId, content.title(), content.url(),
-                    content.locale(), dataClass.wireName(), String.join(" ", content.acl()), content.text(), hash);
+                    content.locale(), dataClass.wireName(), content.acl(), content.text(), hash);
             return Optional.of(new Written(find(tx, place).orElseThrow().document(),
                     overtaken == null || overtaken.isSearchable() ? null : overtaken.jobId()));
         });
@@ -238,8 +244,10 @@ public final class DatabaseDocuments implements Documents {
     private static String hash(Content content, DataClass dataClass) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            for (String part : new String[] {content.title(), content.url(), content.locale(), dataClass.wireName(),
-                    String.join(" ", content.acl()), content.text()}) {
+            List<String> parts = new ArrayList<>(Arrays.asList(content.title(), content.url(), content.locale(), dataClass.wireName()));
+            parts.addAll(content.acl());
+            parts.add(content.text());
+            for (String part : parts) {
                 byte[] bytes = part == null ? new byte[0] : part.getBytes(StandardCharsets.UTF_8);
                 digest.update(((part == null ? -1 : bytes.length) + ":").getBytes(StandardCharsets.UTF_8));
                 digest.update(bytes);
@@ -276,7 +284,7 @@ public final class DatabaseDocuments implements Documents {
         static Found of(String knowledgeBase, Row row) {
             return new Found(new Document(knowledgeBase, row.string("external_id"), row.string("title"), row.string("url"),
                     row.string("locale"), DataClass.fromWireName(row.string("data_class")).orElseThrow(),
-                    List.of(row.string("acl").split(" ")), Math.toIntExact(row.number("version")), searchable(row),
+                    row.strings("acl"), Math.toIntExact(row.number("version")), searchable(row),
                     row.string("job_id"), row.time("created_at"), row.time("updated_at")), row.string("content_hash"));
         }
 

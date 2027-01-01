@@ -39,6 +39,10 @@ class KnowledgeController implements KnowledgeApi {
     private static final String BASES_RULE = "knowledge_bases must be a list of 1 to " + KnowledgeBases.MOST_SEARCHED
             + " IDs of knowledge bases";
     private static final String URL_RULE = "url must be an http or https address of at most " + Documents.MAX_URL + " characters";
+    private static final String ACL_RULE = "acl must say who may see the document, in a list of 1 to " + Documents.MAX_READERS
+            + " entries, such as [\"" + Documents.PUBLIC + "\"]";
+    private static final String READER_RULE = "each entry of acl must be public, or user: or group: followed by an ID of 1 to "
+            + SessionRequests.MAX_EXTERNAL_ID + " characters";
 
     /** How many passages a search returns when it does not say. */
     private static final int PASSAGES = 10;
@@ -120,7 +124,8 @@ class KnowledgeController implements KnowledgeApi {
         if (limit < 1 || limit > Retrieval.MAX_PASSAGES) {
             throw refused("limit must be 1 to " + Retrieval.MAX_PASSAGES);
         }
-        return switch (retrieval.find(caller(), searched(body.getKnowledgeBases()), withoutNul("query", query), limit)) {
+        String user = body.getExternalUserId() == null ? null : SessionRequests.externalUserId(body.getExternalUserId());
+        return switch (retrieval.find(caller(), searched(body.getKnowledgeBases()), user, withoutNul("query", query), limit)) {
             case Retrieval.Result.NoKnowledgeBase none -> throw new ResponseStatusException(HttpStatus.NOT_FOUND,
                     noKnowledgeBase(none.externalId()));
             case Retrieval.Result.Found found -> {
@@ -226,12 +231,18 @@ class KnowledgeController implements KnowledgeApi {
         return named == null ? null : DataClass.fromWireName(named.getValue()).orElseThrow();
     }
 
-    /** The contract's acl is public alone, so a list that is there holds it once. An empty one would be for nobody. */
-    private static List<String> acl(@Nullable List<PutDocumentRequest.@Nullable AclEnum> acl) {
-        if (acl != null && !acl.equals(List.of(PutDocumentRequest.AclEnum.PUBLIC))) {
-            throw refused("acl must be [\"" + Documents.PUBLIC + "\"]");
+    /** It has no default, so that nothing is public because somebody forgot to say who may see it (ADR-0007, rule 2). */
+    private static List<String> acl(@Nullable List<@Nullable String> acl) {
+        if (acl == null || acl.isEmpty() || acl.size() > Documents.MAX_READERS) {
+            throw refused(ACL_RULE);
         }
-        return List.of(Documents.PUBLIC);
+        for (String reader : acl) {
+            if (reader == null || !Documents.READER.matcher(reader).matches()) {
+                throw refused(READER_RULE);
+            }
+            withoutNul("acl", reader);
+        }
+        return acl;
     }
 
     private static ResponseStatusException refused(String rule) {

@@ -15,7 +15,6 @@ import aie.ports.VectorStorePort;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
-import java.util.Set;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
@@ -35,13 +34,12 @@ class KnowledgeBackfillTest {
     @Container
     private static final PostgreSQLContainer DATABASE = TestDatabase.container();
 
-    /** All that the two tables have of each piece. */
+    /** All that the two tables have of each piece, but for who may see it, which is said of the document since point 159. */
     private static final String INDEX = """
-            SELECT concat_ws(' ', tenant_id, application_id, document_id, version, tokenizer, position, data_class,
-                array_to_string(acl, '+'), terms, size) FROM engine.knowledge_search_terms
+            SELECT concat_ws(' ', tenant_id, application_id, document_id, version, tokenizer, position, terms, size)
+            FROM engine.knowledge_search_terms
             UNION ALL
-            SELECT concat_ws(' ', tenant_id, application_id, document_id, version, space, position, data_class,
-                array_to_string(acl, '+'), embedding) FROM engine.knowledge_vectors
+            SELECT concat_ws(' ', tenant_id, application_id, document_id, version, space, position, embedding) FROM engine.knowledge_vectors
             ORDER BY 1
             """;
 
@@ -90,6 +88,11 @@ class KnowledgeBackfillTest {
                 FROM engine.knowledge_documents d JOIN engine.knowledge_bases b USING (tenant_id, application_id, knowledge_base_id) ORDER BY 1
                 """)).as("point 158-2: what was there is in default").containsExactly("ten_1 app_1 default faq doc_1",
                 "ten_1 app_1 default prices doc_3", "ten_2 app_2 default faq doc_2");
+        assertThat(TestDatabase.firstColumn(DATABASE, """
+                SELECT concat_ws(' ', r.tenant_id, r.application_id, b.external_id, r.reader, r.document_id, r.version, r.data_class)
+                FROM engine.knowledge_readers r JOIN engine.knowledge_bases b USING (tenant_id, application_id, knowledge_base_id) ORDER BY 1
+                """)).as("point 159: who may see what searches find").containsExactly("ten_1 app_1 default public doc_1 1 public",
+                "ten_2 app_2 default public doc_2 1 internal");
         theEngineWorksWithThem();
     }
 
@@ -103,7 +106,7 @@ class KnowledgeBackfillTest {
                 WHERE relnamespace = 'engine'::regnamespace AND relkind IN ('r', 'p') AND relname LIKE 'knowledge\\_%' AND NOT relispartition
                 ORDER BY relname
                 """)).containsExactly("knowledge_bases true 0", "knowledge_chunks true 0", "knowledge_document_versions true 0", "knowledge_documents true 0",
-                "knowledge_search_terms true 32", "knowledge_vector_jobs true 0", "knowledge_vectors true 32");
+                "knowledge_readers true 0", "knowledge_search_terms true 32", "knowledge_vector_jobs true 0", "knowledge_vectors true 32");
         PgDatabase database = new PgDatabase(new DriverManagerDataSource(DATABASE.getJdbcUrl(), "engine_app", TestDatabase.APP_PASSWORD),
                 Duration.ofSeconds(30));
         KnowledgeBases bases = new DatabaseKnowledgeBases(database);
@@ -111,9 +114,9 @@ class KnowledgeBackfillTest {
                 .containsExactly("default");
         List<String> base = TestDatabase.firstColumn(DATABASE, "SELECT knowledge_base_id FROM engine.knowledge_bases WHERE tenant_id = 'ten_1'");
         assertThat(new PgSearch(database).find("ten_1",
-                new SearchPort.Question("app_1", base, "seven", "public", List.of("public"), Set.of(), 10))).containsExactly(new Hit("doc_1", 1, 2));
+                new SearchPort.Question("app_1", base, "seven", List.of("public"), List.of("public"), 10))).containsExactly(new Hit("doc_1", 1, 2));
         assertThat(new PgVectors(database).find("ten_1", new VectorStorePort.Question("app_1", base, "test/vectors/2", new float[] {1, 0},
-                "public", List.of("public"), Set.of(), 1))).containsExactly(new Hit("doc_1", 1, 1));
+                List.of("public"), List.of("public"), 1))).containsExactly(new Hit("doc_1", 1, 1));
 
         database.inTenantTx("ten_1", tx -> tx.update("DELETE FROM knowledge_documents WHERE document_id = 'doc_1'"));
         assertThat(TestDatabase.firstColumn(DATABASE, INDEX)).hasSize(2).allMatch(row -> row.startsWith("ten_2 app_2 doc_2 1 "));

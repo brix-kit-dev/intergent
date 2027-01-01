@@ -124,15 +124,17 @@ class TenantIsolationTest {
                     INSERT INTO knowledge_chunks (tenant_id, document_id, version, position, content)
                     VALUES ('{tenant}', 'doc_{tenant}', 1, 1, 'Open')
                     """),
+            Sample.appendOnly("knowledge_readers", """
+                    INSERT INTO knowledge_readers (tenant_id, application_id, knowledge_base_id, reader, document_id, version, data_class)
+                    VALUES ('{tenant}', 'app_{tenant}', 'kb_{tenant}', 'public', 'doc_{tenant}', 1, 'public')
+                    """),
             Sample.removable("knowledge_search_terms", """
-                    INSERT INTO knowledge_search_terms (tenant_id, document_id, version, position, application_id, data_class, acl,
-                        tokenizer, terms)
-                    VALUES ('{tenant}', 'doc_{tenant}', 1, 1, 'app_{tenant}', 'internal', '{public}', 'cjk-bigrams-1', 'open:1')
+                    INSERT INTO knowledge_search_terms (tenant_id, document_id, version, position, application_id, tokenizer, terms)
+                    VALUES ('{tenant}', 'doc_{tenant}', 1, 1, 'app_{tenant}', 'cjk-bigrams-1', 'open:1')
                     """),
             Sample.appendOnly("knowledge_vectors", """
-                    INSERT INTO knowledge_vectors (tenant_id, document_id, version, space, position, application_id, data_class, acl,
-                        embedding)
-                    VALUES ('{tenant}', 'doc_{tenant}', 1, 'fake/embedding/2', 1, 'app_{tenant}', 'internal', '{public}', '[1,0]')
+                    INSERT INTO knowledge_vectors (tenant_id, document_id, version, space, position, application_id, embedding)
+                    VALUES ('{tenant}', 'doc_{tenant}', 1, 'fake/embedding/2', 1, 'app_{tenant}', '[1,0]')
                     """),
             Sample.appendOnly("knowledge_vector_jobs", """
                     INSERT INTO knowledge_vector_jobs (tenant_id, document_id, version, job_id)

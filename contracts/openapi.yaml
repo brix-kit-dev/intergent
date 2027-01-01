@@ -974,9 +974,11 @@ paths:
       operationId: putDocument
       summary: Push a document for answers to draw on, or push it again in place of the one before.
       description: |
-        Any part of a document in `default` may appear in an answer to any visitor, so push there only what everyone may
-        read. `data_class` says which models may read it, and keeps none of its text from visitors, with one exception: the
-        telephone numbers and the email addresses of a document that is not `public` are masked.
+        Any part of a document in `default` may appear in an answer to anyone whom its `acl` lets in, and in no answer to
+        anyone else. To change who may see it, push it again: until that version is in, the one before stays as it was, `acl`
+        included. `data_class` says which models may read the document, and keeps none of its text from those whom `acl` lets
+        in, with one exception: the telephone numbers and the email addresses of a document that is not `public` are masked.
+        What somebody was told while they were let in stays in that conversation, which may come back to it.
 
         The knowledge base must be there already, or the document is `not_found` and nothing is kept. An identifier is of its
         knowledge base: in another one it names another document.
@@ -1094,14 +1096,15 @@ paths:
       operationId: retrieve
       summary: Search the documents, for what they say on a question.
       description: |
-        Returns the passages that fit the question best, as an answer to a visitor would draw on them: of what everyone may
-        see, and of data that a model which answers may read. It goes through the documents of the knowledge bases that it
-        names, or of `default` alone. One that is not there is `not_found`, and `detail` names it.
+        Returns the passages that fit the question best, as an answer to the user whom `external_user_id` names would draw on
+        them: of documents whose `acl` lets this user in, or everyone when it names nobody, and of data that a model which
+        answers may read. It goes through the documents of the knowledge bases that it names, or of `default` alone. One that
+        is not there is `not_found`, and `detail` names it.
 
         It searches by what the question means and by its words. What comes closest in meaning is among the passages, however
         little it has to do with the question, so a passage is no sign that the documents hold an answer. When the meaning cannot
         be used, as when the tenant's budget is spent or the question holds personal data, only the words are searched, and
-        then finding nothing is an empty list. So is a search of knowledge bases without documents.
+        then finding nothing is an empty list. So is a search of knowledge bases without a document that the user may see.
 
         Of a long question 64 words count in the search by words, or as many pairs of characters where a language has no
         spaces, so ask in a sentence or two.
@@ -2206,16 +2209,16 @@ components:
 
     PutDocumentRequest:
       type: object
-      required: [title, content]
+      required: [title, content, acl]
       properties:
         title:
           type: string
-          description: What people know the document by. A citation shows it.
+          description: What people know the document by, not spaces alone. A citation shows it.
           minLength: 1
           maxLength: 300
         content:
           type: string
-          description: The whole document, in the format that `format` names. The request may be at most 1 MiB.
+          description: The whole document, not spaces alone, in the format that `format` names. The request may be at most 1 MiB.
           minLength: 1
         format:
           type: string
@@ -2241,12 +2244,20 @@ components:
           enum: [public, internal, personal, sensitive]
         acl:
           type: array
-          description: Who may see the document. For now it holds `public` alone, and so it does without this field.
+          description: |
+            Who may see the document: whoever is in any of these entries. `public` is anyone on the internet, `user:` with the
+            user's `external_user_id` behind it is that user, once the host has verified who they are, and `group:` with the
+            host's identifier of a group is everyone in it. Nobody is in a group yet.
+
+            There is no default, so that nothing becomes public because somebody forgot this field. Identifiers are compared
+            exactly as sent. Neither the order nor an entry that is there twice makes a difference, and they come back sorted,
+            each once.
           minItems: 1
-          maxItems: 1
+          maxItems: 100
           items:
             type: string
-            enum: [public]
+            maxLength: 261
+            pattern: "^(public|(user|group):[\\s\\S]{1,255})$"
 
     Document:
       type: object
@@ -2296,7 +2307,7 @@ components:
       properties:
         query:
           type: string
-          description: The question, in the visitor's words.
+          description: The question, in the visitor's words, not spaces alone.
           minLength: 1
           maxLength: 2000
         knowledge_bases:
@@ -2306,6 +2317,12 @@ components:
           maxItems: 10
           items:
             $ref: "#/components/schemas/ExternalKnowledgeBaseId"
+        external_user_id:
+          allOf:
+            - $ref: "#/components/schemas/ExternalUserId"
+          description: |
+            The user to search for, whom the host has verified (see CreateSessionRequest). Without it, only what everyone may
+            see is found.
         limit:
           type: integer
           description: How many passages to return at most.

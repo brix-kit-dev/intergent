@@ -28,7 +28,7 @@ public final class DocumentVectors implements JobHandler {
     private static final Logger LOG = LoggerFactory.getLogger(DocumentVectors.class);
 
     private static final String READ = """
-            SELECT v.document_id, v.version, v.title, v.data_class, array_to_string(v.acl, ' ') AS acl, d.application_id
+            SELECT v.document_id, v.version, v.title, v.data_class, d.application_id
             FROM knowledge_vector_jobs j
             JOIN knowledge_documents d
                 ON d.tenant_id = j.tenant_id AND d.document_id = j.document_id AND d.searchable_version = j.version
@@ -102,7 +102,8 @@ public final class DocumentVectors implements JobHandler {
             return Outcome.DONE;
         }
         if (version.dataClass().compareTo(embeddings.ceiling()) > 0) {
-            LOG.warn("Document {} gets no vectors now: the model takes nothing of the class {}", of.documentId(), of.dataClass());
+            LOG.warn("Document {} gets no vectors now: the model takes nothing of the class {}", of.documentId(),
+                    version.dataClass().wireName());
             return Outcome.LATER;
         }
         // A piece alone often does not say what it is about, such as the hours of which shop.
@@ -138,8 +139,7 @@ public final class DocumentVectors implements JobHandler {
 
         static Version of(Row row) {
             return new Version(new VectorStorePort.Version(row.string("application_id"), row.string("document_id"),
-                    row.number("version"), row.string("data_class"), List.of(row.string("acl").split(" "))), row.string("title"),
-                    DataClass.fromWireName(row.string("data_class")).orElseThrow());
+                    row.number("version")), row.string("title"), DataClass.fromWireName(row.string("data_class")).orElseThrow());
         }
     }
 }

@@ -235,6 +235,20 @@ class EndUsersTest {
         assertThat(allRows()).hasSize(2);
     }
 
+    /** Point 159, ADR-0007 rule 4: only of one whom the host has checked is it known who they are. */
+    @Test
+    void theHostsIdIsToldOfWhomItHasChecked() {
+        Owner caller = newApplication();
+        String checked = endUsers.resolve(caller, "User 42");
+
+        assertThat(endUsers.externalId(caller, checked)).contains("User 42");
+        assertThat(endUsers.externalId(caller, endUsers.resolveUnverified(caller, "User 42"))).isEmpty();
+        assertThat(endUsers.externalId(caller, endUsers.anonymous(caller))).isEmpty();
+        assertThat(endUsers.externalId(caller, "eu_gone")).isEmpty();
+        assertThat(endUsers.externalId(anotherApplicationOf(caller), checked)).isEmpty();
+        assertThat(endUsers.externalId(newApplication(), checked)).isEmpty();
+    }
+
     /** The database takes no row that is both, so nothing can turn an unchecked user into the checked one. */
     @Test
     void aRowIsNeverBothTheCheckedUserAndTheUncheckedOne() {

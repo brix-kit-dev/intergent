@@ -20,8 +20,13 @@ public interface Documents {
     Pattern EXTERNAL_ID = Pattern.compile("(?!\\.{1,2}$)[A-Za-z0-9._:-]{1,200}");
     int MAX_TITLE = 300;
     int MAX_URL = 2048;
-    /** Whoever asks, a visitor without an account included. An acl holds nothing else yet. */
+    /** In an acl: whoever asks, a visitor without an account included. */
     String PUBLIC = "public";
+    /** In an acl, before the host's ID of a user: that user alone, once the host has checked who it is. */
+    String USER = "user:";
+    /** What an acl may hold (ADR-0007, rule 1). IDs are compared as they are, so they may hold anything, spaces too. */
+    Pattern READER = Pattern.compile("public|(user|group):[\\s\\S]{1,255}");
+    int MAX_READERS = 100;
 
     /** How many pieces the documents of one application have at most (ADR-0006), as a search looks at every one of them. */
     int MAX_PIECES = 10_000;
@@ -49,12 +54,13 @@ public interface Documents {
      * @param url where people read it, or null
      * @param locale its language as a tag in standard form, or null
      * @param dataClass which models may read it (blueprint 7.3), or null for the application's default
-     * @param acl who may see it, now {@link #PUBLIC} alone
+     * @param acl who may see it: 1 to {@link #MAX_READERS} of what {@link #READER} allows, any of whom is let in. It is kept
+     *     in one order and without repeats, so that the same list in another order is the same push.
      */
     record Content(String title, String text, String url, String locale, DataClass dataClass, List<String> acl) {
 
         public Content {
-            acl = List.copyOf(acl);
+            acl = acl.stream().distinct().sorted().toList();
         }
     }
 

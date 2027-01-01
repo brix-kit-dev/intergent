@@ -102,7 +102,7 @@ class KnowledgeControllerTest {
     @Test
     void ofAPageItsTextIsKept() throws Exception {
         HttpResponse<String> response = send("PUT", FAQ, """
-                {"title":"営業時間","format":"html","content":"<nav>メニュー</nav><main><h1>営業時間</h1><p>10時から<b>19時</b>です。</p><script>a()</script></main>"}
+                {"title":"営業時間","acl":["public"],"format":"html","content":"<nav>メニュー</nav><main><h1>営業時間</h1><p>10時から<b>19時</b>です。</p><script>a()</script></main>"}
                 """);
 
         assertThat(response.statusCode()).as(response.body()).isEqualTo(202);
@@ -114,7 +114,7 @@ class KnowledgeControllerTest {
     @ValueSource(strings = {"", ",\"format\":\"text\"", ",\"format\":\"markdown\"", ",\"format\":null"})
     void textAndMarkdownAreKeptAsTheyCame(String format) throws Exception {
         HttpResponse<String> response = send("PUT", FAQ, """
-                {"title":"Tags","content":"## Bold\\n<b>x</b> &amp; <!-- so -->"%s}""".formatted(format));
+                {"title":"Tags","acl":["public"],"content":"## Bold\\n<b>x</b> &amp; <!-- so -->"%s}""".formatted(format));
 
         assertThat(response.statusCode()).as(response.body()).isEqualTo(202);
         assertThat(TestApi.DOCUMENTS.pushed.text()).isEqualTo("## Bold\n<b>x</b> &amp; <!-- so -->");
@@ -154,11 +154,11 @@ class KnowledgeControllerTest {
         assertThat(TestApi.DOCUMENTS.calls).containsExactly("push ten_test/app_test default faq:1", "find ten_test/app_test default faq:1");
     }
 
-    /** What a host may leave out: without an acl it is public, and the application's default class is for the module to find. */
+    /** What a host may leave out. The application's default class is for the module to find. */
     @ParameterizedTest
-    @ValueSource(strings = {"{\"title\":\"t\",\"content\":\"c\"}",
-            "{\"title\":\"t\",\"content\":\"c\",\"url\":null,\"locale\":null,\"data_class\":null,\"acl\":null}"})
-    void aTitleAndAContentAreEnough(String body) throws Exception {
+    @ValueSource(strings = {"{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\"c\"}",
+            "{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\"c\",\"url\":null,\"locale\":null,\"data_class\":null}"})
+    void aTitleAContentAndWhoMaySeeItAreEnough(String body) throws Exception {
         HttpResponse<String> response = send("PUT", FAQ, body);
 
         assertThat(response.statusCode()).as(response.body()).isEqualTo(202);
@@ -168,7 +168,7 @@ class KnowledgeControllerTest {
 
     @Test
     void aLowerTenantsDocumentsAreItsOwn() throws Exception {
-        send("PUT", FAQ, "{\"title\":\"t\",\"content\":\"c\"}", "On-Behalf-Of", "ten_lower");
+        send("PUT", FAQ, "{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\"c\"}", "On-Behalf-Of", "ten_lower");
 
         assertThat(TestApi.DOCUMENTS.calls).containsExactly("push ten_lower/app_lowertest default faq:1");
         assertThat(send("GET", FAQ, null).statusCode()).isEqualTo(404);
@@ -176,7 +176,7 @@ class KnowledgeControllerTest {
 
     @Test
     void aDocumentIsRemovedOnce() throws Exception {
-        send("PUT", FAQ, "{\"title\":\"t\",\"content\":\"c\"}");
+        send("PUT", FAQ, "{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\"c\"}");
 
         HttpResponse<String> removed = send("DELETE", FAQ, null);
 
@@ -193,7 +193,7 @@ class KnowledgeControllerTest {
     void aClassAboveTheModelsIsRefused() throws Exception {
         TestApi.DOCUMENTS.ceiling = DataClass.INTERNAL;
 
-        HttpResponse<String> response = send("PUT", FAQ, "{\"title\":\"t\",\"content\":\"c\",\"data_class\":\"personal\"}");
+        HttpResponse<String> response = send("PUT", FAQ, "{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\"c\",\"data_class\":\"personal\"}");
 
         assertThat(response.statusCode()).isEqualTo(422);
         assertThat(JSON.readValue(response.body(), Problem.class)).returns("no_eligible_model", Problem::getCode)
@@ -204,7 +204,7 @@ class KnowledgeControllerTest {
     void aDocumentTooMuchForTheApplicationIsRefused() throws Exception {
         TestApi.DOCUMENTS.full = true;
 
-        HttpResponse<String> response = send("PUT", FAQ, "{\"title\":\"t\",\"content\":\"c\"}");
+        HttpResponse<String> response = send("PUT", FAQ, "{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\"c\"}");
 
         assertThat(response.statusCode()).isEqualTo(422);
         assertThat(JSON.readValue(response.body(), Problem.class)).returns("knowledge_limit_exceeded", Problem::getCode)
@@ -218,18 +218,52 @@ class KnowledgeControllerTest {
         refused("{\"title\":\" \",\"content\":\"c\"}", TITLE_RULE);
         refused("{\"title\":\"" + "😀".repeat(301) + "\",\"content\":\"c\"}", TITLE_RULE);
         refused("{\"title\":\"t\"}", CONTENT_RULE);
-        refused("{\"title\":\"t\",\"content\":\" \\n\\u3000\"}", CONTENT_RULE);
+        refused("{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\" \\n\\u3000\"}", CONTENT_RULE);
         refused("{\"title\":\"t\\u0000\",\"content\":\"c\"}", "title cannot hold a NUL character");
-        refused("{\"title\":\"t\",\"content\":\"c\\u0000\"}", "content cannot hold a NUL character");
-        refused("{\"title\":\"t\",\"content\":\"c\",\"locale\":\"nihongo!\"}",
+        refused("{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\"c\\u0000\"}", "content cannot hold a NUL character");
+        refused("{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\"c\",\"locale\":\"nihongo!\"}",
                 "locale must be a BCP 47 language tag of at most 35 characters, such as ja-JP");
-        refused("{\"title\":\"t\",\"content\":\"c\",\"acl\":[\"user:1\"]}", "acl[0] must be one of: public");
-        refused("{\"title\":\"t\",\"content\":\"c\",\"acl\":[]}", "acl must be [\"public\"]");
-        refused("{\"title\":\"t\",\"content\":\"c\",\"acl\":[\"public\",\"public\"]}", "acl must be [\"public\"]");
-        refused("{\"title\":\"t\",\"content\":\"c\",\"acl\":[null]}", "acl must be [\"public\"]");
-        refused("{\"title\":\"t\",\"content\":\"c\",\"data_class\":\"secret\"}",
+        refused("{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\"c\",\"data_class\":\"secret\"}",
                 "data_class must be one of: public, internal, personal, sensitive");
-        refused("{\"title\":\"t\",\"content\":\"c\",\"version\":2}", "version is not a field of this request");
+        refused("{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\"c\",\"version\":2}", "version is not a field of this request");
+    }
+
+    /** Point 159, ADR-0007 rules 1 and 2: nothing is public because somebody forgot to say who may see it. */
+    @Test
+    void aDocumentSaysWhoMaySeeIt() throws Exception {
+        String rule = "acl must say who may see the document, in a list of 1 to 100 entries, such as [\"public\"]";
+        String body = "{\"title\":\"t\",\"content\":\"c\"%s}";
+        refused(body.formatted(""), rule);
+        refused(body.formatted(",\"acl\":null"), rule);
+        refused(body.formatted(",\"acl\":[]"), rule);
+        refused(body.formatted(",\"acl\":[" + "\"public\",".repeat(100) + "\"public\"]"), rule);
+        for (String entry : List.of("null", "\"\"", "\"Public\"", "\"staff\"", "\"user:\"", "\"group:\"", "\"role:1\"", "\" public\"",
+                "\"public\\n\"", "\"user:" + "😀".repeat(256) + "\"")) {
+            refused(body.formatted(",\"acl\":[\"public\"," + entry + "]"),
+                    "each entry of acl must be public, or user: or group: followed by an ID of 1 to 255 characters");
+        }
+
+        HttpResponse<String> response = send("PUT", FAQ, body.formatted(
+                ",\"acl\":[\"user:Jane Doe\",\"group:営業\",\"user:" + "😀".repeat(255) + "\",\"group:営業\"]"));
+
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(202);
+        assertThat(JSON.readValue(response.body(), Document.class).getAcl())
+                .containsExactly("group:営業", "user:Jane Doe", "user:" + "😀".repeat(255));
+    }
+
+    /** Point 159: the host's server says for whom it searches, and is believed. */
+    @Test
+    void aSearchNamesTheUserItIsFor() throws Exception {
+        assertThat(send("POST", "/v1/retrieve", "{\"query\":\"q\",\"external_user_id\":\"Jane Doe\"}").statusCode()).isEqualTo(200);
+        assertThat(send("POST", "/v1/retrieve", "{\"query\":\"q\",\"external_user_id\":null}").statusCode()).isEqualTo(200);
+        assertThat(TestApi.RETRIEVAL.calls).containsExactly("ten_test/app_test [default] for Jane Doe 10 q", "ten_test/app_test [default] 10 q");
+
+        for (String id : List.of("", "a".repeat(256))) {
+            HttpResponse<String> refused = send("POST", "/v1/retrieve", "{\"query\":\"q\",\"external_user_id\":\"" + id + "\"}");
+            assertThat(refused.statusCode()).isEqualTo(400);
+            assertThat(JSON.readValue(refused.body(), Problem.class).getDetail()).isEqualTo("external_user_id must have 1 to 255 characters");
+        }
+        assertThat(TestApi.RETRIEVAL.calls).hasSize(2);
     }
 
     /** A citation shows the address as a link in a visitor's browser, so nothing but a web page's may come in. */
@@ -237,15 +271,15 @@ class KnowledgeControllerTest {
     @ValueSource(strings = {"javascript:alert(1)", "data:text/html,x", "//shop.example/a", "/a", "ftp://shop.example/a", "https:/a",
             "https:a", "", "https://shop.example/a b", "https://shop.example/a\\u0000"})
     void anAddressThatIsNoWebPageIsRefused(String url) throws Exception {
-        refused("{\"title\":\"t\",\"content\":\"c\",\"url\":\"" + url + "\"}", URL_RULE);
+        refused("{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\"c\",\"url\":\"" + url + "\"}", URL_RULE);
     }
 
     @Test
     void anAddressHasALongestLengthAndMayBeJapanese() throws Exception {
-        refused("{\"title\":\"t\",\"content\":\"c\",\"url\":\"https://shop.example/" + "a".repeat(2_028) + "\"}", URL_RULE);
-        assertThat(send("PUT", FAQ, "{\"title\":\"t\",\"content\":\"c\",\"url\":\"https://shop.example/" + "a".repeat(2_027) + "\"}")
+        refused("{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\"c\",\"url\":\"https://shop.example/" + "a".repeat(2_028) + "\"}", URL_RULE);
+        assertThat(send("PUT", FAQ, "{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\"c\",\"url\":\"https://shop.example/" + "a".repeat(2_027) + "\"}")
                 .statusCode()).isEqualTo(202);
-        assertThat(send("PUT", FAQ, "{\"title\":\"t\",\"content\":\"c\",\"url\":\"https://みなと.example/営業時間\"}").statusCode())
+        assertThat(send("PUT", FAQ, "{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\"c\",\"url\":\"https://みなと.example/営業時間\"}").statusCode())
                 .isEqualTo(202);
     }
 
@@ -257,7 +291,7 @@ class KnowledgeControllerTest {
     void manyLongDocumentsAtOnceFindNoRoom() throws Exception {
         CountDownLatch written = new CountDownLatch(1);
         TestApi.DOCUMENTS.wait = written;
-        String body = "{\"title\":\"t\",\"content\":\"" + "a".repeat(1_000_000) + "\"}";
+        String body = "{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\"" + "a".repeat(1_000_000) + "\"}";
         try (ExecutorService hosts = Executors.newVirtualThreadPerTaskExecutor()) {
             List<Future<HttpResponse<String>>> held = new ArrayList<>();
             for (int host = 0; host < 4; host++) {
@@ -268,7 +302,7 @@ class KnowledgeControllerTest {
             HttpResponse<String> refused = send("PUT", FAQ, body);
             assertThat(refused.statusCode()).as(refused.body()).isEqualTo(429);
             assertThat(refused.headers().firstValue("Retry-After")).contains("1");
-            assertThat(send("PUT", FAQ, "{\"title\":\"t\",\"content\":\"short\"}").statusCode()).isEqualTo(202);
+            assertThat(send("PUT", FAQ, "{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\"short\"}").statusCode()).isEqualTo(202);
 
             written.countDown();
             for (Future<HttpResponse<String>> each : held) {
@@ -328,7 +362,7 @@ class KnowledgeControllerTest {
     void aSlipInTheNameOfAKnowledgeBaseIsTold() throws Exception {
         String slip = "/v1/knowledge-bases/nobody/documents/faq:1";
 
-        HttpResponse<String> pushed = send("PUT", slip, "{\"title\":\"t\",\"content\":\"c\"}");
+        HttpResponse<String> pushed = send("PUT", slip, "{\"title\":\"t\",\"content\":\"c\",\"acl\":[\"public\"]}");
 
         assertThat(pushed.statusCode()).isEqualTo(404);
         assertThat(JSON.readValue(pushed.body(), Problem.class)).returns("not_found", Problem::getCode)
@@ -443,7 +477,7 @@ class KnowledgeControllerTest {
     @ParameterizedTest
     @ValueSource(strings = {"a%2Fb", "a/b", "..", ".", "%2E%2E"})
     void anIdThatIsAnotherPathReachesNothing(String id) throws Exception {
-        String body = "{\"title\":\"t\",\"content\":\"c\"}";
+        String body = "{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\"c\"}";
         assertThat(send("PUT", "/v1/knowledge-bases/default/documents/" + id, body).statusCode()).isBetween(400, 405);
         assertThat(send("PUT", "/v1/knowledge-bases/" + id + "/documents/faq:1", body).statusCode()).isBetween(400, 405);
         assertThat(send("PUT", "/v1/knowledge-bases/" + id, "{\"name\":\"n\"}").statusCode()).isBetween(400, 405);

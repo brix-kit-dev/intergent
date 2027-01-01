@@ -166,7 +166,8 @@ final class EvalRunner implements AutoCloseable {
                                     .newBuilder(address.resolve("v1/knowledge-bases/default/documents/" + id)).timeout(WAIT)
                                     .header("Authorization", "Bearer " + shop).header("Content-Type", "application/json")
                                     .PUT(BodyPublishers.ofString(JSON.writeValueAsString(Map.of("title", parts[0].replaceFirst("^# ", ""),
-                                            "content", parts[1], "format", "markdown")))).build(), HttpResponse.BodyHandlers.ofString());
+                                            "content", parts[1], "format", "markdown", "acl", List.of("public")))))
+                                    .build(), HttpResponse.BodyHandlers.ofString());
                             if (pushed.statusCode() != 202) {
                                 throw new IllegalStateException(file + " was not taken: " + pushed.statusCode() + " " + pushed.body());
                             }

@@ -1,9 +1,7 @@
 package aie.ports;
 
 import aie.ports.SearchPort.Hit;
-import aie.ports.SearchPort.Which;
 import java.util.List;
-import java.util.Set;
 
 /**
  * Keeps the vectors of the pieces of documents, by which a search finds what means the same in other words (blueprint
@@ -11,7 +9,7 @@ import java.util.Set;
  * 8.8).
  *
  * <p>It takes part in no transaction, as {@link SearchPort} says of itself, has the vectors of a version for as long as the
- * version is kept, and looks up which knowledge base a document is in.
+ * version is kept, and looks up who may see it.
  */
 public interface VectorStorePort {
 
@@ -41,31 +39,21 @@ public interface VectorStorePort {
      *
      * @param knowledgeBases the engine's IDs of those whose documents are searched
      * @param space the space of the question's vector, the only one that is searched
-     * @param reader who asks, as an acl names them
+     * @param readers who asks: every entry of an acl that lets them in
      * @param dataClasses the names of the data classes to search
-     * @param without the versions to leave out, as the caller knows that they are not published
      * @param limit how many hits at most
      */
-    record Question(String applicationId, List<String> knowledgeBases, String space, float[] vector, String reader,
-            List<String> dataClasses, Set<Which> without, int limit) {
+    record Question(String applicationId, List<String> knowledgeBases, String space, float[] vector, List<String> readers,
+            List<String> dataClasses, int limit) {
 
         public Question {
             knowledgeBases = List.copyOf(knowledgeBases);
+            readers = List.copyOf(readers);
             dataClasses = List.copyOf(dataClasses);
-            without = Set.copyOf(without);
         }
     }
 
-    /**
-     * A version of a document.
-     *
-     * @param dataClass the name of its data class
-     * @param acl who may see it, of whom each is one word
-     */
-    record Version(String applicationId, String documentId, long number, String dataClass, List<String> acl) {
-
-        public Version {
-            acl = List.copyOf(acl);
-        }
+    /** A version of a document. */
+    record Version(String applicationId, String documentId, long number) {
     }
 }

@@ -5,6 +5,7 @@ import aie.core.gateway.api.Embeddings;
 import aie.core.gateway.api.Gateway;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.Applications;
+import aie.core.tenancy.api.EndUsers;
 import aie.core.trust.api.DataClass;
 import aie.modules.knowledge.api.Documents;
 import aie.modules.knowledge.api.KnowledgeBases;
@@ -14,20 +15,15 @@ import aie.ports.DatabasePort;
 import aie.ports.Row;
 import aie.ports.SearchPort;
 import aie.ports.SearchPort.Hit;
-import aie.ports.SearchPort.Which;
-import aie.ports.Tx;
 import aie.ports.VectorStorePort;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
-import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -37,51 +33,52 @@ import org.slf4j.MDC;
  * merged by the places they take. A question without a vector, as while the model is down or the tenant's budget is spent, is
  * searched for by its words, and so is a document that has no vectors yet (ADR-0006).
  *
- * <p>Neither index takes part in a transaction, so what they find is looked up in the
- * documents, and only what is of the version that is searchable now is returned: nothing of a removed document, nor of one
- * version beside another. What is not searchable is left out of the next search, however many pieces it has in the index.
+ * <p>A search goes through what the one who asks may see, and through nothing else: the documents of the named knowledge bases
+ * whose acl lets them in, of a class that a model may read (ADR-0007, rules 1 and 4). Neither index takes part in a
+ * transaction, so what they find is looked up in the documents once more, and only what may be seen now is returned: nothing
+ * of a removed document, nor of one version beside another. When that is not all of it, another search finds what is there
+ * instead.
  */
 public final class IndexRetrieval implements Retrieval {
 
     private static final Logger LOG = LoggerFactory.getLogger(IndexRetrieval.class);
 
+    /**
+     * Each hit is looked up by its IDs, in subqueries that PostgreSQL does not turn into joins (V-8). It would go through all
+     * documents of the application for some joins, as it takes them for few beside many other tenants, or when it has not
+     * counted them yet.
+     */
     private static final String READ = """
-            SELECT hit.place, b.external_id AS knowledge_base, d.external_id, v.title, v.url, v.locale, v.version, v.data_class,
-                c.content
+            SELECT found.*
             FROM (VALUES %s) AS hit (place, document_id, version, position)
-            JOIN knowledge_documents d ON d.document_id = hit.document_id AND d.searchable_version = hit.version
-            JOIN knowledge_bases b
-                ON b.tenant_id = d.tenant_id AND b.application_id = d.application_id AND b.knowledge_base_id = d.knowledge_base_id
-                    AND b.removed_at IS NULL
-            JOIN knowledge_document_versions v
-                ON v.tenant_id = d.tenant_id AND v.document_id = d.document_id AND v.version = d.searchable_version
-            JOIN knowledge_chunks c
-                ON c.tenant_id = v.tenant_id AND c.document_id = v.document_id AND c.version = v.version AND c.position = hit.position
-            WHERE d.tenant_id = ? AND d.application_id = ?
+            CROSS JOIN LATERAL (
+                SELECT d.application_id, d.knowledge_base_id, b.external_id AS knowledge_base, d.external_id, v.title, v.url, v.locale,
+                    v.version, v.data_class, c.content
+                FROM knowledge_documents d
+                JOIN knowledge_bases b
+                    ON b.tenant_id = d.tenant_id AND b.knowledge_base_id = d.knowledge_base_id AND b.removed_at IS NULL
+                JOIN knowledge_document_versions v
+                    ON v.tenant_id = d.tenant_id AND v.document_id = d.document_id AND v.version = d.searchable_version
+                JOIN knowledge_chunks c ON c.tenant_id = v.tenant_id AND c.document_id = v.document_id AND c.version = v.version
+                WHERE d.tenant_id = ? AND d.document_id = hit.document_id AND d.searchable_version = hit.version
+                    AND c.position = hit.position
+                OFFSET 0) AS found
+            WHERE found.application_id = ? AND found.knowledge_base_id = ANY (?) AND (
+                SELECT true FROM knowledge_readers r
+                WHERE r.tenant_id = ? AND r.document_id = hit.document_id AND r.version = hit.version AND r.reader = ANY (?)
+                    AND r.data_class = ANY (?)
+                LIMIT 1)
             ORDER BY hit.place
             """;
     private static final String HIT = "(?::integer, ?, ?::integer, ?::integer)";
-    /**
-     * Those of the named knowledge bases that are there, and whether a search would find anything in each. Both tables are asked
-     * for the caller's IDs, not one for the other's: the older one sorts its IDs by language and the newer by bytes, and its
-     * index would not serve a comparison of the two.
-     */
+    /** Those of the named knowledge bases that are there, and whether these readers may see anything in each. */
     private static final String BASES = """
             SELECT b.external_id, b.knowledge_base_id, EXISTS (
-                    SELECT FROM knowledge_documents d
-                    WHERE d.tenant_id = ? AND d.application_id = ? AND d.knowledge_base_id = b.knowledge_base_id
-                        AND d.searchable_version IS NOT NULL) AS has_any
+                    SELECT FROM knowledge_readers r
+                    WHERE r.tenant_id = b.tenant_id AND r.application_id = b.application_id
+                        AND r.knowledge_base_id = b.knowledge_base_id AND r.reader = ANY (?) AND r.data_class = ANY (?)) AS has_any
             FROM knowledge_bases b
-            WHERE b.tenant_id = ? AND b.application_id = ? AND b.external_id = ANY (string_to_array(?, ' ')) AND b.removed_at IS NULL
-            """;
-    /** The versions that these documents have searchable now. */
-    private static final String SEARCHABLE = """
-            SELECT d.document_id, d.searchable_version FROM knowledge_documents d
-            JOIN knowledge_bases b
-                ON b.tenant_id = d.tenant_id AND b.application_id = d.application_id AND b.knowledge_base_id = d.knowledge_base_id
-                    AND b.removed_at IS NULL
-            WHERE d.tenant_id = ? AND d.application_id = ? AND d.document_id = ANY (string_to_array(?, ' '))
-                AND d.searchable_version IS NOT NULL
+            WHERE b.tenant_id = ? AND b.application_id = ? AND b.external_id = ANY (?) AND b.removed_at IS NULL
             """;
     /** How many of the best pieces of each search count. */
     private static final int CANDIDATES = 50;
@@ -102,6 +99,7 @@ public final class IndexRetrieval implements Retrieval {
 
     private final DatabasePort database;
     private final Applications applications;
+    private final EndUsers endUsers;
     private final SearchPort index;
     private final VectorStorePort vectors;
     private final Optional<Embeddings> embeddings;
@@ -113,10 +111,11 @@ public final class IndexRetrieval implements Retrieval {
      * @param embeddings makes the vector of a question, or empty where the region offers none
      * @param ceiling the highest class that a model which answers may read
      */
-    public IndexRetrieval(DatabasePort database, Applications applications, SearchPort index, VectorStorePort vectors,
-            Optional<Embeddings> embeddings, DataClass ceiling) {
+    public IndexRetrieval(DatabasePort database, Applications applications, EndUsers endUsers, SearchPort index,
+            VectorStorePort vectors, Optional<Embeddings> embeddings, DataClass ceiling) {
         this.database = database;
         this.applications = applications;
+        this.endUsers = endUsers;
         this.index = index;
         this.vectors = vectors;
         this.embeddings = embeddings;
@@ -125,36 +124,46 @@ public final class IndexRetrieval implements Retrieval {
     }
 
     @Override
-    public Result find(Owner caller, List<String> knowledgeBases, String question, int limit) {
-        List<Base> there = bases(caller, knowledgeBases);
+    public Result find(Owner caller, List<String> knowledgeBases, String externalUserId, String question, int limit) {
+        List<String> readers = readers(Optional.ofNullable(externalUserId));
+        List<Base> there = bases(caller, knowledgeBases, readers);
         // An application has the default one from the start, even while it has no row.
         Optional<String> missing = knowledgeBases.stream().filter(named -> !named.equals(KnowledgeBases.DEFAULT)
                 && there.stream().noneMatch(base -> base.externalId().equals(named))).findFirst();
         return missing.isPresent() ? new Result.NoKnowledgeBase(missing.get())
-                : new Result.Found(find(caller, there, question, "", null, null, limit));
+                : new Result.Found(find(caller, there, readers, question, "", null, null, limit));
     }
 
     @Override
-    public List<Passage> find(Owner caller, List<String> knowledgeBases, Gateway.Checked question, String before, DataClass dataClass,
-            int limit) {
-        return find(caller, bases(caller, knowledgeBases), question.text(), before, question, dataClass, limit);
+    public List<Passage> find(Owner caller, List<String> knowledgeBases, String endUserId, Gateway.Checked question, String before,
+            DataClass dataClass, int limit) {
+        List<String> readers = readers(endUsers.externalId(caller, endUserId));
+        return find(caller, bases(caller, knowledgeBases, readers), readers, question.text(), before, question, dataClass, limit);
     }
 
-    private List<Base> bases(Owner caller, List<String> named) {
+    /**
+     * The entries of an acl that let someone in: that for everyone, and their own.
+     *
+     * @param externalUserId the host's ID of them, or empty for one whom the host has not checked
+     */
+    private static List<String> readers(Optional<String> externalUserId) {
+        return externalUserId.map(id -> List.of(Documents.PUBLIC, Documents.USER + id)).orElse(List.of(Documents.PUBLIC));
+    }
+
+    private List<Base> bases(Owner caller, List<String> named, List<String> readers) {
         return database.inTenantTx(caller.tenantId(), tx -> tx.query(BASES, row -> new Base(row.string("external_id"),
-                row.string("knowledge_base_id"), row.flag("has_any")), caller.tenantId(), caller.applicationId(), caller.tenantId(),
-                caller.applicationId(), String.join(" ", named)));
+                row.string("knowledge_base_id"), row.flag("has_any")), readers, dataClasses, caller.tenantId(),
+                caller.applicationId(), named));
     }
 
     /**
      * @param checked the gateway's receipt for the question, or null for one that nobody has checked
      * @param asked the class of the question, or null for the application's default
      */
-    private List<Passage> find(Owner caller, List<Base> bases, String text, String before, Gateway.Checked checked, DataClass asked,
-            int limit) {
-        // Many applications have no documents, and their questions need no model.
-        List<String> searched = bases.stream().filter(Base::hasAny).map(Base::id).toList();
-        if (searched.isEmpty()) {
+    private List<Passage> find(Owner caller, List<Base> bases, List<String> readers, String text, String before,
+            Gateway.Checked checked, DataClass asked, int limit) {
+        // Many have nothing to see, as in an application without documents, and their questions need no model.
+        if (bases.stream().noneMatch(Base::hasAny)) {
             return List.of();
         }
         DataClass floor = asked == null ? applications.defaultDataClass(caller) : asked;
@@ -163,25 +172,28 @@ public final class IndexRetrieval implements Retrieval {
                 FOR_THE_VECTOR, checked);
         List<float[]> meanings = embeddings.map(made -> vectors(made, question)).orElse(List.of());
         long start = System.nanoTime();
-        Looked looked = new Looked(List.of(), Set.of(), false);
-        for (int tries = 0; !looked.whole() && tries < TRIES && System.nanoTime() - start < TRYING.toNanos(); tries++) {
-            Set<Which> without = looked.unpublished();
+        List<Base> there = bases;
+        for (int tries = 1; ; tries++) {
+            List<String> searched = there.stream().filter(Base::hasAny).map(Base::id).toList();
             List<List<Hit>> byWords = question.texts().stream().map(words -> index.find(caller.tenantId(), new SearchPort.Question(
-                    caller.applicationId(), searched, words, Documents.PUBLIC, dataClasses, without, Math.max(limit, CANDIDATES)))).toList();
+                    caller.applicationId(), searched, words, readers, dataClasses, Math.max(limit, CANDIDATES)))).toList();
             List<List<Hit>> byMeaning = List.of();
             try {
                 byMeaning = meanings.stream().map(meaning -> vectors.find(caller.tenantId(), new VectorStorePort.Question(
-                        caller.applicationId(), searched, embeddings.orElseThrow().space(), meaning, Documents.PUBLIC, dataClasses,
-                        without, Math.max(limit, CANDIDATES)))).toList();
+                        caller.applicationId(), searched, embeddings.orElseThrow().space(), meaning, readers, dataClasses,
+                        Math.max(limit, CANDIDATES)))).toList();
             } catch (DatabaseException e) {
                 LOG.warn("The vectors of {} could not be searched, so the words count alone: {}", caller.applicationId(), e.toString());
                 meanings = List.of();
             }
             List<Hit> hits = merged(byWords, byMeaning, limit);
-            looked = hits.isEmpty() && without.isEmpty() ? new Looked(List.of(), without, true)
-                    : database.inTenantTx(caller.tenantId(), tx -> look(tx, caller, hits, without));
+            List<Passage> passages = hits.isEmpty() ? List.of() : read(caller, searched, readers, hits);
+            if (passages.size() == hits.size() || tries == TRIES || System.nanoTime() - start > TRYING.toNanos()) {
+                return passages;
+            }
+            // Some of it has changed since it was found, such as a document that has a new version, or its knowledge base is gone.
+            there = bases(caller, there.stream().map(Base::externalId).toList(), readers);
         }
-        return looked.passages();
     }
 
     /** None when none can be made now, or may be. {@link Embeddings} logs why. */
@@ -207,60 +219,25 @@ public final class IndexRetrieval implements Retrieval {
         }
     }
 
-    /**
-     * What the hits say, and what to leave out of the next search. No other is needed when all of the hits are searchable
-     * and none that this one left out has become so since: that would have taken the place of a version that was found before.
-     */
-    private static Looked look(Tx tx, Owner caller, List<Hit> hits, Set<Which> without) {
-        List<Found> found = hits.isEmpty() ? List.of() : read(tx, caller, hits);
-        Set<Which> unpublished = new HashSet<>(without);
-        if (found.size() < hits.size()) {
-            Set<Integer> places = found.stream().map(Found::place).collect(Collectors.toSet());
-            for (int place = 0; place < hits.size(); place++) {
-                if (!places.contains(place)) {
-                    unpublished.add(new Which(hits.get(place).documentId(), hits.get(place).version()));
-                }
-            }
-        }
-        if (!unpublished.isEmpty()) {
-            tx.query(SEARCHABLE, row -> new Which(row.string("document_id"), row.number("searchable_version")), caller.tenantId(),
-                    caller.applicationId(), unpublished.stream().map(Which::documentId).distinct().collect(Collectors.joining(" ")))
-                    .forEach(unpublished::remove);
-        }
-        return new Looked(found.stream().map(Found::passage).toList(), unpublished,
-                found.size() == hits.size() && unpublished.equals(without));
-    }
-
-    private static List<Found> read(Tx tx, Owner caller, List<Hit> hits) {
+    /** What the hits say, of those that these readers may see now. */
+    private List<Passage> read(Owner caller, List<String> bases, List<String> readers, List<Hit> hits) {
         List<Object> values = new ArrayList<>();
         for (int place = 0; place < hits.size(); place++) {
             Hit hit = hits.get(place);
             values.addAll(List.of(place, hit.documentId(), hit.version(), hit.position()));
         }
-        values.addAll(List.of(caller.tenantId(), caller.applicationId()));
-        return tx.query(READ.formatted(String.join(", ", Collections.nCopies(hits.size(), HIT))),
-                row -> new Found(Math.toIntExact(row.number("place")), passage(row)), values.toArray());
+        values.addAll(List.of(caller.tenantId(), caller.applicationId(), bases, caller.tenantId(), readers, dataClasses));
+        return database.inTenantTx(caller.tenantId(), tx -> tx.query(
+                READ.formatted(String.join(", ", Collections.nCopies(hits.size(), HIT))), IndexRetrieval::passage, values.toArray()));
     }
 
     /**
      * A knowledge base that is there.
      *
      * @param id the engine's own ID of it
-     * @param hasAny whether any of its documents is searchable
+     * @param hasAny whether the one who asks may see anything in it
      */
     private record Base(String externalId, String id, boolean hasAny) {
-    }
-
-    /**
-     * What one search came to.
-     *
-     * @param unpublished what is in the index, but not searchable
-     * @param whole whether the passages are all there are to the question, up to the limit
-     */
-    private record Looked(List<Passage> passages, Set<Which> unpublished, boolean whole) {
-    }
-
-    private record Found(int place, Passage passage) {
     }
 
     private static Passage passage(Row row) {

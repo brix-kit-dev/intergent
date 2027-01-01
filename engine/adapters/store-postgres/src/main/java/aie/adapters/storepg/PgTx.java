@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.function.Function;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.support.SqlArrayValue;
 
 /**
  * Runs SQL in the transaction bound to the current thread.
@@ -79,9 +80,16 @@ final class PgTx implements Tx, AutoCloseable {
     }
 
     private static List<Object> bind(Object[] arguments) {
-        return Arrays.stream(arguments)
-                .map(argument -> argument instanceof Instant time ? OffsetDateTime.ofInstant(time, ZoneOffset.UTC) : argument)
-                .toList();
+        return Arrays.stream(arguments).map(PgTx::bound).toList();
+    }
+
+    private static Object bound(Object argument) {
+        return switch (argument) {
+            case Instant time -> OffsetDateTime.ofInstant(time, ZoneOffset.UTC);
+            // Spring would take a list for as many arguments as it has elements.
+            case List<?> texts -> new SqlArrayValue("text", texts.toArray());
+            case null, default -> argument;
+        };
     }
 
     private record ResultRow(ResultSet result) implements Row {

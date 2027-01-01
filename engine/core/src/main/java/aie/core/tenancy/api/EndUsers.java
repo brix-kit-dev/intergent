@@ -1,6 +1,7 @@
 package aie.core.tenancy.api;
 
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
+import java.util.Optional;
 
 /**
  * The end users of blueprint 7.1: the host's users as the engine knows them. The engine keeps no accounts, only the
@@ -31,4 +32,11 @@ public interface EndUsers {
      * never found again, and two sessions of one visitor are two end users.
      */
     String anonymous(Owner caller);
+
+    /**
+     * The host's ID of an end user of the caller's application, if the host has checked who they are. Empty for one whom it
+     * has not checked, whatever ID came with them, for an anonymous one, and for one that is there no more: nobody knows who
+     * these are, so what is for one user is not for them (ADR-0007, rule 4).
+     */
+    Optional<String> externalId(Owner caller, String endUserId);
 }

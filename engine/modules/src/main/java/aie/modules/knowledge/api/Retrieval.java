@@ -15,31 +15,35 @@ public interface Retrieval {
      * The passages that fit the question best, the best first, by what it means and by its words. What comes closest in
      * meaning is among them, however little it has to do with the question. There are none in knowledge bases without
      * documents, nor when the meaning cannot be used and no word is found. They are of these knowledge bases of the caller's
-     * application alone, of what everyone may see, and of data that a model which answers may read.
+     * application alone, of documents whose acl lets the one who asks in, and of data that a model which answers may read.
      *
      * <p>From here on the caller's log context holds the application's default data class under
      * {@code LogContext.DATA_CLASS}, until whoever runs the request clears it, as with {@code Answers}.
      *
      * @param knowledgeBases the host's IDs of those to search
+     * @param externalUserId the host's ID of the user it asks for, who it says is that user, or null for nobody it knows, who
+     *     sees what is for everyone
      * @param limit how many at most, 1 to {@link #MAX_PASSAGES}
      */
-    Result find(Owner caller, List<String> knowledgeBases, String question, int limit);
+    Result find(Owner caller, List<String> knowledgeBases, String externalUserId, String question, int limit);
 
     /**
-     * As {@link #find(Owner, List, String, int)}, for a question that a model is to answer. The gateway's input check has let
-     * it through, so it is not checked again (blueprint 9.1). Nobody is there to be told of a knowledge base that is gone, so
-     * it counts as one without documents (ADR-0007).
+     * As {@link #find(Owner, List, String, String, int)}, for a question that a model is to answer. The gateway's input check
+     * has let it through, so it is not checked again (blueprint 9.1). Nobody is there to be told of a knowledge base that is
+     * gone, so it counts as one without documents (ADR-0007).
      *
      * <p>A question such as "how much is the large one?" says little without what was said before it (point 153). So it is
      * searched for twice, by itself and behind that, and what either finds counts the same. By itself it still finds what it
      * asks when it has nothing to do with what was said before.
      *
+     * @param endUserId who asks, as tenancy's EndUsers gave it. One whom the host has not checked sees what is for everyone
+     *     (ADR-0007, rule 4)
      * @param before what was said just before the question in its conversation, of the call's class at most, or empty
      * @param dataClass the class of the call that is to answer it, as far as it is known, and at least the application's
      *     default: no model gets the question that may not read that (blueprint 7.3)
      */
-    List<Passage> find(Owner caller, List<String> knowledgeBases, Gateway.Checked question, String before, DataClass dataClass,
-            int limit);
+    List<Passage> find(Owner caller, List<String> knowledgeBases, String endUserId, Gateway.Checked question, String before,
+            DataClass dataClass, int limit);
 
     sealed interface Result {
 

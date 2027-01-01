@@ -6,6 +6,7 @@ import aie.core.tenancy.api.EndUsers;
 import aie.core.tenancy.api.SessionTokens;
 import aie.ports.DatabasePort;
 import java.time.Duration;
+import java.util.Optional;
 
 /**
  * {@link EndUsers} on the database. A host's ID is in one of two columns, by whether the host has checked the user, and
@@ -27,6 +28,9 @@ public final class DatabaseEndUsers implements EndUsers {
             """;
     private static final String FIND_UNVERIFIED =
             "SELECT end_user_id FROM tenancy_end_users WHERE application_id = ? AND unverified_external_id = ?";
+    private static final String EXTERNAL_ID = """
+            SELECT external_id FROM tenancy_end_users WHERE application_id = ? AND end_user_id = ? AND external_id IS NOT NULL
+            """;
     private static final String ADD_ANONYMOUS =
             "INSERT INTO tenancy_end_users (end_user_id, tenant_id, application_id) VALUES (?, ?, ?)";
 
@@ -86,6 +90,12 @@ public final class DatabaseEndUsers implements EndUsers {
         database.inTenantTx(caller.tenantId(),
                 tx -> tx.update(ADD_ANONYMOUS, endUserId, caller.tenantId(), caller.applicationId()));
         return endUserId;
+    }
+
+    @Override
+    public Optional<String> externalId(Owner caller, String endUserId) {
+        return database.inTenantTx(caller.tenantId(), tx -> tx.query(
+                EXTERNAL_ID, row -> row.string("external_id"), caller.applicationId(), endUserId)).stream().findFirst();
     }
 
     /**
