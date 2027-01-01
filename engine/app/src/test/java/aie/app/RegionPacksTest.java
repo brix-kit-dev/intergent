@@ -148,7 +148,7 @@ class RegionPacksTest {
     void theJpPackRoutesCustomerChatToOpenAisModelThenToClaudeThenToOpenAisFallback() throws IOException {
         RegionPack jp = RegionPacks.read("jp");
         Prompt gpt = Prompt.of("customer_chat/gpt/v3", Files.readString(PROMPTS.resolve("customer_chat/gpt/v3.txt")));
-        Prompt claude = Prompt.of("customer_chat/claude/v3", Files.readString(PROMPTS.resolve("customer_chat/claude/v3.txt")));
+        Prompt claude = Prompt.of("customer_chat/claude/v4", Files.readString(PROMPTS.resolve("customer_chat/claude/v4.txt")));
         Map<String, Object> options = Map.of("reasoning_effort", "none", "max_completion_tokens", 1024);
 
         assertThat(jp.region()).isEqualTo("jp");
@@ -270,7 +270,7 @@ class RegionPacksTest {
     void aPackCutDownToOneModelRoutesToItAloneWithItsOwnPrompt() throws IOException {
         RegionPack jp = RegionPacks.read("jp");
         Prompt gpt = Prompt.of("customer_chat/gpt/v3", Files.readString(PROMPTS.resolve("customer_chat/gpt/v3.txt")));
-        Prompt claude = Prompt.of("customer_chat/claude/v3", Files.readString(PROMPTS.resolve("customer_chat/claude/v3.txt")));
+        Prompt claude = Prompt.of("customer_chat/claude/v4", Files.readString(PROMPTS.resolve("customer_chat/claude/v4.txt")));
 
         assertThat(jp.withOnly(CLAUDE)).isEqualTo(new RegionPack("jp", jp.models(), jp.options(), Map.of("customer_chat",
                 new Route(List.of(CLAUDE), Duration.ofSeconds(120), Duration.ofSeconds(10).dividedBy(3), CheckMode.SENTENCE,
