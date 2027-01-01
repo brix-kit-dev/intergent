@@ -2,10 +2,12 @@ package aie.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 
 import aie.core.jobs.api.Jobs;
 import aie.core.trust.api.DataClass;
 import aie.http.api.model.Document;
+import aie.http.api.model.DocumentList;
 import aie.http.api.model.Job;
 import aie.http.api.model.KnowledgeBase;
 import aie.http.api.model.KnowledgeBaseList;
@@ -643,6 +645,45 @@ class KnowledgeControllerTest {
         HttpResponse<String> refused = send("GET", "/v1/knowledge-bases?cursor=a%2Fb", null);
         assertThat(refused.statusCode()).isEqualTo(400);
         assertThat(JSON.readValue(refused.body(), Problem.class).getDetail()).isEqualTo("cursor must be a next_cursor of this list");
+    }
+
+    /** Point 163: what a host has pushed comes back page by page, without the texts. */
+    @Test
+    void documentsAreListed() throws Exception {
+        String body = "{\"title\":\"t\",\"content\":\"c\",\"acl\":[\"group:staff\"]}";
+        for (String id : List.of("b", "a", "c")) {
+            send("PUT", STAFF + "/documents/" + id, body);
+        }
+        send("PUT", FAQ, body);
+
+        DocumentList first = JSON.readValue(send("GET", STAFF + "/documents?limit=2", null).body(), DocumentList.class);
+        HttpResponse<String> last = send("GET", STAFF + "/documents?limit=2&cursor=" + first.getNextCursor(), null);
+
+        assertThat(first.getData()).extracting(Document::getExternalId).containsExactly("a", "b");
+        assertThat(first.getData().getFirst()).isEqualTo(JSON.readValue(send("GET", STAFF + "/documents/a", null).body(),
+                Document.class));
+        assertThat(first.getNextCursor()).isEqualTo("b");
+        assertThat(last.body()).contains("\"external_id\":\"c\"", "\"pieces\":3", "\"next_cursor\":null").doesNotContain("\"a\"", "\"b\"");
+        send("GET", STAFF + "/documents", null);
+        assertThat(TestApi.DOCUMENTS.calls).contains("list ten_test/app_test staff  3", "list ten_test/app_test staff b 3")
+                .endsWith("list ten_test/app_test staff  21");
+        Map.of("staff/documents?limit=0", "limit must be a whole number from 1 to 100", "staff/documents?limit=101",
+                "limit must be a whole number from 1 to 100", "staff/documents?limit=a", "limit must be a whole number from 1 to 100",
+                "staff/documents?cursor=a%2Fb", "cursor must be a next_cursor of this list", "none/documents",
+                "There is no knowledge base none").forEach((path, detail) -> {
+                    HttpResponse<String> refused = assertDoesNotThrow(() -> send("GET", "/v1/knowledge-bases/" + path, null));
+                    assertThat(refused.statusCode()).as(path).isEqualTo(path.startsWith("none") ? 404 : 400);
+                    assertThat(JSON.readValue(refused.body(), Problem.class).getDetail()).as(path).isEqualTo(detail);
+                });
+    }
+
+    /** Point 163. */
+    @Test
+    void theRoomForDocumentsIsShown() throws Exception {
+        assertThat(send("GET", "/v1/knowledge-usage", null).body()).isEqualTo("{\"pieces\":{\"limit\":10000,\"used\":0}}");
+        send("PUT", FAQ, "{\"title\":\"t\",\"content\":\"c\",\"acl\":[\"public\"]}");
+        assertThat(send("GET", "/v1/knowledge-usage", null).body()).isEqualTo("{\"pieces\":{\"limit\":10000,\"used\":3}}");
+        assertThat(TestApi.DOCUMENTS.calls).contains("pieces ten_test/app_test");
     }
 
     @Test

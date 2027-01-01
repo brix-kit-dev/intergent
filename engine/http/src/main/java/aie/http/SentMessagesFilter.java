@@ -27,13 +27,13 @@ import org.springframework.web.filter.OncePerRequestFilter;
  *
  * <p>A request takes room for the messages it has read, one or a page, as soon as it has read them, before it waits for
  * anything else; one that asks a question for the question and the user's groups, which it holds while its answer is
- * written and sent; one that pushes, changes or reads a document for its text and what is said of it, which it holds while
- * the database, slow as it may be, takes it (point 144); one that starts a session for the user's groups; and one that
- * searches for the question, the groups and the filter, and then for the passages it found (point 146). It holds the room
- * until it ends, however it ends. What it takes is what the messages take in memory, past the first {@link #FREE} bytes:
- * their texts, and {@link #MESSAGE} for each message read. One that finds no room is refused at once, with 429 and
- * Retry-After, before anything is asked, kept or sent. {@link Room} says whose room it takes: half is for servers and half
- * for visitors, with a share for each tenant's.
+ * written and sent; one that pushes, changes, reads or lists documents for their texts and what is said of them, which it
+ * holds while the database, slow as it may be, takes them (point 144); one that starts a session for the user's groups;
+ * and one that searches for the question, the groups and the filter, and then for the passages it found (point 146). It
+ * holds the room until it ends, however it ends. What it takes is what the messages take in memory, past the first
+ * {@link #FREE} bytes: their texts, and {@link #MESSAGE} for each message read. One that finds no room is refused at once,
+ * with 429 and Retry-After, before anything is asked, kept or sent. {@link Room} says whose room it takes: half is for
+ * servers and half for visitors, with a share for each tenant's.
  *
  * <p>What else a request sends is small, and bounded by the connections ({@link TomcatConnections}): one answer of a model,
  * whose length its route limits ({@code max_tokens}), for a question, a cancel or a retry, or a batch of an answer's events
@@ -125,6 +125,16 @@ class SentMessagesFilter extends OncePerRequestFilter {
      */
     void hold(HttpServletRequest request, String text, List<String> others) {
         hold(request, bytes(text) + bytes(others.stream()));
+    }
+
+    /**
+     * Takes room for what the request has read to list it, such as documents, until it ends: as for so many messages with these
+     * texts. A page of 100 documents may hold 8 MB, when each has the longest acl and attributes (point 163).
+     *
+     * @throws ErrorResponseException with 429 and Retry-After, when its share has none
+     */
+    void hold(HttpServletRequest request, int listed, Stream<String> texts) {
+        hold(request, (long) listed * MESSAGE + bytes(texts));
     }
 
     /**

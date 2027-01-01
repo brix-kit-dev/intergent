@@ -21,8 +21,10 @@ import aie.modules.knowledge.api.Documents.Change;
 import aie.modules.knowledge.api.Documents.Content;
 import aie.modules.knowledge.api.Documents.Document;
 import aie.modules.knowledge.api.Documents.Pushed;
+import aie.modules.knowledge.api.KnowledgeBases;
 import aie.modules.knowledge.internal.Chunks;
 import aie.modules.knowledge.internal.DatabaseDocuments;
+import aie.modules.knowledge.internal.DatabaseKnowledgeBases;
 import aie.modules.knowledge.internal.DocumentIngestion;
 import aie.ports.DatabaseBusyException;
 import java.io.IOException;
@@ -675,12 +677,58 @@ class DocumentsTest {
     @Test
     void thePiecesAreCountedOnceTheyAreCut() throws SQLException {
         String text = "営業時間は10時からです。".repeat(1_000);
-        push(CALLER, ID, content(text));
-        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT pieces FROM engine.knowledge_documents"))
-                .containsExactly(String.valueOf(Chunks.about(text)));
+        assertThat(push(CALLER, ID, content(text)).pieces()).isEqualTo(Chunks.about(text));
 
         runJobs();
-        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT pieces FROM engine.knowledge_documents")).isEqualTo(rows("knowledge_chunks"));
+        assertThat(String.valueOf(documents.find(CALLER, DEFAULT, ID).orElseThrow().pieces())).isEqualTo(rows("knowledge_chunks").getFirst());
+    }
+
+    /** Point 163: the host sees how much of its room is used, by all that count toward the limit. */
+    @Test
+    void thePiecesOfAllKnowledgeBasesCountTogether() {
+        KnowledgeBases bases = new DatabaseKnowledgeBases(database);
+        bases.put(CALLER, "staff", "For staff");
+        bases.put(CALLER, "old", "Gone soon");
+        assertThat(documents.pieces(CALLER)).isZero();
+        int inDefault = push(CALLER, "a", content("x".repeat(20_000))).pieces();
+        int another = push(CALLER, "b", content("short")).pieces();
+        int inStaff = ((Pushed.Taken) documents.push(CALLER, "staff", "a", content("x".repeat(5_000)))).document().pieces();
+        documents.push(CALLER, "old", "a", content("x".repeat(9_000)));
+        push(SAME_TENANT, "a", content("x".repeat(9_000)));
+        push(OTHER_TENANT, "a", content("x".repeat(9_000)));
+        bases.remove(CALLER, "old");
+
+        assertThat(documents.pieces(CALLER)).isEqualTo(inDefault + another + inStaff).isGreaterThan(3);
+        documents.remove(CALLER, DEFAULT, "a");
+        assertThat(documents.pieces(CALLER)).isEqualTo(another + inStaff);
+    }
+
+    /** Point 163: the host goes through all documents of a knowledge base page by page, those that nobody public may see too. */
+    @Test
+    void theDocumentsOfAKnowledgeBaseAreListed() {
+        KnowledgeBases bases = new DatabaseKnowledgeBases(database);
+        bases.put(CALLER, "staff", "For staff");
+        for (String id : List.of("b", "a.1", "B", "a", "_", "a-1")) {
+            push(CALLER, id, new Content("t", id, "https://shop.example/", "en", null, List.of("user:jane"), Map.of("id", id)));
+        }
+        runJobs();
+        push(CALLER, "a", new Content("newer", "a", null, null, null, List.of("public"), Map.of()));
+        documents.push(CALLER, "staff", "a-2", content("In another one"));
+        push(SAME_TENANT, "a-3", content("Another application's"));
+        push(OTHER_TENANT, "a-4", content("Another tenant's"));
+
+        List<Document> all = documents.list(CALLER, DEFAULT, "", 10).orElseThrow();
+        assertThat(all).extracting(Document::externalId).containsExactly("B", "_", "a", "a-1", "a.1", "b");
+        assertThat(all).allSatisfy(each -> assertThat(documents.find(CALLER, DEFAULT, each.externalId())).contains(each));
+        assertThat(all.get(2)).returns("newer", Document::title).returns(2, Document::version).returns(1, Document::searchableVersion);
+        assertThat(documents.list(CALLER, DEFAULT, "", 2).orElseThrow()).isEqualTo(all.subList(0, 2));
+        assertThat(documents.list(CALLER, DEFAULT, "_", 3).orElseThrow()).isEqualTo(all.subList(2, 5));
+        assertThat(documents.list(CALLER, DEFAULT, "a.0", 3).orElseThrow()).as("behind one that is gone").isEqualTo(all.subList(4, 6));
+        assertThat(documents.list(CALLER, DEFAULT, "b", 3).orElseThrow()).isEmpty();
+        assertThat(documents.list(CALLER, "staff", "", 3).orElseThrow()).extracting(Document::externalId).containsExactly("a-2");
+        assertThat(documents.list(SAME_TENANT, "staff", "", 3)).as("the other application has none of that name").isEmpty();
+        bases.remove(CALLER, "staff");
+        assertThat(documents.list(CALLER, "staff", "", 3)).isEmpty();
     }
 
     /** Point 145: nothing of a removed document is left, whether it was found, being taken in, or both. */

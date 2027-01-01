@@ -3,6 +3,9 @@ package aie.http;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.trust.api.DataClass;
 import aie.http.api.KnowledgeApi;
+import aie.http.api.model.DocumentList;
+import aie.http.api.model.KnowledgeUsage;
+import aie.http.api.model.KnowledgeUsagePieces;
 import aie.http.api.model.PatchDocumentRequest;
 import aie.http.api.model.PutDocumentRequest;
 import aie.http.api.model.RetrieveRequest;
@@ -31,6 +34,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.server.ResponseStatusException;
 
 /**
@@ -119,8 +123,27 @@ class KnowledgeController implements KnowledgeApi {
             @Nullable String engineVersion, @Nullable String traceparent, @Nullable String onBehalfOf) {
         String base = knowledgeBase(knowledgeBase);
         Document found = documents.find(caller(), base, externalId(externalId)).orElseThrow(() -> notIn(base));
-        sent.hold(request, "", texts(found.acl(), found.attributes()));
+        sent.hold(request, 1, texts(found));
         return ResponseEntity.ok(shown(found));
+    }
+
+    @Override
+    public ResponseEntity<DocumentList> listDocuments(String knowledgeBase, Integer limit, @Nullable String cursor,
+            @Nullable String engineVersion, @Nullable String traceparent, @Nullable String onBehalfOf) {
+        String base = knowledgeBase(knowledgeBase);
+        List<Document> found = documents.list(caller(), base, HostIds.after(limit, cursor), limit + 1)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, noKnowledgeBase(base)));
+        sent.hold(request, found.size(), found.stream().flatMap(KnowledgeController::texts));
+        List<Document> page = found.subList(0, Math.min(limit, found.size()));
+        return ResponseEntity.ok(new DocumentList(page.stream().map(KnowledgeController::shown).toList(),
+                found.size() > limit ? page.getLast().externalId() : null));
+    }
+
+    @Override
+    public ResponseEntity<KnowledgeUsage> getKnowledgeUsage(@Nullable String engineVersion, @Nullable String traceparent,
+            @Nullable String onBehalfOf) {
+        return ResponseEntity.ok(new KnowledgeUsage(new KnowledgeUsagePieces(Math.toIntExact(documents.pieces(caller())),
+                Documents.MAX_PIECES)));
     }
 
     @Override
@@ -191,6 +214,12 @@ class KnowledgeController implements KnowledgeApi {
                 .locale(passage.locale());
     }
 
+    /** A limit that is no whole number never reaches listDocuments, since Spring cannot make it an Integer. */
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    ResponseEntity<Object> notAWholeNumber(MethodArgumentTypeMismatchException mismatch) {
+        return Problems.response(HttpStatus.BAD_REQUEST.value(), HostIds.LIMIT_RULE, HttpHeaders.EMPTY);
+    }
+
     @ExceptionHandler(NotTaken.class)
     ResponseEntity<Object> notTaken(NotTaken refused) {
         return Problems.response(HttpStatus.UNPROCESSABLE_CONTENT.value(), refused.code, refused.getMessage(),
@@ -203,10 +232,16 @@ class KnowledgeController implements KnowledgeApi {
                 attributes == null ? Stream.empty() : AttributeRequests.texts(attributes)).toList();
     }
 
+    /** What a document holds in memory besides what every one has. */
+    private static Stream<String> texts(Document document) {
+        return Stream.concat(Stream.of(document.title(), document.url() == null ? "" : document.url()),
+                texts(document.acl(), document.attributes()).stream());
+    }
+
     private static aie.http.api.model.Document shown(Document document) {
         return new aie.http.api.model.Document(document.knowledgeBase(), document.externalId(), document.title(),
                 document.dataClass().wireName(), document.acl(), document.attributes(), document.version(), document.searchableVersion(),
-                document.jobId(),
+                document.pieces(), document.jobId(),
                 document.createdAt().atOffset(ZoneOffset.UTC), document.updatedAt().atOffset(ZoneOffset.UTC))
                 .url(document.url() == null ? null : URI.create(document.url()))
                 .locale(document.locale());

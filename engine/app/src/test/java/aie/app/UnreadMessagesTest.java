@@ -76,7 +76,8 @@ class UnreadMessagesTest {
     private static final String BUSY = "This instance has no room for so much of the tenant's messages and documents now, so try again after Retry-After,"
             + " or ask for fewer at once";
     private static final String PAGE = "https://shop.example.com";
-    private static final String FAQ = "/v1/knowledge-bases/default/documents/faq";
+    private static final String DOCUMENTS = "/v1/knowledge-bases/default/documents";
+    private static final String FAQ = DOCUMENTS + "/faq";
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final TestApi.StandInConversations CONVERSATIONS = new TestApi.StandInConversations();
     private static final TestApi.StandInAnswers ANSWERS = new TestApi.StandInAnswers();
@@ -279,7 +280,7 @@ class UnreadMessagesTest {
     /**
      * Point 160: the groups of a user may take more than any question, so they take room as well, whether a server names them
      * or a browser's session has them. Without room, the request is refused before anything is asked or kept. And so does the
-     * filter of a search, and what is said of a document beside its text (point 162).
+     * filter of a search, and what is said of a document beside its text (point 162), read alone or on a page (point 163).
      */
     @Test
     void whatComesWithAQuestionOrATextTakesRoomToo() throws Exception {
@@ -329,6 +330,7 @@ class UnreadMessagesTest {
         TestApi.DOCUMENTS.push(owner, "default", "faq", new Documents.Content("t", "c", null, null, DataClass.PUBLIC, List.of("public"),
                 Map.of("note", "n".repeat(4 * KIB))));
         assertBusy(get(server, FAQ));
+        assertBusy(get(server, DOCUMENTS));
 
         for (Map.Entry<String, String> body : bodies.entrySet()) {
             assertThat(post(server.headers(), body.getKey(), body.getValue().formatted("[\"staff\"]")).statusCode()).as(body.getKey())
@@ -337,6 +339,7 @@ class UnreadMessagesTest {
         assertThat(post(server.headers(), "/v1/retrieve", filtered.formatted("[\"jp\"]")).statusCode()).isEqualTo(200);
         assertThat(send(server.headers(), "PUT", FAQ, "{" + text + "\"acl\":[\"public\"]}").statusCode()).isBetween(200, 202);
         assertThat(send(server.headers(), "PATCH", FAQ, "{\"acl\":[\"group:staff\"]}").statusCode()).isEqualTo(200);
+        assertThat(get(server, DOCUMENTS).statusCode()).isEqualTo(200);
     }
 
     private static HttpResponse<String> post(List<String> headers, String path, String body) throws Exception {

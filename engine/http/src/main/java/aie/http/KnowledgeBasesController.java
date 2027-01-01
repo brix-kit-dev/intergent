@@ -4,7 +4,6 @@ import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.http.api.KnowledgeBasesApi;
 import aie.http.api.model.KnowledgeBaseList;
 import aie.http.api.model.PutKnowledgeBaseRequest;
-import aie.modules.knowledge.api.Documents;
 import aie.modules.knowledge.api.KnowledgeBases;
 import aie.modules.knowledge.api.KnowledgeBases.KnowledgeBase;
 import aie.modules.knowledge.api.KnowledgeBases.Put;
@@ -32,10 +31,6 @@ class KnowledgeBasesController implements KnowledgeBasesApi {
             + " nor a NUL character";
     private static final String KEPT_RULE = KnowledgeBases.DEFAULT + " cannot be removed, as every application keeps it, but each of"
             + " its documents can";
-    private static final int MAX_PAGE = 100;
-    private static final String LIMIT_RULE = "limit must be a whole number from 1 to " + MAX_PAGE;
-    /** A cursor is the next_cursor of a page before: the ID of its last knowledge base. */
-    private static final String CURSOR_RULE = "cursor must be a next_cursor of this list";
 
     private final KnowledgeBases bases;
     private final HttpServletRequest request;
@@ -65,13 +60,7 @@ class KnowledgeBasesController implements KnowledgeBasesApi {
     @Override
     public ResponseEntity<KnowledgeBaseList> listKnowledgeBases(Integer limit, @Nullable String cursor, @Nullable String engineVersion,
             @Nullable String traceparent, @Nullable String onBehalfOf) {
-        if (limit < 1 || limit > MAX_PAGE) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, LIMIT_RULE);
-        }
-        if (cursor != null && !Documents.EXTERNAL_ID.matcher(cursor).matches()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, CURSOR_RULE);
-        }
-        List<KnowledgeBase> found = bases.list(caller(), cursor == null ? "" : cursor, limit + 1);
+        List<KnowledgeBase> found = bases.list(caller(), HostIds.after(limit, cursor), limit + 1);
         List<KnowledgeBase> page = found.subList(0, Math.min(limit, found.size()));
         return ResponseEntity.ok(new KnowledgeBaseList(page.stream().map(KnowledgeBasesController::shown).toList(),
                 found.size() > limit ? page.getLast().externalId() : null));
@@ -93,7 +82,7 @@ class KnowledgeBasesController implements KnowledgeBasesApi {
     /** A limit that is no whole number never reaches listKnowledgeBases, since Spring cannot make it an Integer. */
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
     ResponseEntity<Object> notAWholeNumber(MethodArgumentTypeMismatchException mismatch) {
-        return Problems.response(HttpStatus.BAD_REQUEST.value(), LIMIT_RULE, HttpHeaders.EMPTY);
+        return Problems.response(HttpStatus.BAD_REQUEST.value(), HostIds.LIMIT_RULE, HttpHeaders.EMPTY);
     }
 
     @ExceptionHandler(Full.class)

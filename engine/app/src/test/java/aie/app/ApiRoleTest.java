@@ -1950,6 +1950,26 @@ class ApiRoleTest {
         assertThat(postJson("/v1/retrieve", key, search.replace("gte", "equals")).statusCode()).isEqualTo(400);
     }
 
+    /** Point 163 on the real api: a host goes through what it has pushed, and sees how much of its room that takes. */
+    @Test
+    void theDocumentsOfAnApplicationAreListed() throws Exception {
+        Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
+        String tenant = provisioning.createTenant("jp1", null);
+        String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "public")).key();
+        String list = "/v1/knowledge-bases/default/documents";
+        assertThat(modelKeys("GET", list, key, null).body()).isEqualTo("{\"data\":[],\"next_cursor\":null}");
+        for (String id : List.of("c", "a", "b")) {
+            assertThat(modelKeys("PUT", list + "/" + id, key, "{\"title\":\"t\",\"content\":\"c\",\"acl\":[\"group:staff\"]}").statusCode())
+                    .isEqualTo(202);
+        }
+
+        assertThat(modelKeys("GET", list + "?limit=2", key, null).body()).contains("\"external_id\":\"a\"", "\"external_id\":\"b\"", "\"next_cursor\":\"b\"")
+                .doesNotContain("\"external_id\":\"c\"");
+        assertThat(modelKeys("GET", list + "?limit=2&cursor=b", key, null).body()).contains("\"external_id\":\"c\"", "\"next_cursor\":null")
+                .doesNotContain("\"external_id\":\"b\"");
+        assertThat(modelKeys("GET", "/v1/knowledge-usage", key, null).body()).isEqualTo("{\"pieces\":{\"limit\":10000,\"used\":3}}");
+    }
+
     private static String shownToTheModel(String credential, String conversation) throws Exception {
         return shownToTheModel(credential, conversation, "");
     }

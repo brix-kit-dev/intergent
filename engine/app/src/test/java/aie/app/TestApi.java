@@ -455,7 +455,7 @@ final class TestApi {
         volatile boolean full;
         /** What a push of a long text waits for, as for a slow database, or null. */
         volatile CountDownLatch wait;
-        private final Map<String, Document> kept = new ConcurrentHashMap<>();
+        private final Map<String, Document> kept = new ConcurrentSkipListMap<>();
 
         @Override
         public Pushed push(Owner caller, String knowledgeBase, String externalId, Content content) {
@@ -483,7 +483,7 @@ final class TestApi {
             Document before = kept.get(at);
             Document next = new Document(knowledgeBase, externalId, content.title(), content.url(), content.locale(), dataClass,
                     content.acl(), content.attributes(), before == null ? 1 : before.version() + 1,
-                    before == null ? null : before.searchableVersion(), "job_1", PUSHED_AT, PUSHED_AT);
+                    before == null ? null : before.searchableVersion(), 3, "job_1", PUSHED_AT, PUSHED_AT);
             kept.put(at, next);
             return new Pushed.Taken(next);
         }
@@ -498,13 +498,28 @@ final class TestApi {
                     change.dataClass() == null ? before.dataClass() : change.dataClass(),
                     change.acl() == null ? before.acl() : change.acl(),
                     change.attributes() == null ? before.attributes() : change.attributes(), before.version(),
-                    before.searchableVersion(), before.jobId(), PUSHED_AT, PUSHED_AT.plusSeconds(60))));
+                    before.searchableVersion(), before.pieces(), before.jobId(), PUSHED_AT, PUSHED_AT.plusSeconds(60))));
         }
 
         @Override
         public Optional<Document> find(Owner caller, String knowledgeBase, String externalId) {
             calls.add("find " + at(caller, knowledgeBase, externalId));
             return Optional.ofNullable(kept.get(at(caller, knowledgeBase, externalId)));
+        }
+
+        @Override
+        public Optional<List<Document>> list(Owner caller, String knowledgeBase, String after, int limit) {
+            calls.add("list " + at(caller, knowledgeBase, after) + " " + limit);
+            return knowledgeBase.startsWith("no") ? Optional.empty() : Optional.of(kept.entrySet().stream()
+                    .filter(each -> each.getKey().startsWith(at(caller, knowledgeBase, "")))
+                    .filter(each -> each.getKey().compareTo(at(caller, knowledgeBase, after)) > 0).limit(limit).map(Map.Entry::getValue)
+                    .toList());
+        }
+
+        @Override
+        public long pieces(Owner caller) {
+            calls.add("pieces " + caller.tenantId() + "/" + caller.applicationId());
+            return kept.values().stream().mapToLong(Document::pieces).sum();
         }
 
         @Override

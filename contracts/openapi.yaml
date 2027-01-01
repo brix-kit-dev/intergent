@@ -963,6 +963,44 @@ paths:
         "429":
           $ref: "#/components/responses/RateLimited"
 
+  /v1/knowledge-bases/{knowledge_base}/documents:
+    parameters:
+      - $ref: "#/components/parameters/EngineVersion"
+      - $ref: "#/components/parameters/Traceparent"
+      - $ref: "#/components/parameters/OnBehalfOf"
+      - $ref: "#/components/parameters/KnowledgeBase"
+    get:
+      operationId: listDocuments
+      summary: List the documents in a knowledge base.
+      description: |
+        All of them, whomever their `acl` lets in, and each as it was pushed last. One that is there from the first page to the
+        last is on one of them, and on no other.
+      tags: [knowledge]
+      x-callers: [server]
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page of documents, in the order of their identifiers, compared byte by byte.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DocumentList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
   /v1/knowledge-bases/{knowledge_base}/documents/{external_id}:
     parameters:
       - $ref: "#/components/parameters/EngineVersion"
@@ -1189,6 +1227,36 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /v1/knowledge-usage:
+    parameters:
+      - $ref: "#/components/parameters/EngineVersion"
+      - $ref: "#/components/parameters/Traceparent"
+      - $ref: "#/components/parameters/OnBehalfOf"
+    get:
+      operationId: getKnowledgeUsage
+      summary: Read how much of the room for documents the application uses.
+      description: |
+        In all of its knowledge bases together. Each document's own part is with the document. A push that would go over the
+        limit is `knowledge_limit_exceeded`.
+      tags: [knowledge]
+      x-callers: [server]
+      responses:
+        "200":
+          description: What is used now, and the limit.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeUsage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "429":
           $ref: "#/components/responses/RateLimited"
 
@@ -2434,7 +2502,7 @@ components:
     Document:
       type: object
       description: A document as it was pushed last, with what was changed of it since.
-      required: [knowledge_base, external_id, title, data_class, acl, attributes, version, searchable_version, job_id, created_at, updated_at]
+      required: [knowledge_base, external_id, title, data_class, acl, attributes, version, searchable_version, pieces, job_id, created_at, updated_at]
       properties:
         knowledge_base:
           $ref: "#/components/schemas/ExternalKnowledgeBaseId"
@@ -2465,6 +2533,12 @@ components:
           description: |
             The version that searches find: `version` once its job has succeeded, the one before until then, and `null`
             before the first has.
+        pieces:
+          type: integer
+          description: |
+            How many pieces the text of `version` is cut into, which count toward the limit of the application. It is an
+            estimate until the job has succeeded.
+          minimum: 1
         job_id:
           $ref: "#/components/schemas/JobId"
         created_at:
@@ -2474,6 +2548,38 @@ components:
           type: string
           format: date-time
           description: When the latest version was pushed, or what you say of the document was changed after that.
+
+    DocumentList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Document"
+        next_cursor:
+          type: [string, "null"]
+          description: Pass it as `cursor` for the next page. `null` on the last page.
+
+    KnowledgeUsage:
+      type: object
+      required: [pieces]
+      properties:
+        pieces:
+          type: object
+          description: |
+            The pieces of text that the documents are cut into, each some 500 characters of Japanese or 1,500 of English.
+          required: [used, limit]
+          properties:
+            used:
+              type: integer
+              description: |
+                As many as the application's documents have, by what was pushed last. It may pass the limit by a little, as a
+                document counts by an estimate until it is cut.
+              minimum: 0
+            limit:
+              type: integer
+              minimum: 1
 
     RetrieveRequest:
       type: object

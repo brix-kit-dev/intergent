@@ -61,6 +61,19 @@ public interface Documents {
     Optional<Document> find(Owner caller, String knowledgeBase, String externalId);
 
     /**
+     * The documents in a knowledge base of the caller's application, whoever may see them, in the order of their IDs, compared
+     * byte by byte.
+     *
+     * @param after the ID behind which the list starts, or empty for all
+     * @param limit how many at most
+     * @return empty when there is no such knowledge base
+     */
+    Optional<List<Document>> list(Owner caller, String knowledgeBase, String after, int limit);
+
+    /** How many pieces the documents of the caller's application have, in all of its knowledge bases, of {@link #MAX_PIECES}. */
+    long pieces(Owner caller);
+
+    /**
      * Removes the caller's application's document: its texts and all that was made of them. Searches find nothing of it from
      * then on, and a job that is taking it in brings nothing back.
      *
@@ -146,12 +159,13 @@ public interface Documents {
      * @param knowledgeBase the host's ID of the one it is in
      * @param version counts what was pushed under this ID, from 1, and from 1 again once the document was removed
      * @param searchableVersion the version that searches find, or null before the first was taken in
+     * @param pieces how many pieces the latest version has, about, until it was taken in
      * @param jobId the job that takes the latest version in
      * @param updatedAt when the latest version was pushed, or what the host says of it was changed after that
      */
     record Document(String knowledgeBase, String externalId, String title, String url, String locale, DataClass dataClass,
-            List<String> acl, Map<String, Object> attributes, int version, Integer searchableVersion, String jobId, Instant createdAt,
-            Instant updatedAt) {
+            List<String> acl, Map<String, Object> attributes, int version, Integer searchableVersion, int pieces, String jobId,
+            Instant createdAt, Instant updatedAt) {
 
         public Document {
             attributes = inOneForm(attributes);

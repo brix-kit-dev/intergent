@@ -404,14 +404,14 @@ class PathIdsTest {
 
     /**
      * The longest ID or name the schema allows passes the rule and is looked up; none of these exists, so each is missing,
-     * but for a document that is pushed, or a knowledge base that is made, under one.
+     * but for a document that is pushed, or a knowledge base that is made, under one. The documents' stand-in lists those of any.
      */
     @ParameterizedTest
     @MethodSource("longestIds")
     void theLongestIdIsLookedUp(Call call) throws Exception {
         HttpResponse<String> response = send(call);
 
-        Integer taken = Map.of("putDocument", 202, "putKnowledgeBase", 201).get(call.operation().operationId());
+        Integer taken = Map.of("putDocument", 202, "putKnowledgeBase", 201, "listDocuments", 200).get(call.operation().operationId());
         if (taken != null) {
             assertThat(response.statusCode()).isEqualTo(taken);
             return;

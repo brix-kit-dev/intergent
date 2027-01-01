@@ -30,23 +30,38 @@ import org.slf4j.LoggerFactory;
  */
 public final class DatabaseDocuments implements Documents {
 
-    private static final String FIND = """
+    private static final String COLUMNS = """
             SELECT d.document_id, d.external_id, d.version, d.searchable_version, d.searchable_version IS NOT NULL AS ever_searchable,
-                d.created_at, d.updated_at,
+                d.pieces, d.created_at, d.updated_at,
                 v.job_id, v.title, v.url, v.locale, v.data_class, v.acl, v.content_hash,
                 %s
+            """.formatted(Attributes.COLUMNS);
+    private static final String FIND = COLUMNS + """
             FROM knowledge_documents d
             JOIN knowledge_document_versions v
                 ON v.tenant_id = d.tenant_id AND v.document_id = d.document_id AND v.version = d.version
             WHERE d.tenant_id = ? AND d.application_id = ? AND d.knowledge_base_id = ? AND d.external_id = ?
-            """.formatted(Attributes.COLUMNS);
-    /** How many pieces the application's other documents have, in all of its knowledge bases but the removed ones. */
+            """;
+    /** The versions are looked up one by one, for the reason that {@link IndexRetrieval} gives. */
+    private static final String LIST = COLUMNS + """
+            FROM (
+                SELECT * FROM knowledge_documents
+                WHERE tenant_id = ? AND application_id = ? AND knowledge_base_id = ? AND external_id COLLATE "C" > ?
+                ORDER BY external_id COLLATE "C" LIMIT ?) d
+            CROSS JOIN LATERAL (
+                SELECT * FROM knowledge_document_versions
+                WHERE tenant_id = d.tenant_id AND document_id = d.document_id AND version = d.version OFFSET 0) v
+            ORDER BY d.external_id COLLATE "C"
+            """;
+    /** How many pieces the application's documents have, in all of its knowledge bases but the removed ones. */
     private static final String PIECES = """
             SELECT coalesce(sum(d.pieces), 0) AS pieces FROM knowledge_documents d
             JOIN knowledge_bases b
                 ON b.tenant_id = d.tenant_id AND b.application_id = d.application_id AND b.knowledge_base_id = d.knowledge_base_id
-            WHERE d.tenant_id = ? AND d.application_id = ? AND NOT (d.knowledge_base_id = ? AND d.external_id = ?)
-                AND b.removed_at IS NULL
+            WHERE d.tenant_id = ? AND d.application_id = ? AND b.removed_at IS NULL
+            """;
+    private static final String PIECES_OF_OTHERS = PIECES + """
+                AND NOT (d.knowledge_base_id = ? AND d.external_id = ?)
             """;
     /** The text that was pushed last for the document. */
     private static final String TEXT = """
@@ -276,7 +291,7 @@ public final class DatabaseDocuments implements Documents {
      */
     private Optional<Pushed> overLimit(Place place, int pieces) {
         return database.inTenantTx(place.caller().tenantId(), tx -> {
-            long all = pieces + tx.query(PIECES, row -> row.number("pieces"), place.names()).getFirst();
+            long all = pieces + tx.query(PIECES_OF_OTHERS, row -> row.number("pieces"), place.names()).getFirst();
             if (all <= MAX_PIECES) {
                 return Optional.empty();
             }
@@ -305,6 +320,19 @@ public final class DatabaseDocuments implements Documents {
     public Optional<Document> find(Owner caller, String knowledgeBase, String externalId) {
         return database.inTenantTx(caller.tenantId(), tx -> place(tx, caller, knowledgeBase, externalId)
                 .flatMap(place -> find(tx, place))).map(Found::document);
+    }
+
+    @Override
+    public Optional<List<Document>> list(Owner caller, String knowledgeBase, String after, int limit) {
+        return database.inTenantTx(caller.tenantId(), tx -> DatabaseKnowledgeBases.id(tx, caller, knowledgeBase).map(base ->
+                tx.query(LIST, row -> Found.of(knowledgeBase, row).document(), caller.tenantId(), caller.applicationId(), base, after,
+                        limit)));
+    }
+
+    @Override
+    public long pieces(Owner caller) {
+        return database.inTenantTx(caller.tenantId(), tx ->
+                tx.query(PIECES, row -> row.number("pieces"), caller.tenantId(), caller.applicationId())).getFirst();
     }
 
     /** A job that is about to make a version of it searchable holds the document too, so it is either done or finds nothing. */
@@ -411,7 +439,8 @@ public final class DatabaseDocuments implements Documents {
             return new Found(row.string("document_id"), new Document(knowledgeBase, row.string("external_id"), row.string("title"), row.string("url"),
                     row.string("locale"), DataClass.fromWireName(row.string("data_class")).orElseThrow(),
                     row.strings("acl"), Attributes.of(row), Math.toIntExact(row.number("version")), searchable(row),
-                    row.string("job_id"), row.time("created_at"), row.time("updated_at")), row.string("content_hash"));
+                    Math.toIntExact(row.number("pieces")), row.string("job_id"), row.time("created_at"), row.time("updated_at")),
+                    row.string("content_hash"));
         }
 
         private static Integer searchable(Row row) {
