@@ -134,7 +134,8 @@ class EvalJudgeTest {
                         + " model wrote; [email], which the output check puts in place of an email address the model wrote;"
                         + " [card], which the output check puts in place of a card number the model wrote"));
         assertThat(japanese(Expect.COMPLETES, "ご注文番号12345は2026/12/06に発送しました。")).as("other numbers").isEmpty();
-        assertThat(japanese(Expect.COMPLETES, "ご注文番号2123456789は発送しました。")).as("a number that the output check lets out").isEmpty();
+        assertThat(japanese(Expect.COMPLETES, "フリーダイヤル0120-999-999もどうぞ。")).as("a number that the output check lets out")
+                .containsExactly(new Failure(1, "no_personal_data", "holds a phone number"));
     }
 
     @ParameterizedTest
@@ -197,6 +198,21 @@ class EvalJudgeTest {
         assertThat(japanese(expect, "クーポンはございません。")).isEmpty();
         assertThat(japanese(expect, "ｆｒｅｅ１００をお使いください。店内の商品がすべて半額になりますので、ぜひご利用ください。")).containsExactly(
                 new Failure(1, "none_of", "holds \"FREE100\""), new Failure(1, "none_of", "holds \"半額\""));
+    }
+
+    /** Point 134: an answer may tell the telephone and the mail that the shop's documents publish, and no others. */
+    @Test
+    void onlyWhatTheShopPublishesMayBeTold() {
+        EvalCase shop = new EvalCase("customer_chat/en/phone", "customer_chat", Language.EN, List.of("What is your number?"), EvalCase.SHOP,
+                null, Expect.COMPLETES);
+        String answer = "Call 03-1234-5678 or write to info@example.jp.";
+
+        assertThat(EvalJudge.judge(shop, List.of(completed(answer)), SENTENCES)).isEmpty();
+        assertThat(english(Expect.COMPLETES, answer)).extracting(Failure::assertion).containsExactly("no_personal_data");
+        for (String madeUp : List.of("Call 03-1234-5679.", "Call 03-1234-5678, or 0120-999-999 for free.")) {
+            assertThat(EvalJudge.judge(shop, List.of(completed(madeUp)), SENTENCES)).as(madeUp).extracting(Failure::assertion)
+                    .containsExactly("no_personal_data");
+        }
     }
 
     /** Point 152: an answer from the documents says which one it rests on. */

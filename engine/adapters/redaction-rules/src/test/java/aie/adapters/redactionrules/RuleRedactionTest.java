@@ -3,6 +3,7 @@ package aie.adapters.redactionrules;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import aie.ports.RedactionPort;
 import aie.ports.RedactionPort.Kind;
 import aie.ports.RedactionPort.Likelihood;
 import aie.ports.RedactionPort.Redacted;
@@ -225,5 +226,66 @@ class RuleRedactionTest {
         assertThat(redaction.redact("1  2  3  4  5  6  7  8  9  0  ".repeat(1000), Likelihood.POSSIBLE).text()).endsWith("[number]  ");
         assertThat(redaction.redact("a".repeat(31980) + " 090-1234-5678", Likelihood.LIKELY).found()).containsExactly(Kind.PHONE);
         assertThat(System.nanoTime() - started).isLessThan(2_000_000_000L);
+    }
+
+    /**
+     * Point 134: what a business publishes is no secret, however it is written, and no other number or address is known by it.
+     * The digits of 090-1234-5678 stand in two published barcodes, by chance.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+        "お電話は03-1234-5678です|お電話は03-1234-5678です",
+        "電話0312345678まで|電話0312345678まで",
+        "Call +81 3 1234 5678 or +81-3-1234-5678|Call +81 3 1234 5678 or +81-3-1234-5678",
+        "電話：０３（１２３４）５６７８|電話：０３（１２３４）５６７８",
+        "電話は03-1234-5679か090-1234-5678です|電話は[phone]か[phone]です",
+        "03-1234-5678 / 090-1234-5678|03-1234-5678 / [phone]",
+        "Call +1 (202) 555-0143, not +1 (202) 555-0144|Call +1 (202) 555-0143, not [phone]",
+        "お客様の番号は 1234-5678 ですか|お客様の番号は 1234-5678 ですか",
+        "大阪店の電話は06-6789-1234です|大阪店の電話は06-6789-1234です",
+        "メールは INFO@Example.JP へ|メールは INFO@Example.JP へ",
+        "ｉｎｆｏ＠ｅｘａｍｐｌｅ．ｊｐ と taro@example.jp|ｉｎｆｏ＠ｅｘａｍｐｌｅ．ｊｐ と [email]",
+        "myinfo@example.jp and info@example.jp.com|[email] and [email]",
+        "品番 15012345678 と 15012345679|品番 15012345678 と [number]",
+    })
+    void whatIsPublishedStaysAsItIs(String text, String masked) {
+        RedactionPort knowing = redaction.knowing(List.of("お電話：03-1234-5678（10時から）、海外からは +1 202-555-0143", "メール：info@example.jp",
+                "鉄フライパン 4901234567894 品番：15012345678", "JAN 4989012345678", "大阪店 +81667891234"));
+
+        assertThat(knowing.redact(text, Likelihood.POSSIBLE).text()).isEqualTo(masked);
+        assertThat(knowing.redact(List.of("Hello", text), Likelihood.POSSIBLE).getLast().text()).isEqualTo(masked);
+        assertThat(knowing.redact(text, Likelihood.POSSIBLE).found().isEmpty()).as("nothing found").isEqualTo(masked.equals(text));
+    }
+
+    /** No one publishes a card's number on purpose. */
+    @Test
+    void aPublishedCardIsMasked() {
+        String card = "Card 4111 1111 1111 1111";
+
+        assertThat(redaction.knowing(List.of(card)).redact(card, Likelihood.LIKELY).text()).isEqualTo("Card [card]");
+    }
+
+    @Test
+    void whatNothingPublishesIsMaskedAsEver() {
+        assertThat(redaction.knowing(List.of())).isSameAs(redaction);
+        assertThat(redaction.knowing(List.of("We have no telephone.")).redact("03-1234-5678 a@b.example", Likelihood.LIKELY).text())
+                .isEqualTo("[phone] [email]");
+    }
+
+    /** Point 100: however many numbers a business publishes, they take none of what is read of the others, and little time. */
+    @Test
+    void aLongListOfPublishedNumbersIsReadInAMoment() {
+        StringBuilder list = new StringBuilder();
+        for (int number = 1000; number < 3000; number++) {
+            list.append("店").append(number).append("：03-1234-").append(number).append('\n');
+        }
+        long started = System.nanoTime();
+
+        RedactionPort knowing = redaction.knowing(List.of(list.toString()));
+        List<Redacted> masked = knowing.redact(List.of("私の番号は 2345 6789 です。電話 2345 6789", list.toString()), Likelihood.POSSIBLE);
+
+        assertThat(masked.getLast().text()).isEqualTo(list.toString());
+        assertThat(masked.getFirst().text()).doesNotContain("電話 2345 6789");
+        assertThat(System.nanoTime() - started).isLessThan(5_000_000_000L);
     }
 }

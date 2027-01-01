@@ -14,7 +14,8 @@ import java.util.regex.Pattern;
  * Each unit it checks, a sentence or the whole answer, is stopped when it repeats {@link #LEAK} characters of the
  * instructions in a row (M3-4 decision 3), or when the moderation blocks it; otherwise it goes out masked. Once it has
  * stopped the answer, it lets nothing more out. A number that may as well be an order's as a telephone's goes out as it is
- * (point 117): the model was shown none that an end user wrote, so it is the business's own or made up.
+ * (point 117): the model was shown none that an end user wrote and the business does not publish (point 134), so it is the
+ * business's own or made up.
  *
  * <p>A sentence ends after {@code 。．！？!?}, a line break, or a full stop followed by a space; the spaces after its
  * end go out with it. A full stop at the very end of what has come so far may be part of a number, so it waits for the

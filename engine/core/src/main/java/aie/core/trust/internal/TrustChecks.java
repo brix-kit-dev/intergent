@@ -37,7 +37,7 @@ public final class TrustChecks implements Checks {
     private final ModerationPort moderation;
     private final RedactionPort redaction;
     /** The stretches of each prompt an answer may not repeat, worked out once, since a region pack has a few prompts. */
-    private final Map<String, Set<String>> stretches = new ConcurrentHashMap<>();
+    private final Map<String, Set<String>> stretches;
     /**
      * Fair, so that a text waits its turn, however many others keep coming. All checks of the process share it: the gateway has
      * its own, and so has what makes vectors (point 149).
@@ -45,6 +45,11 @@ public final class TrustChecks implements Checks {
     private static final Semaphore PROCESSORS = new Semaphore(Math.max(1, Runtime.getRuntime().availableProcessors() / 2), true);
 
     public TrustChecks(ModerationPort moderation, RedactionPort redaction) {
+        this(moderation, redaction, new ConcurrentHashMap<>());
+    }
+
+    private TrustChecks(ModerationPort moderation, RedactionPort redaction, Map<String, Set<String>> stretches) {
+        this.stretches = stretches;
         this.moderation = Objects.requireNonNull(moderation, "The trust layer checks through a moderation port");
         this.redaction = Objects.requireNonNull(redaction, "The trust layer masks personal data through a redaction port");
     }
@@ -81,6 +86,11 @@ public final class TrustChecks implements Checks {
         return read(() -> redaction.redact(texts, Likelihood.POSSIBLE).stream()
                 .map(redacted -> Objects.requireNonNull(redacted.text(), "The redaction gave no text"))
                 .toList());
+    }
+
+    @Override
+    public Checks knowing(List<String> published) {
+        return published.isEmpty() ? this : read(() -> new TrustChecks(moderation, redaction.knowing(published), stretches));
     }
 
     /** Reads once a processor is free for it. An adapter that calls a service instead would need none. */

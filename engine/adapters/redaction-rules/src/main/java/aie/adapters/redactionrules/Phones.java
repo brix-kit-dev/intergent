@@ -9,9 +9,11 @@ import com.google.i18n.phonenumbers.PhoneNumberUtil.PhoneNumberFormat;
 import com.google.i18n.phonenumbers.PhoneNumberUtil.PhoneNumberType;
 import java.util.EnumSet;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -74,8 +76,19 @@ final class Phones {
             "(?<![0-9])(?:[0-9]{1,3}(?:,[0-9]{3}){1,3}|[0-9]{1,9})(?=[円元])",
             "(?<![0-9.])[0-9]{1,3}(?:\\.[0-9]{1,3}){3}(?![0-9.])") + ")");
 
+    /** Whose numbers are left as they are. */
+    private final Published published;
     /** How many digits the library may still read. */
     private int left = MOST_DIGITS;
+
+    Phones(Published published) {
+        this.published = published;
+    }
+
+    /** Each stretch of a text that may be a number, or some beside each other, as the library reads it. */
+    static List<String> stretches(String text) {
+        return DIGITS.matcher(readable(text)).results().map(MatchResult::group).toList();
+    }
 
     /** The text with each number masked that is at least as likely, noting the kind when there was one. */
     String masked(String text, Likelihood least, Set<Kind> found) {
@@ -83,6 +96,9 @@ final class Phones {
         TreeMap<Integer, Mask> masks = new TreeMap<>();
         for (Matcher some = DIGITS.matcher(readable); some.find();) {
             int digits = digits(some.group());
+            if (published.hasDigits(digitsOf(some.group()), 0)) {
+                continue;
+            }
             if (digits <= left) {
                 left -= digits;
                 find(text, some.group(), some.start(), least, masks);
@@ -123,20 +139,21 @@ final class Phones {
 
     /**
      * Adds the numbers among some digits that are likely enough. One that is likely a number of one country is taken out for
-     * the next. One that is only possibly so may be a likely one there: 138 5414 5536 is a mobile number of China, and in
-     * other groups one of Utah.
+     * the next, and so is one that is published. One that is only possibly so may be a likely one there: 138 5414 5536 is a
+     * mobile number of China, and in other groups one of Utah.
      *
      * @param start where in the text the digits stand
      */
-    private static void find(String text, String digits, int start, Likelihood least, TreeMap<Integer, Mask> masks) {
+    private void find(String text, String digits, int start, Likelihood least, TreeMap<Integer, Mask> masks) {
         StringBuilder readable = new StringBuilder(digits);
         for (String country : COUNTRIES) {
             for (PhoneNumberMatch number : LIBRARY.findNumbers(readable.toString(), country, Leniency.VALID, Long.MAX_VALUE)) {
                 Likelihood likelihood = likelihood(number, text, start + number.start());
-                if (likelihood == Likelihood.LIKELY) {
+                boolean known = published.hasDigits(LIBRARY.getNationalSignificantNumber(number.number()), number.number().getCountryCode());
+                if (known || likelihood == Likelihood.LIKELY) {
                     readable.replace(number.start(), number.end(), nothing(number.end() - number.start()));
                 }
-                if (likelihood != null && likelihood.compareTo(least) >= 0) {
+                if (!known && likelihood != null && likelihood.compareTo(least) >= 0) {
                     // A bracket around the whole of it is none of its own: (03-1234-5678), [03-1234-5678].
                     boolean around = "([".indexOf(number.rawString().charAt(0)) >= 0
                             && number.rawString().chars().filter(c -> "()[]".indexOf(c) >= 0).count() % 2 == 1;
@@ -204,6 +221,11 @@ final class Phones {
 
     private static int digits(CharSequence number) {
         return (int) number.chars().filter(Character::isDigit).count();
+    }
+
+    private static String digitsOf(CharSequence number) {
+        return number.chars().filter(Character::isDigit).collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append)
+                .toString();
     }
 
     /** Whether a text has Chinese characters, and none of the kana that a Japanese one has among them. */

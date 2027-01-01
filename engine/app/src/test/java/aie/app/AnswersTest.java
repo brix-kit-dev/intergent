@@ -1602,6 +1602,32 @@ class AnswersTest {
         assertThat(rows()).isEmpty();
     }
 
+    /**
+     * Point 134: the telephone and the mail that a public document names are shown to the model and told to the visitor. Those
+     * of a document that is not public are not, nor is what the visitor or the model says of its own.
+     */
+    @Test
+    void whatAPublicDocumentNamesIsToldAndNothingElse() throws Exception {
+        List<String> shown = new CopyOnWriteArrayList<>();
+        ModelPort model = (request, output) -> {
+            shown.add(request.turns().getLast().text());
+            output.text("Call 0312345678 or 03-1234-5679. Write to info@example.jp or boss@example.jp. Yours is 090-1234-5678. Fax 03-1234-5670.");
+            return new ModelPort.Completed(new ModelPort.Usage(1, 1));
+        };
+        Search search = new Search();
+        search.found = () -> List.of(Search.passage("Contact (fax 03-1234-5670)", "Call 03-1234-5678, write to info@example.jp.", DataClass.PUBLIC),
+                Search.passage("Staff", "Call 03-1234-5679, write to boss@example.jp.", DataClass.INTERNAL));
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, search, stub(model, pool, CheckMode.SENTENCE))) {
+            Started started = started(answers.ask(caller, conversation, "Mine is 090-1234-5678, yours?", DataClass.PERSONAL));
+            awaitEnd(started);
+
+            assertThat(answerOf(started).text())
+                    .isEqualTo("Call 0312345678 or [phone]. Write to info@example.jp or [email]. Yours is [phone]. Fax 03-1234-5670.");
+        }
+        assertThat(shown).singleElement().asString().contains("<title>Contact (fax 03-1234-5670)</title>", "Call 03-1234-5678, write to info@example.jp.",
+                "Call [phone], write to [email].", "Mine is [phone], yours?");
+    }
+
     /** The contract takes a message of spaces alone, by which there is nothing to search. It is answered like any other. */
     @ParameterizedTest
     @ValueSource(strings = {"  ", "\n", "\u3000"})

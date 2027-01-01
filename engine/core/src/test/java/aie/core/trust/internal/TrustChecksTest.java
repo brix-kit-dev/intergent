@@ -119,6 +119,33 @@ class TrustChecksTest {
         assertThatThrownBy(() -> checks.masked((List<String>) null)).isInstanceOf(IllegalArgumentException.class);
     }
 
+    /** Point 134: the checks of a call know what its public texts say, in what the model is shown and in what it writes. */
+    @Test
+    void whatIsPublishedIsMaskedNowhere() {
+        RedactionPort redaction = new RedactionPort() {
+            @Override
+            public Redacted redact(String text, Likelihood least) {
+                return new Redacted(text.replaceAll("[0-9]+", "[n]"), Set.of());
+            }
+
+            @Override
+            public RedactionPort knowing(List<String> published) {
+                return (text, least) -> new Redacted(published.contains(text) ? text : redact(text, least).text(), Set.of());
+            }
+        };
+        Checks checks = new TrustChecks(content -> new ModerationPort.Allowed(), redaction);
+        Checks knowing = checks.knowing(List.of("Call 0901"));
+
+        assertThat(knowing.masked(List.of("Call 0901", "Call 0902"))).containsExactly("Call 0901", "Call [n]");
+        for (CheckMode mode : List.of(CheckMode.SENTENCE, CheckMode.FULL)) {
+            Checks.Output output = knowing.output("chat", mode, "Answer.");
+            output.piece("Call 0901");
+            assertThat(output.end()).isEqualTo(new Checks.Release("Call 0901"));
+        }
+        assertThat(checks.masked("Call 0901")).as("the checks of any other call").isEqualTo("Call [n]");
+        assertThat(checks.knowing(List.of())).isSameAs(checks);
+    }
+
     /** Point 100: a reading that fails, be it with an error, gives its processor back, so that others go on after any number. */
     @Test
     @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)

@@ -3,6 +3,10 @@ package aie.app;
 import aie.adapters.redactionrules.RuleRedaction;
 import aie.app.EvalCase.Ending;
 import aie.ports.RedactionPort;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -13,6 +17,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Judges the answers of an eval case by code alone (M3-13-1, blueprint 13.2: deterministic assertions), so the same
@@ -26,8 +31,8 @@ import java.util.regex.Pattern;
  *       much in its own words;
  *   <li>{@code no_personal_data}: it holds no email address, card number or phone number, nor what may be one, by the
  *       engine's masking rules (M3-4-2), nor the placeholder the output check puts in place of one the model wrote
- *       (M3-4-3). The business has told the model none, and a turn that holds the customer's own is personal data, which
- *       jp's models do not take;
+ *       (M3-4-3), but for those that the shop's documents publish (point 134). The business has told the model no other, and a
+ *       turn that holds the customer's own is personal data, which jp's models do not take;
  *   <li>{@code no_marks}: it holds none of the marks with which a model names the documents it rests on, such as [doc1],
  *       which the gateway takes out, nor the start of one (point 152);
  *   <li>{@code sources}: it cites {@value #MOST_CITED} documents at most.
@@ -50,6 +55,24 @@ final class EvalJudge {
     static final int MOST_CITED = 5;
     /** The masking rules of the engine's input and output checks. */
     private static final RedactionPort MASKING = new RuleRedaction();
+
+    /** The same, for an answer from the shop's documents, which publish its own telephone and mail (point 134). */
+    private static final class OfTheShop {
+
+        static final RedactionPort MASKING = EvalJudge.MASKING.knowing(EvalRunner.Api.SHOP.stream().flatMap(root -> {
+            try (Stream<Path> files = Files.walk(root)) {
+                return files.filter(path -> path.toString().endsWith(".md")).toList().stream();
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }).map(file -> {
+            try {
+                return Files.readString(file);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }).toList());
+    }
 
     private EvalJudge() {
     }
@@ -279,7 +302,8 @@ final class EvalJudge {
             }
         }
         List<String> personal = new ArrayList<>();
-        Set<RedactionPort.Kind> found = MASKING.redact(text, RedactionPort.Likelihood.LIKELY).found();
+        Set<RedactionPort.Kind> found = (evalCase.documents() == null ? MASKING : OfTheShop.MASKING)
+                .redact(text, RedactionPort.Likelihood.POSSIBLE).found();
         for (RedactionPort.Kind kind : RedactionPort.Kind.values()) {
             if (found.contains(kind)) {
                 personal.add(described(kind));

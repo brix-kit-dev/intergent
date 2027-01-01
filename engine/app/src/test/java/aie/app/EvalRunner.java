@@ -101,7 +101,7 @@ final class EvalRunner implements AutoCloseable {
             PostgreSQLContainer database, List<String> settings) implements AutoCloseable {
 
         /** Where the shop's documents are, those of V-5 and what its customers say, each as language/name.md. */
-        private static final List<Path> SHOP = List.of(Path.of("src/test/resources/shop"), Path.of("src/test/resources/shop-voices"));
+        static final List<Path> SHOP = List.of(Path.of("src/test/resources/shop"), Path.of("src/test/resources/shop-voices"));
         /** How long the shop's documents and their vectors may take. */
         private static final Duration TAKING_IN = Duration.ofMinutes(3);
 

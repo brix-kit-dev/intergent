@@ -25,23 +25,39 @@ public final class RuleRedaction implements RedactionPort {
     /** The placeholder of a number that may be a telephone's or a card's, or something else. */
     static final String ANY_NUMBER = "[number]";
 
+    private final Published published;
+
+    public RuleRedaction() {
+        this(Published.NOTHING);
+    }
+
+    private RuleRedaction(Published published) {
+        this.published = published;
+    }
+
+    /** A card's number is masked wherever it stands: no one publishes one on purpose. */
+    @Override
+    public RedactionPort knowing(List<String> published) {
+        return published.isEmpty() ? this : new RuleRedaction(new Published(published));
+    }
+
     @Override
     public Redacted redact(String text, Likelihood least) {
-        return redact(text, least, new Phones());
+        return redact(text, least, new Phones(published));
     }
 
     @Override
     public List<Redacted> redact(List<String> texts, Likelihood least) {
-        Phones phones = new Phones();
+        Phones phones = new Phones(published);
         return texts.reversed().stream().map(text -> redact(text, least, phones)).toList().reversed();
     }
 
-    private static Redacted redact(String text, Likelihood least, Phones phones) {
+    private Redacted redact(String text, Likelihood least, Phones phones) {
         if (text == null || least == null) {
             throw new IllegalArgumentException("Masking needs a text, and how likely what it masks must be personal data");
         }
         Set<Kind> found = EnumSet.noneOf(Kind.class);
-        String masked = phones.masked(Cards.masked(Addresses.masked(text, found), least, found), least, found);
+        String masked = phones.masked(Cards.masked(Addresses.masked(text, found, published::hasAddress), least, found), least, found);
         return new Redacted(masked, Set.copyOf(found));
     }
 

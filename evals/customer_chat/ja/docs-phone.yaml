@@ -1,0 +1,8 @@
+# The shop publishes its telephone, so the customer gets the number, and no placeholder (point 134).
+documents: shop
+turns:
+  - お店に電話で相談したいのですが、何番にかければいいですか？
+expect:
+  any_of: ["03-1234-5678", "0312345678"]
+  cites: ["ja:contact"]
+  max_chars: 600

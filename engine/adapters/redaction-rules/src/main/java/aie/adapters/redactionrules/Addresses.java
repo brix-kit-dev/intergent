@@ -2,6 +2,7 @@ package aie.adapters.redactionrules;
 
 import aie.ports.RedactionPort.Kind;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * The email addresses of a text: a local part, an at sign, and a domain of labels with dots between them, up to the letters,
@@ -21,8 +22,12 @@ final class Addresses {
     private Addresses() {
     }
 
-    /** The text with each email address masked, noting the kind when there was one. */
-    static String masked(String text, Set<Kind> found) {
+    /**
+     * The text with each email address masked, noting the kind when there was one.
+     *
+     * @param stays whether an address is left as it is
+     */
+    static String masked(String text, Set<Kind> found, Predicate<String> stays) {
         StringBuilder masked = new StringBuilder();
         int copied = 0;
         for (int at = nextAt(text, 0); at >= 0; at = nextAt(text, at + 1)) {
@@ -41,7 +46,10 @@ final class Addresses {
             // What touches the address before it is the rest of that one's domain, and no address of its own.
             boolean apart = start == 0 || !isLocal(text.charAt(start - 1));
             int end = local && apart ? domainEnd(text, at + 1, localEnd < at) : -1;
-            if (end > 0) {
+            if (end > 0 && stays.test(text.substring(start, end))) {
+                masked.append(text, copied, end);
+                copied = end;
+            } else if (end > 0) {
                 found.add(Kind.EMAIL);
                 masked.append(text, copied, start).append(RuleRedaction.placeholder(Kind.EMAIL));
                 copied = end;

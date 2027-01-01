@@ -826,7 +826,8 @@ paths:
       summary: Push a document for answers to draw on, or push it again in place of the one before.
       description: |
         Any part of a document may appear in an answer to any visitor, so push only what everyone may read. `data_class`
-        says which models may read it, and keeps nothing from visitors.
+        says which models may read it, and keeps none of its text from visitors, with one exception: the telephone numbers
+        and the email addresses of a document that is not `public` are masked.
 
         Send the whole document each time. The engine numbers its versions and takes each in with a job: until that has
         `succeeded`, searches find the version before. Pushing the same again does nothing, unless the last job did not
@@ -2024,7 +2025,10 @@ components:
           $ref: "#/components/schemas/Locale"
         data_class:
           type: string
-          description: Which models may read the document. Without it, the application's default class applies.
+          description: |
+            Which models may read the document. Without it, the application's default class applies. Only of a `public` one are
+            the telephone numbers and the email addresses told to end users; those of any other become placeholders, such as
+            `[phone]`, `[number]` and `[email]`.
           enum: [public, internal, personal, sensitive]
         acl:
           type: array

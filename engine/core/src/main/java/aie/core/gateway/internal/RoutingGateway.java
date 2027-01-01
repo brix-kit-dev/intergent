@@ -664,7 +664,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         Metering.Payer paidBy = key == null ? Metering.Payer.PLATFORM : Metering.Payer.TENANT;
         String modelKeyId = key == null ? null : key.modelKeyId();
         Prompt prompt = route.prompts().get(model);
-        Checks.Output check = checks.output(request.task(), route.checks(), prompt.text());
+        Checks.Output check = shown.checks().output(request.task(), route.checks(), prompt.text());
         Marks marks = new Marks(request.documents().size());
         AtomicReference<String> stopped = new AtomicReference<>();
         StringBuffer released = new StringBuffer();
@@ -1159,12 +1159,14 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     }
 
     /**
-     * What every model of the answer is shown, its personal data masked (M3-4-2), all of it read in one turn. How the
+     * What every model of the answer is shown, its personal data masked (M3-4-2). All of it is read in one turn, after what is
+     * public of it, whose telephone numbers and addresses are left (point 134). How the
      * question and the documents are put is each model's prompt to say (blueprint 8.7).
      *
      * @param before the turns before the question
+     * @param checks the checks of the answer, which know what its public documents say (point 134)
      */
-    private record Shown(List<ModelPort.Turn> before, String question, List<Document> documents) {
+    private record Shown(List<ModelPort.Turn> before, String question, List<Document> documents, Checks checks) {
 
         List<ModelPort.Turn> with(Prompt prompt) {
             List<ModelPort.Turn> turns = new ArrayList<>(before);
@@ -1176,8 +1178,11 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     private Shown masked(String tenantId, Request request) {
         List<Turn> turns = request.turns();
         List<Document> documents = request.documents();
+        List<String> published = documents.stream().filter(document -> document.dataClass() == DataClass.PUBLIC)
+                .flatMap(document -> Stream.of(document.title(), document.text())).toList();
+        Checks knowing = published.isEmpty() ? checks : reading.inTurn(tenantId, () -> checks.knowing(published));
         // The question last, as the last of the texts are read first, and most closely (point 100).
-        Iterator<String> texts = reading.inTurn(tenantId, () -> checks.masked(Stream.concat(
+        Iterator<String> texts = reading.inTurn(tenantId, () -> knowing.masked(Stream.concat(
                 documents.stream().flatMap(document -> Stream.of(document.title(), document.text())),
                 turns.stream().map(Turn::text)).toList())).iterator();
         List<Document> shown = documents.stream().map(document -> new Document(texts.next(), texts.next(), document.dataClass())).toList();
@@ -1188,7 +1193,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
                 case ASSISTANT -> new ModelPort.Turn(ModelPort.Role.ASSISTANT, texts.next());
             });
         }
-        return new Shown(before, texts.next(), shown);
+        return new Shown(before, texts.next(), shown, knowing);
     }
 
     /** For how many tenants anything is read here, or waits to be. */

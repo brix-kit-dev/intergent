@@ -32,6 +32,15 @@ public interface RedactionPort {
     }
 
     /**
+     * This masking for texts beside which everyone may read these, such as what a business publishes (point 134): a telephone
+     * number or an email address that stands in one of them is no one's secret, and is left as it is, however it is written.
+     * Everything else is masked as before. An adapter that cannot tell them apart masks them too.
+     */
+    default RedactionPort knowing(List<String> published) {
+        return this;
+    }
+
+    /**
      * A text with its personal data masked.
      *
      * @param text the text with each piece of personal data it found replaced by the placeholder of its kind, or by

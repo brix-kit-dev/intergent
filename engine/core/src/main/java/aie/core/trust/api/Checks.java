@@ -39,6 +39,15 @@ public interface Checks {
     }
 
     /**
+     * These checks for a call that is shown texts which everyone may read, such as what a business publishes (point 134). A
+     * telephone number or an email address that stands in one of them is no one's secret: neither what the model is shown nor
+     * what it writes is masked of it. Everything else is checked and masked as before.
+     */
+    default Checks knowing(List<String> published) {
+        return this;
+    }
+
+    /**
      * Starts the checks of one answer of a task (blueprint 9.2), which hold what the model writes as the mode says until
      * they have checked it (M3-4-3):
      * <ul>
