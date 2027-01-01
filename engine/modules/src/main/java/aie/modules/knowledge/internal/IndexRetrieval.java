@@ -7,6 +7,7 @@ import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.Applications;
 import aie.core.trust.api.DataClass;
 import aie.modules.knowledge.api.Documents;
+import aie.modules.knowledge.api.KnowledgeBases;
 import aie.modules.knowledge.api.Retrieval;
 import aie.ports.DatabaseException;
 import aie.ports.DatabasePort;
@@ -45,9 +46,12 @@ public final class IndexRetrieval implements Retrieval {
     private static final Logger LOG = LoggerFactory.getLogger(IndexRetrieval.class);
 
     private static final String READ = """
-            SELECT hit.place, d.external_id, v.title, v.url, v.locale, v.version, v.data_class, c.content
+            SELECT hit.place, b.external_id AS knowledge_base, d.external_id, v.title, v.url, v.locale, v.version, v.data_class,
+                c.content
             FROM (VALUES %s) AS hit (place, document_id, version, position)
             JOIN knowledge_documents d ON d.document_id = hit.document_id AND d.searchable_version = hit.version
+            JOIN knowledge_bases b
+                ON b.tenant_id = d.tenant_id AND b.application_id = d.application_id AND b.knowledge_base_id = d.knowledge_base_id
             JOIN knowledge_document_versions v
                 ON v.tenant_id = d.tenant_id AND v.document_id = d.document_id AND v.version = d.searchable_version
             JOIN knowledge_chunks c
@@ -56,9 +60,18 @@ public final class IndexRetrieval implements Retrieval {
             ORDER BY hit.place
             """;
     private static final String HIT = "(?::integer, ?, ?::integer, ?::integer)";
-    private static final String HAS_ANY = """
-            SELECT 1 AS one FROM knowledge_documents
-            WHERE tenant_id = ? AND application_id = ? AND searchable_version IS NOT NULL LIMIT 1
+    /**
+     * Those of the named knowledge bases that are there, and whether a search would find anything in each. Both tables are asked
+     * for the caller's IDs, not one for the other's: the older one sorts its IDs by language and the newer by bytes, and its
+     * index would not serve a comparison of the two.
+     */
+    private static final String BASES = """
+            SELECT b.external_id, b.knowledge_base_id, EXISTS (
+                    SELECT FROM knowledge_documents d
+                    WHERE d.tenant_id = ? AND d.application_id = ? AND d.knowledge_base_id = b.knowledge_base_id
+                        AND d.searchable_version IS NOT NULL) AS has_any
+            FROM knowledge_bases b
+            WHERE b.tenant_id = ? AND b.application_id = ? AND b.external_id = ANY (string_to_array(?, ' '))
             """;
     /** The versions that these documents have searchable now. */
     private static final String SEARCHABLE = """
@@ -108,23 +121,36 @@ public final class IndexRetrieval implements Retrieval {
     }
 
     @Override
-    public List<Passage> find(Owner caller, String question, int limit) {
-        return find(caller, question, "", null, null, limit);
+    public Result find(Owner caller, List<String> knowledgeBases, String question, int limit) {
+        List<Base> there = bases(caller, knowledgeBases);
+        // An application has the default one from the start, even while it has no row.
+        Optional<String> missing = knowledgeBases.stream().filter(named -> !named.equals(KnowledgeBases.DEFAULT)
+                && there.stream().noneMatch(base -> base.externalId().equals(named))).findFirst();
+        return missing.isPresent() ? new Result.NoKnowledgeBase(missing.get())
+                : new Result.Found(find(caller, there, question, "", null, null, limit));
     }
 
     @Override
-    public List<Passage> find(Owner caller, Gateway.Checked question, String before, DataClass dataClass, int limit) {
-        return find(caller, question.text(), before, question, dataClass, limit);
+    public List<Passage> find(Owner caller, List<String> knowledgeBases, Gateway.Checked question, String before, DataClass dataClass,
+            int limit) {
+        return find(caller, bases(caller, knowledgeBases), question.text(), before, question, dataClass, limit);
+    }
+
+    private List<Base> bases(Owner caller, List<String> named) {
+        return database.inTenantTx(caller.tenantId(), tx -> tx.query(BASES, row -> new Base(row.string("external_id"),
+                row.string("knowledge_base_id"), row.flag("has_any")), caller.tenantId(), caller.applicationId(), caller.tenantId(),
+                caller.applicationId(), String.join(" ", named)));
     }
 
     /**
      * @param checked the gateway's receipt for the question, or null for one that nobody has checked
      * @param asked the class of the question, or null for the application's default
      */
-    private List<Passage> find(Owner caller, String text, String before, Gateway.Checked checked, DataClass asked, int limit) {
+    private List<Passage> find(Owner caller, List<Base> bases, String text, String before, Gateway.Checked checked, DataClass asked,
+            int limit) {
         // Many applications have no documents, and their questions need no model.
-        if (database.inTenantTx(caller.tenantId(), tx -> tx.query(HAS_ANY, row -> row.number("one"), caller.tenantId(),
-                caller.applicationId())).isEmpty()) {
+        List<String> searched = bases.stream().filter(Base::hasAny).map(Base::id).toList();
+        if (searched.isEmpty()) {
             return List.of();
         }
         DataClass floor = asked == null ? applications.defaultDataClass(caller) : asked;
@@ -137,12 +163,12 @@ public final class IndexRetrieval implements Retrieval {
         for (int tries = 0; !looked.whole() && tries < TRIES && System.nanoTime() - start < TRYING.toNanos(); tries++) {
             Set<Which> without = looked.unpublished();
             List<List<Hit>> byWords = question.texts().stream().map(words -> index.find(caller.tenantId(), new SearchPort.Question(
-                    caller.applicationId(), words, Documents.PUBLIC, dataClasses, without, Math.max(limit, CANDIDATES)))).toList();
+                    caller.applicationId(), searched, words, Documents.PUBLIC, dataClasses, without, Math.max(limit, CANDIDATES)))).toList();
             List<List<Hit>> byMeaning = List.of();
             try {
                 byMeaning = meanings.stream().map(meaning -> vectors.find(caller.tenantId(), new VectorStorePort.Question(
-                        caller.applicationId(), embeddings.orElseThrow().space(), meaning, Documents.PUBLIC, dataClasses, without,
-                        Math.max(limit, CANDIDATES)))).toList();
+                        caller.applicationId(), searched, embeddings.orElseThrow().space(), meaning, Documents.PUBLIC, dataClasses,
+                        without, Math.max(limit, CANDIDATES)))).toList();
             } catch (DatabaseException e) {
                 LOG.warn("The vectors of {} could not be searched, so the words count alone: {}", caller.applicationId(), e.toString());
                 meanings = List.of();
@@ -213,6 +239,15 @@ public final class IndexRetrieval implements Retrieval {
     }
 
     /**
+     * A knowledge base that is there.
+     *
+     * @param id the engine's own ID of it
+     * @param hasAny whether any of its documents is searchable
+     */
+    private record Base(String externalId, String id, boolean hasAny) {
+    }
+
+    /**
      * What one search came to.
      *
      * @param unpublished what is in the index, but not searchable
@@ -225,7 +260,8 @@ public final class IndexRetrieval implements Retrieval {
     }
 
     private static Passage passage(Row row) {
-        return new Passage(row.string("external_id"), row.string("title"), row.string("url"), row.string("locale"),
-                Math.toIntExact(row.number("version")), row.string("content"), DataClass.fromWireName(row.string("data_class")).orElseThrow());
+        return new Passage(row.string("knowledge_base"), row.string("external_id"), row.string("title"), row.string("url"),
+                row.string("locale"), Math.toIntExact(row.number("version")), row.string("content"),
+                DataClass.fromWireName(row.string("data_class")).orElseThrow());
     }
 }

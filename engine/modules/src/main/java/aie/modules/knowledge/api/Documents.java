@@ -7,10 +7,16 @@ import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
-/** The documents that hosts push for answers to draw on, by the host's own IDs (ADR-0006). */
+/**
+ * The documents that hosts push for answers to draw on, by the host's own IDs (ADR-0006). Each is in one of the application's
+ * {@link KnowledgeBases}, and its ID is of that one alone (ADR-0007, rule 5).
+ */
 public interface Documents {
 
-    /** The host's ID of a document. It stands in the address, so it holds no slash, and is no . or .., which mean another path. */
+    /**
+     * The host's ID of a document, or of a knowledge base. It stands in the address, so it holds no slash, and is no . or ..,
+     * which mean another path.
+     */
     Pattern EXTERNAL_ID = Pattern.compile("(?!\\.{1,2}$)[A-Za-z0-9._:-]{1,200}");
     int MAX_TITLE = 300;
     int MAX_URL = 2048;
@@ -24,10 +30,10 @@ public interface Documents {
      * Takes a document, the whole of it each time, in place of the one the application pushed under this ID before. That one
      * is found until a worker has taken the new one in. The same as before is not taken in again, unless that failed.
      */
-    Pushed push(Owner caller, String externalId, Content content);
+    Pushed push(Owner caller, String knowledgeBase, String externalId, Content content);
 
     /** The caller's application's document as it was pushed last, without its text, or empty. */
-    Optional<Document> find(Owner caller, String externalId);
+    Optional<Document> find(Owner caller, String knowledgeBase, String externalId);
 
     /**
      * Removes the caller's application's document: its texts and all that was made of them. Searches find nothing of it from
@@ -35,7 +41,7 @@ public interface Documents {
      *
      * @return whether there was one
      */
-    boolean remove(Owner caller, String externalId);
+    boolean remove(Owner caller, String knowledgeBase, String externalId);
 
     /**
      * What a host pushes.
@@ -57,6 +63,10 @@ public interface Documents {
         record Taken(Document document) implements Pushed {
         }
 
+        /** The application has no such knowledge base, so nothing was kept. */
+        record NoKnowledgeBase() implements Pushed {
+        }
+
         /** No model that answers takes a class this high, so nothing was kept. */
         record AboveCeiling(DataClass dataClass, DataClass ceiling) implements Pushed {
         }
@@ -73,13 +83,14 @@ public interface Documents {
     /**
      * A document as it stands.
      *
+     * @param knowledgeBase the host's ID of the one it is in
      * @param version counts what was pushed under this ID, from 1, and from 1 again once the document was removed
      * @param searchableVersion the version that searches find, or null before the first was taken in
      * @param jobId the job that takes the latest version in
      * @param updatedAt when the latest version was pushed
      */
-    record Document(String externalId, String title, String url, String locale, DataClass dataClass, List<String> acl, int version,
-            Integer searchableVersion, String jobId, Instant createdAt, Instant updatedAt) {
+    record Document(String knowledgeBase, String externalId, String title, String url, String locale, DataClass dataClass,
+            List<String> acl, int version, Integer searchableVersion, String jobId, Instant createdAt, Instant updatedAt) {
 
         /** Whether searches find what was pushed last. */
         public boolean isSearchable() {

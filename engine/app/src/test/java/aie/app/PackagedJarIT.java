@@ -199,8 +199,10 @@ class PackagedJarIT {
                 VALUES ('job_1', 'ten_worker', 'app_worker', 'document_ingestion');
                 INSERT INTO engine.jobs_scheduled_tasks (task_name, task_instance, execution_time, picked, version)
                 VALUES ('job', 'ten_worker/job_1', now(), false, 1);
-                INSERT INTO engine.knowledge_documents (document_id, tenant_id, application_id, external_id, version)
-                VALUES ('doc_1', 'ten_worker', 'app_worker', 'faq', 1);
+                INSERT INTO engine.knowledge_bases (knowledge_base_id, tenant_id, application_id, external_id, name)
+                VALUES ('kb_1', 'ten_worker', 'app_worker', 'default', 'default');
+                INSERT INTO engine.knowledge_documents (document_id, tenant_id, application_id, knowledge_base_id, external_id, version)
+                VALUES ('doc_1', 'ten_worker', 'app_worker', 'kb_1', 'faq', 1);
                 INSERT INTO engine.knowledge_document_versions
                     (tenant_id, application_id, document_id, version, job_id, title, data_class, acl, content, content_hash)
                 VALUES ('ten_worker', 'app_worker', 'doc_1', 1, 'job_1', 'FAQ', 'public', '{public}', '10時から19時です。', repeat('a', 64));

@@ -162,8 +162,9 @@ final class EvalRunner implements AutoCloseable {
                         for (Path file : files.filter(path -> path.toString().endsWith(".md")).sorted().toList()) {
                             String[] parts = Files.readString(file).split("\n", 2);
                             String id = file.getParent().getFileName() + ":" + file.getFileName().toString().replace(".md", "");
-                            HttpResponse<String> pushed = http.send(HttpRequest.newBuilder(address.resolve("v1/knowledge/documents/" + id))
-                                    .timeout(WAIT).header("Authorization", "Bearer " + shop).header("Content-Type", "application/json")
+                            HttpResponse<String> pushed = http.send(HttpRequest
+                                    .newBuilder(address.resolve("v1/knowledge-bases/default/documents/" + id)).timeout(WAIT)
+                                    .header("Authorization", "Bearer " + shop).header("Content-Type", "application/json")
                                     .PUT(BodyPublishers.ofString(JSON.writeValueAsString(Map.of("title", parts[0].replaceFirst("^# ", ""),
                                             "content", parts[1], "format", "markdown")))).build(), HttpResponse.BodyHandlers.ofString());
                             if (pushed.statusCode() != 202) {

@@ -13,20 +13,22 @@ public interface Retrieval {
 
     /**
      * The passages that fit the question best, the best first, by what it means and by its words. What comes closest in
-     * meaning is among them, however little it has to do with the question. There are none in an application without
-     * documents, nor when the meaning cannot be used and no word is found. They are of the caller's application alone, of
-     * what everyone may see, and of data that a model which answers may read.
+     * meaning is among them, however little it has to do with the question. There are none in knowledge bases without
+     * documents, nor when the meaning cannot be used and no word is found. They are of these knowledge bases of the caller's
+     * application alone, of what everyone may see, and of data that a model which answers may read.
      *
      * <p>From here on the caller's log context holds the application's default data class under
      * {@code LogContext.DATA_CLASS}, until whoever runs the request clears it, as with {@code Answers}.
      *
+     * @param knowledgeBases the host's IDs of those to search
      * @param limit how many at most, 1 to {@link #MAX_PASSAGES}
      */
-    List<Passage> find(Owner caller, String question, int limit);
+    Result find(Owner caller, List<String> knowledgeBases, String question, int limit);
 
     /**
-     * As {@link #find(Owner, String, int)}, for a question that a model is to answer. The gateway's input check has let it
-     * through, so it is not checked again (blueprint 9.1).
+     * As {@link #find(Owner, List, String, int)}, for a question that a model is to answer. The gateway's input check has let
+     * it through, so it is not checked again (blueprint 9.1). Nobody is there to be told of a knowledge base that is gone, so
+     * it counts as one without documents (ADR-0007).
      *
      * <p>A question such as "how much is the large one?" says little without what was said before it (point 153). So it is
      * searched for twice, by itself and behind that, and what either finds counts the same. By itself it still finds what it
@@ -36,16 +38,37 @@ public interface Retrieval {
      * @param dataClass the class of the call that is to answer it, as far as it is known, and at least the application's
      *     default: no model gets the question that may not read that (blueprint 7.3)
      */
-    List<Passage> find(Owner caller, Gateway.Checked question, String before, DataClass dataClass, int limit);
+    List<Passage> find(Owner caller, List<String> knowledgeBases, Gateway.Checked question, String before, DataClass dataClass,
+            int limit);
+
+    sealed interface Result {
+
+        record Found(List<Passage> passages) implements Result {
+
+            public Found {
+                passages = List.copyOf(passages);
+            }
+        }
+
+        /**
+         * The application has no such knowledge base, so nothing was searched.
+         *
+         * @param externalId the first of those that were named and are not there
+         */
+        record NoKnowledgeBase(String externalId) implements Result {
+        }
+    }
 
     /**
      * A piece of a document, and where it is from.
      *
+     * @param knowledgeBase the host's ID of the one that the document is in
      * @param url where people read the document, or null
      * @param locale the document's language, or null
      * @param version the document's version that it is from
      * @param dataClass the class the host gave the document
      */
-    record Passage(String externalId, String title, String url, String locale, int version, String text, DataClass dataClass) {
+    record Passage(String knowledgeBase, String externalId, String title, String url, String locale, int version, String text,
+            DataClass dataClass) {
     }
 }

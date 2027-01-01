@@ -45,7 +45,7 @@ public final class ContractRules {
     private static final Pattern SNAKE_CASE = Pattern.compile("[a-z][a-z0-9]*(_[a-z0-9]+)*");
     private static final Pattern DATE_VERSION = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
     private static final Pattern ID_PATTERN = Pattern.compile("\\^[a-z]+_.*");
-    private static final Set<String> HOST_OWNED_IDS = Set.of("ExternalUserId", "ExternalDocumentId");
+    private static final Set<String> HOST_OWNED_IDS = Set.of("ExternalUserId", "ExternalKnowledgeBaseId", "ExternalDocumentId");
 
     private ContractRules() {
     }

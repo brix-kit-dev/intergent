@@ -58,7 +58,7 @@ class PathIdsTest {
             "putModelKey", "{\"api_key\":\"" + FakeModelKeys.anthropic(36) + "\",\"attestation_version\":\""
                     + ModelKeysControllerTest.ATTESTATION_VERSION + "\"}",
             "putModelChoice", "{\"models\":[\"anthropic/claude-haiku-5-5\"]}",
-            "putDocument", "{\"title\":\"t\",\"content\":\"c\"}");
+            "putKnowledgeBase", "{\"name\":\"Staff\"}", "putDocument", "{\"title\":\"t\",\"content\":\"c\"}");
 
     private static final TestApi.StandInKeys KEYS = new TestApi.StandInKeys();
     private static final TestApi.StandInEndUsers END_USERS = new TestApi.StandInEndUsers();
@@ -177,7 +177,7 @@ class PathIdsTest {
         }
     }
 
-    /** An ID that the host makes up, such as a document's (point 144): letters, digits and . _ : - in any order. */
+    /** An ID that the host makes up, such as a document's or a knowledge base's (points 144, 158-2): letters, digits and . _ : -. */
     record PathOfTheHost(String name, int maxLength) implements PathValue {
 
         @Override
@@ -244,6 +244,7 @@ class PathIdsTest {
         ANSWERS.calls.clear();
         TestApi.MODEL_KEYS.reset();
         TestApi.MODEL_CHOICES.reset();
+        TestApi.KNOWLEDGE_BASES.reset();
         TestApi.DOCUMENTS.reset();
         TestApi.JOBS.reset();
         ANSWERS.outcome = TestApi.StandInAnswers.Outcome.MISSING;
@@ -373,8 +374,8 @@ class PathIdsTest {
                 "deleteModelKey", "getModelChoice", "putModelChoice");
         assertThat(operations).flatExtracting(Operation::ids).contains(new PathId("key_id", "key_", 64),
                 new PathId("conversation_id", "conv_", 64), new PathId("message_id", "msg_", 64),
-                new PathName("provider", 32), new PathTask("task", 64), new PathOfTheHost("external_id", 200),
-                new PathId("job_id", "job_", 64));
+                new PathName("provider", 32), new PathTask("task", 64), new PathOfTheHost("knowledge_base", 200),
+                new PathOfTheHost("external_id", 200), new PathId("job_id", "job_", 64));
     }
 
     @ParameterizedTest
@@ -395,21 +396,23 @@ class PathIdsTest {
         assertThat(messages.pageReads).isEmpty();
         assertThat(TestApi.MODEL_KEYS.calls).isEmpty();
         assertThat(TestApi.MODEL_CHOICES.calls).isEmpty();
+        assertThat(TestApi.KNOWLEDGE_BASES.calls).isEmpty();
         assertThat(TestApi.DOCUMENTS.calls).isEmpty();
         assertThat(TestApi.JOBS.calls).isEmpty();
     }
 
     /**
      * The longest ID or name the schema allows passes the rule and is looked up; none of these exists, so each is missing,
-     * but for a document that is pushed under one.
+     * but for a document that is pushed, or a knowledge base that is made, under one.
      */
     @ParameterizedTest
     @MethodSource("longestIds")
     void theLongestIdIsLookedUp(Call call) throws Exception {
         HttpResponse<String> response = send(call);
 
-        if (call.operation().operationId().equals("putDocument")) {
-            assertThat(response.statusCode()).isEqualTo(202);
+        Integer taken = Map.of("putDocument", 202, "putKnowledgeBase", 201).get(call.operation().operationId());
+        if (taken != null) {
+            assertThat(response.statusCode()).isEqualTo(taken);
             return;
         }
         assertThat(response.statusCode()).isEqualTo(404);

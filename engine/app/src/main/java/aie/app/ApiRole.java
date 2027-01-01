@@ -55,9 +55,11 @@ import aie.modules.conversation.internal.DatabaseMessages;
 import aie.modules.conversation.internal.GeneratingAnswers;
 import aie.modules.conversation.internal.LocalEventSignals;
 import aie.modules.knowledge.api.Documents;
+import aie.modules.knowledge.api.KnowledgeBases;
 import aie.modules.knowledge.api.PageReader;
 import aie.modules.knowledge.api.Retrieval;
 import aie.modules.knowledge.internal.DatabaseDocuments;
+import aie.modules.knowledge.internal.DatabaseKnowledgeBases;
 import aie.modules.knowledge.internal.IndexRetrieval;
 import aie.ports.DatabaseException;
 import aie.ports.SecretPort;
@@ -217,6 +219,7 @@ class ApiRole {
                 context.registerBean(Jobs.class, () -> jobs);
                 // A document that no model which answers may read could never be used, so it is refused as it comes.
                 DataClass ceiling = gateway.ceiling(Answers.TASK);
+                context.registerBean(KnowledgeBases.class, () -> new DatabaseKnowledgeBases(database));
                 context.registerBean(Documents.class, () -> new DatabaseDocuments(database, jobs, applications, ceiling));
                 context.registerBean(PageReader.class, () -> PageText::of);
                 Retrieval retrieval = new IndexRetrieval(database, applications, new PgSearch(database), new PgVectors(database),

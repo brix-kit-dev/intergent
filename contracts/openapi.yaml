@@ -39,6 +39,8 @@ tags:
     description: An application's own API keys at the model providers.
   - name: model-choices
     description: Which models answer an application that brings its own keys.
+  - name: knowledge-bases
+    description: What an application's documents are kept in, such as one for its customers and one for its staff.
   - name: knowledge
     description: The documents that answers draw on.
   - name: jobs
@@ -825,19 +827,131 @@ paths:
         "429":
           $ref: "#/components/responses/RateLimited"
 
-  /v1/knowledge/documents/{external_id}:
+  /v1/knowledge-bases:
     parameters:
       - $ref: "#/components/parameters/EngineVersion"
       - $ref: "#/components/parameters/Traceparent"
       - $ref: "#/components/parameters/OnBehalfOf"
+    get:
+      operationId: listKnowledgeBases
+      summary: List the application's knowledge bases.
+      tags: [knowledge-bases]
+      x-callers: [server]
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page of knowledge bases, in the order of their identifiers.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeBaseList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /v1/knowledge-bases/{knowledge_base}:
+    parameters:
+      - $ref: "#/components/parameters/EngineVersion"
+      - $ref: "#/components/parameters/Traceparent"
+      - $ref: "#/components/parameters/OnBehalfOf"
+      - $ref: "#/components/parameters/KnowledgeBase"
+    put:
+      operationId: putKnowledgeBase
+      summary: Make a knowledge base, or give the one that is there another name.
+      description: |
+        Every application has `default` from the start, and may have 100 in all. One more is `knowledge_limit_exceeded`.
+
+        Answers draw on `default` alone for now, so nothing that is in another one is told to visitors.
+      tags: [knowledge-bases]
+      x-callers: [server]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutKnowledgeBaseRequest"
+      responses:
+        "200":
+          description: The knowledge base was there, and has this name now.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeBase"
+        "201":
+          description: The knowledge base is made, and documents can be pushed into it.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeBase"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/Unprocessable"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    get:
+      operationId: getKnowledgeBase
+      summary: Read a knowledge base.
+      tags: [knowledge-bases]
+      x-callers: [server]
+      responses:
+        "200":
+          description: The knowledge base.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeBase"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /v1/knowledge-bases/{knowledge_base}/documents/{external_id}:
+    parameters:
+      - $ref: "#/components/parameters/EngineVersion"
+      - $ref: "#/components/parameters/Traceparent"
+      - $ref: "#/components/parameters/OnBehalfOf"
+      - $ref: "#/components/parameters/KnowledgeBase"
       - $ref: "#/components/parameters/ExternalDocumentId"
     put:
       operationId: putDocument
       summary: Push a document for answers to draw on, or push it again in place of the one before.
       description: |
-        Any part of a document may appear in an answer to any visitor, so push only what everyone may read. `data_class`
-        says which models may read it, and keeps none of its text from visitors, with one exception: the telephone numbers
-        and the email addresses of a document that is not `public` are masked.
+        Any part of a document in `default` may appear in an answer to any visitor, so push there only what everyone may
+        read. `data_class` says which models may read it, and keeps none of its text from visitors, with one exception: the
+        telephone numbers and the email addresses of a document that is not `public` are masked.
+
+        The knowledge base must be there already, or the document is `not_found` and nothing is kept. An identifier is of its
+        knowledge base: in another one it names another document.
 
         Send the whole document each time. The engine numbers its versions and takes each in with a job: until that has
         `succeeded`, searches find the version before. Pushing the same again does nothing, unless the last job did not
@@ -880,6 +994,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "422":
           $ref: "#/components/responses/Unprocessable"
         "429":
@@ -920,7 +1036,8 @@ paths:
         document, whose versions start from 1.
 
         A push that got no answer may still be on its way and bring the document back after this, so wait for it to end, and
-        look with `GET` whether the document is there. Repeat a removal that got no answer: `not_found` says it is done.
+        look with `GET` whether the document is there. Repeat a removal that got no answer: `not_found` says it is done,
+        unless its `detail` says that there is no such knowledge base.
       tags: [knowledge]
       x-callers: [server]
       responses:
@@ -949,13 +1066,14 @@ paths:
       operationId: retrieve
       summary: Search the documents, for what they say on a question.
       description: |
-        Returns the passages of the application's documents that fit the question best, as an answer to a visitor would draw
-        on them: of what everyone may see, and of data that a model which answers may read.
+        Returns the passages that fit the question best, as an answer to a visitor would draw on them: of what everyone may
+        see, and of data that a model which answers may read. It goes through the documents of the knowledge bases that it
+        names, or of `default` alone. One that is not there is `not_found`, and `detail` names it.
 
         It searches by what the question means and by its words. What comes closest in meaning is among the passages, however
         little it has to do with the question, so a passage is no sign that the documents hold an answer. When the meaning cannot
         be used, as when the tenant's budget is spent or the question holds personal data, only the words are searched, and
-        then finding nothing is an empty list. So is a search of an application without documents.
+        then finding nothing is an empty list. So is a search of knowledge bases without documents.
 
         Of a long question 64 words count in the search by words, or as many pairs of characters where a language has no
         spaces, so ask in a sentence or two.
@@ -987,6 +1105,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/RateLimited"
 
@@ -1183,7 +1303,12 @@ components:
       required: true
       schema:
         $ref: "#/components/schemas/Task"
-
+    KnowledgeBase:
+      name: knowledge_base
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/ExternalKnowledgeBaseId"
     ExternalDocumentId:
       name: external_id
       in: path
@@ -1361,6 +1486,15 @@ components:
       type: string
       pattern: "^job_[0-9A-Za-z]+$"
       maxLength: 64
+    ExternalKnowledgeBaseId:
+      type: string
+      description: |
+        The host's own identifier for the knowledge base, compared exactly as sent. An address cannot hold `.` or `..` in
+        this place, so neither can name one.
+      pattern: "^[0-9A-Za-z._:-]+$"
+      minLength: 1
+      maxLength: 200
+      example: default
     ExternalDocumentId:
       type: string
       description: |
@@ -1680,8 +1814,11 @@ components:
       description: |
         A document that an answer rests on, as the model says. The title and the address are those of the time of the
         question, whatever became of the document.
-      required: [external_id]
+      required: [knowledge_base, external_id]
       properties:
+        knowledge_base:
+          type: string
+          description: The host's identifier for the knowledge base that the document is in.
         external_id:
           type: string
           description: The host's identifier for the source document.
@@ -2005,6 +2142,40 @@ components:
           type: [string, "null"]
           description: Pass it as `cursor` for the next page. `null` on the last page.
 
+    PutKnowledgeBaseRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: What the host's people know it by, and not spaces alone. No visitor is told it.
+          minLength: 1
+          maxLength: 100
+
+    KnowledgeBase:
+      type: object
+      required: [knowledge_base_id, name, created_at]
+      properties:
+        knowledge_base_id:
+          $ref: "#/components/schemas/ExternalKnowledgeBaseId"
+        name:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    KnowledgeBaseList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/KnowledgeBase"
+        next_cursor:
+          type: [string, "null"]
+          description: Pass it as `cursor` for the next page. `null` on the last page.
+
     PutDocumentRequest:
       type: object
       required: [title, content]
@@ -2052,8 +2223,10 @@ components:
     Document:
       type: object
       description: A document as it was pushed last.
-      required: [external_id, title, data_class, acl, version, searchable_version, job_id, created_at, updated_at]
+      required: [knowledge_base, external_id, title, data_class, acl, version, searchable_version, job_id, created_at, updated_at]
       properties:
+        knowledge_base:
+          $ref: "#/components/schemas/ExternalKnowledgeBaseId"
         external_id:
           $ref: "#/components/schemas/ExternalDocumentId"
         title:
@@ -2098,6 +2271,13 @@ components:
           description: The question, in the visitor's words.
           minLength: 1
           maxLength: 2000
+        knowledge_bases:
+          type: array
+          description: Which knowledge bases to search. Without it, `default` alone.
+          minItems: 1
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/ExternalKnowledgeBaseId"
         limit:
           type: integer
           description: How many passages to return at most.
@@ -2117,8 +2297,10 @@ components:
     Passage:
       type: object
       description: A piece of a document, and where it is from.
-      required: [external_id, title, version, content]
+      required: [knowledge_base, external_id, title, version, content]
       properties:
+        knowledge_base:
+          $ref: "#/components/schemas/ExternalKnowledgeBaseId"
         external_id:
           $ref: "#/components/schemas/ExternalDocumentId"
         title:

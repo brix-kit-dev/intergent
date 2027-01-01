@@ -5,6 +5,7 @@ import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.trust.api.DataClass;
 import aie.modules.conversation.api.EventSignals;
 import aie.modules.conversation.api.Messages;
+import aie.modules.knowledge.api.KnowledgeBases;
 import aie.ports.DatabaseBusyException;
 import aie.ports.DatabaseException;
 import aie.ports.DatabasePort;
@@ -161,11 +162,12 @@ public final class DatabaseMessages implements Messages {
                     SELECT FROM conversation_cancel_requests r WHERE r.tenant_id = m.tenant_id AND r.message_id = m.message_id))
             RETURNING seq
             """;
-    /** As {@link #ADD_EVENT}, for a document that the answer rests on. */
+    /** As {@link #ADD_EVENT}, for a document that the answer rests on. Its knowledge base is kept as "base". */
     private static final String ADD_CITATION = """
             INSERT INTO conversation_events (tenant_id, message_id, type, citation)
             SELECT m.tenant_id, m.message_id, 'message.citation',
-                jsonb_strip_nulls(jsonb_build_object('external_id', ?::text, 'title', ?::text, 'url', ?::text))
+                jsonb_strip_nulls(jsonb_build_object(
+                    'base', ?::text, 'external_id', ?::text, 'title', ?::text, 'url', ?::text))
             FROM conversation_messages m
             JOIN conversation_conversations c ON c.tenant_id = m.tenant_id AND c.conversation_id = m.conversation_id
             WHERE c.application_id = ? AND c.conversation_id = ? AND m.message_id = ? AND m.role = 'assistant'
@@ -199,8 +201,8 @@ public final class DatabaseMessages implements Messages {
     private static final String EVENTS_AFTER = """
             SELECT e.message_id, e.seq, e.type, e.text, e.input_tokens IS NOT NULL AS has_usage,
                 coalesce(e.input_tokens, 0) AS input_tokens, coalesce(e.output_tokens, 0) AS output_tokens, e.code,
-                e.citation->>'external_id' AS cited, e.citation->>'title' AS cited_title, e.citation->>'url' AS cited_url,
-                e.created_at
+                e.citation->>'base' AS cited_base, e.citation->>'external_id' AS cited,
+                e.citation->>'title' AS cited_title, e.citation->>'url' AS cited_url, e.created_at
             FROM conversation_events e
             JOIN conversation_messages m ON m.tenant_id = e.tenant_id AND m.message_id = e.message_id
             JOIN conversation_conversations c ON c.tenant_id = m.tenant_id AND c.conversation_id = m.conversation_id
@@ -218,11 +220,11 @@ public final class DatabaseMessages implements Messages {
                 ELSE m.text END AS text,
                 m.input_tokens IS NOT NULL AS has_usage, coalesce(m.input_tokens, 0) AS input_tokens,
                 coalesce(m.output_tokens, 0) AS output_tokens, m.code, m.created_at, m.completed_at, m.ordinal,
-                %s AS cited, %s AS cited_titles, %s AS cited_urls
+                %s AS cited_bases, %s AS cited, %s AS cited_titles, %s AS cited_urls
             FROM conversation_messages m
             JOIN conversation_conversations c ON c.tenant_id = m.tenant_id AND c.conversation_id = m.conversation_id
             WHERE c.application_id = ? AND c.conversation_id = ?
-            """.formatted(cited("external_id"), cited("title"), cited("url"));
+            """.formatted(cited("base"), cited("external_id"), cited("title"), cited("url"));
     /**
      * The last messages before an answer that count for the model, at most the given number, oldest first, and only those
      * whose text and all the texts after it are the given number of bytes at most. A user message is stored completed, so
@@ -456,7 +458,7 @@ public final class DatabaseMessages implements Messages {
             ErrorCode code, List<Citation> citations, boolean keepsTheModelsResult) {
         Function<Tx, List<Long>> adding = tx -> {
             for (Citation citation : citations) {
-                tx.update(ADD_CITATION, citation.externalId(), citation.title(), citation.url(),
+                tx.update(ADD_CITATION, citation.knowledgeBase(), citation.externalId(), citation.title(), citation.url(),
                         caller.applicationId(), conversationId, messageId);
             }
             return tx.query(ADD_EVENT, row -> row.number("seq"),
@@ -830,11 +832,17 @@ public final class DatabaseMessages implements Messages {
         if (ids.isEmpty()) {
             return message;
         }
+        List<String> bases = row.strings("cited_bases");
         List<String> titles = row.strings("cited_titles");
         List<String> urls = row.strings("cited_urls");
         return new Message(message.messageId(), message.conversationId(), message.role(), message.status(), message.text(),
                 message.usage(), message.code(), message.createdAt(), message.completedAt(), IntStream.range(0, ids.size())
-                        .mapToObj(i -> new Citation(ids.get(i), titles.get(i), urls.get(i))).toList());
+                        .mapToObj(i -> citation(bases.get(i), ids.get(i), titles.get(i), urls.get(i))).toList());
+    }
+
+    /** One that was stored before point 158 names no knowledge base, and there was the default one alone then. */
+    private static Citation citation(String base, String id, String title, String url) {
+        return new Citation(base == null ? KnowledgeBases.DEFAULT : base, id, title, url);
     }
 
     private static Event event(Row row) {
@@ -843,7 +851,8 @@ public final class DatabaseMessages implements Messages {
             if (known.wireName().equals(type)) {
                 return new Event(row.string("message_id"), row.number("seq"), known, row.string("text"), usage(row),
                         code(row.string("code")), row.string("cited") == null ? null
-                                : new Citation(row.string("cited"), row.string("cited_title"), row.string("cited_url")),
+                                : citation(row.string("cited_base"), row.string("cited"), row.string("cited_title"),
+                                        row.string("cited_url")),
                         row.time("created_at"));
             }
         }

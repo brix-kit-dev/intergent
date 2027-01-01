@@ -551,7 +551,7 @@ class EventLogTest {
         String conversation = newConversation(caller);
         String old = newAnswer(caller, conversation);
         messages.addDelta(caller, conversation, old, "Until 19.");
-        messages.complete(caller, conversation, old, new Messages.Usage(3, 4), List.of(new Messages.Citation("hours", "Hours", null)));
+        messages.complete(caller, conversation, old, new Messages.Usage(3, 4), List.of(new Messages.Citation("default", "hours", "Hours", null)));
         Messages.Message before = messages.find(caller, conversation, old).orElseThrow();
         String recent = newAnswer(caller, conversation);
         messages.fail(caller, conversation, recent, Messages.ErrorCode.MODEL_FAILED);

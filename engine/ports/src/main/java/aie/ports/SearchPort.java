@@ -9,8 +9,8 @@ import java.util.Set;
  *
  * <p>It takes part in no transaction, as what is behind it may one day be no database. So the pieces of a version come into
  * the index before the version is published, and a search may find some of one that is not published yet, or no more: the
- * caller looks before it shows any. The index has the pieces of a version for as long as the version is kept. One outside
- * the database would have to be told when that ends.
+ * caller looks before it shows any. The index has the pieces of a version for as long as the version is kept, and looks up
+ * which knowledge base a document is in. One outside the database would have to be told of both.
  */
 public interface SearchPort {
 
@@ -44,14 +44,17 @@ public interface SearchPort {
     /**
      * What is asked. All of it narrows the search itself, so that what the asker may not see takes no place among the hits.
      *
+     * @param knowledgeBases the engine's IDs of those whose documents are searched
      * @param reader who asks, as an acl names them
      * @param dataClasses the names of the data classes to search
      * @param without the versions to leave out, as the caller knows that they are not published
      * @param limit how many hits at most
      */
-    record Question(String applicationId, String text, String reader, List<String> dataClasses, Set<Which> without, int limit) {
+    record Question(String applicationId, List<String> knowledgeBases, String text, String reader, List<String> dataClasses,
+            Set<Which> without, int limit) {
 
         public Question {
+            knowledgeBases = List.copyOf(knowledgeBases);
             dataClasses = List.copyOf(dataClasses);
             without = Set.copyOf(without);
         }

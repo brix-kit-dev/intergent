@@ -1,5 +1,6 @@
 package aie.app;
 
+import static aie.modules.knowledge.api.KnowledgeBases.DEFAULT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -97,7 +98,7 @@ class DocumentsTest {
     }
 
     private Document push(Owner caller, String id, Content content) {
-        return ((Pushed.Taken) documents.push(caller, id, content)).document();
+        return ((Pushed.Taken) documents.push(caller, DEFAULT, id, content)).document();
     }
 
     /** Runs every job handed over so far, once. */
@@ -128,7 +129,7 @@ class DocumentsTest {
     void aPushedDocumentIsSearchableOnceItsJobIsDone() throws SQLException {
         Document pushed = push(CALLER, ID, content("10時から19時です。"));
 
-        assertThat(pushed).returns(ID, Document::externalId).returns("営業時間", Document::title)
+        assertThat(pushed).returns(DEFAULT, Document::knowledgeBase).returns(ID, Document::externalId).returns("営業時間", Document::title)
                 .returns("https://shop.example/hours", Document::url).returns("ja", Document::locale)
                 .returns(DataClass.PUBLIC, Document::dataClass).returns(List.of("public"), Document::acl)
                 .returns(1, Document::version).returns(null, Document::searchableVersion);
@@ -138,7 +139,7 @@ class DocumentsTest {
         runJobs();
 
         assertThat(status(pushed)).isEqualTo(Status.SUCCEEDED);
-        assertThat(documents.find(CALLER, ID)).get().returns(1, Document::searchableVersion).returns(true, Document::isSearchable);
+        assertThat(documents.find(CALLER, DEFAULT, ID)).get().returns(1, Document::searchableVersion).returns(true, Document::isSearchable);
         assertThat(searchable()).containsExactly("app_a faq:opening-hours v1 #1: 10時から19時です。");
     }
 
@@ -198,7 +199,7 @@ class DocumentsTest {
         runJobs();
 
         assertThat(again.jobId()).isNotEqualTo(first.jobId());
-        assertThat(documents.find(CALLER, ID).orElseThrow().isSearchable()).isTrue();
+        assertThat(documents.find(CALLER, DEFAULT, ID).orElseThrow().isSearchable()).isTrue();
     }
 
     /** A job overtaken by a newer push is canceled at once, and publishes nothing even if it runs. */
@@ -241,8 +242,8 @@ class DocumentsTest {
             for (int round = 0; round < 10; round++) {
                 String id = "faq-" + round;
                 started.clear();
-                List<Future<Pushed>> both = List.of(pushes.submit(() -> hosts.push(CALLER, id, content("same"))),
-                        pushes.submit(() -> hosts.push(CALLER, id, content("same"))));
+                List<Future<Pushed>> both = List.of(pushes.submit(() -> hosts.push(CALLER, DEFAULT, id, content("same"))),
+                        pushes.submit(() -> hosts.push(CALLER, DEFAULT, id, content("same"))));
 
                 Document one = ((Pushed.Taken) both.getFirst().get()).document();
                 assertThat(((Pushed.Taken) both.getLast().get()).document()).isEqualTo(one);
@@ -336,7 +337,7 @@ class DocumentsTest {
         }
         runJobs();
 
-        Document last = documents.find(CALLER, ID).orElseThrow();
+        Document last = documents.find(CALLER, DEFAULT, ID).orElseThrow();
         assertThat(last.isSearchable()).isTrue();
         assertThat(searchable()).singleElement().asString().contains(" v" + last.version() + " ");
         assertThat(rows("knowledge_documents")).containsExactly("1");
@@ -359,19 +360,19 @@ class DocumentsTest {
         push(CALLER, "last", content("fits"));
         List<String> jobsBefore = rows("jobs_jobs");
 
-        assertThat(documents.push(CALLER, "more", content("does not"))).isEqualTo(new Pushed.OverLimit(10_001));
-        assertThat(documents.push(CALLER, "last", content("x".repeat(20_000)))).isInstanceOf(Pushed.OverLimit.class);
-        assertThat(documents.find(CALLER, "more")).isEmpty();
-        assertThat(documents.find(CALLER, "last").orElseThrow().version()).isEqualTo(1);
+        assertThat(documents.push(CALLER, DEFAULT, "more", content("does not"))).isEqualTo(new Pushed.OverLimit(10_001));
+        assertThat(documents.push(CALLER, DEFAULT, "last", content("x".repeat(20_000)))).isInstanceOf(Pushed.OverLimit.class);
+        assertThat(documents.find(CALLER, DEFAULT, "more")).isEmpty();
+        assertThat(documents.find(CALLER, DEFAULT, "last").orElseThrow().version()).isEqualTo(1);
         assertThat(rows("jobs_jobs")).isEqualTo(jobsBefore);
 
         assertThat(push(CALLER, "last", content("corrected, and longer")).version()).as("in place of one with as many").isEqualTo(2);
         assertThat(push(SAME_TENANT, "more", content("b")).version()).as("another application of the tenant").isEqualTo(1);
         TestDatabase.asAdmin(DATABASE, "UPDATE engine.knowledge_documents SET pieces = 10500 WHERE external_id = 'large'");
         assertThat(push(CALLER, "last", content("corrected again, and longer still")).version()).as("however full it is").isEqualTo(3);
-        assertThat(documents.push(CALLER, "last", content("x".repeat(2_100)))).as("one more").isEqualTo(new Pushed.OverLimit(10_502));
+        assertThat(documents.push(CALLER, DEFAULT, "last", content("x".repeat(2_100)))).as("one more").isEqualTo(new Pushed.OverLimit(10_502));
         TestDatabase.asAdmin(DATABASE, "UPDATE engine.knowledge_documents SET pieces = 9999 WHERE external_id = 'large'");
-        documents.remove(CALLER, "last");
+        documents.remove(CALLER, DEFAULT, "last");
         assertThat(push(CALLER, "more", content("now it fits")).version()).isEqualTo(1);
         assertThat(push(CALLER, "large", content("shorter")).version()).isEqualTo(2);
         assertThat(push(CALLER, "again", content("x".repeat(20_000))).version()).isEqualTo(1);
@@ -396,12 +397,12 @@ class DocumentsTest {
         runJobs();
         Document second = push(CALLER, ID, content("二"));
 
-        assertThat(documents.remove(CALLER, ID)).isTrue();
+        assertThat(documents.remove(CALLER, DEFAULT, ID)).isTrue();
 
         assertNothingLeft();
-        assertThat(documents.find(CALLER, ID)).isEmpty();
+        assertThat(documents.find(CALLER, DEFAULT, ID)).isEmpty();
         assertThat(status(second)).isEqualTo(Status.CANCELED);
-        assertThat(documents.remove(CALLER, ID)).as("a second time").isFalse();
+        assertThat(documents.remove(CALLER, DEFAULT, ID)).as("a second time").isFalse();
         runJobs();
         assertNothingLeft();
     }
@@ -411,7 +412,7 @@ class DocumentsTest {
     void aJobUnderWayBringsNothingBack() throws SQLException {
         Document pushed = push(CALLER, ID, content("一"));
         JobRunner slow = new JobRunner(database, List.of(new DocumentIngestion(database, new PgSearch(database), text -> {
-            documents.remove(CALLER, ID);
+            documents.remove(CALLER, DEFAULT, ID);
             return text.length();
         }, Optional.empty())));
 
@@ -431,7 +432,7 @@ class DocumentsTest {
         List<Document> pushedAgain = new ArrayList<>();
         JobRunner slow = new JobRunner(database, List.of(new DocumentIngestion(database, new PgSearch(database), text -> {
             if (pushedAgain.isEmpty()) {
-                documents.remove(CALLER, ID);
+                documents.remove(CALLER, DEFAULT, ID);
                 pushedAgain.add(push(CALLER, ID, content("new")));
             }
             return text.length();
@@ -467,7 +468,7 @@ class DocumentsTest {
             }
         };
 
-        assertThat(new DatabaseDocuments(database, busy, new DatabaseApplications(database), DataClass.INTERNAL).remove(CALLER, ID))
+        assertThat(new DatabaseDocuments(database, busy, new DatabaseApplications(database), DataClass.INTERNAL).remove(CALLER, DEFAULT, ID))
                 .isTrue();
 
         assertNothingLeft();
@@ -482,7 +483,7 @@ class DocumentsTest {
         push(CALLER, ID, content("一"));
         push(CALLER, ID, content("二"));
         runJobs();
-        documents.remove(CALLER, ID);
+        documents.remove(CALLER, DEFAULT, ID);
 
         Document again = push(CALLER, ID, content("二"));
         assertThat(again).returns(1, Document::version).returns(null, Document::searchableVersion);
@@ -497,7 +498,7 @@ class DocumentsTest {
         for (int round = 0; round < 10; round++) {
             Document before = push(CALLER, ID, content("before " + round));
             CyclicBarrier together = new CyclicBarrier(5);
-            List<Callable<Object>> all = List.of(() -> documents.remove(CALLER, ID), () -> documents.remove(CALLER, ID),
+            List<Callable<Object>> all = List.of(() -> documents.remove(CALLER, DEFAULT, ID), () -> documents.remove(CALLER, DEFAULT, ID),
                     () -> push(CALLER, ID, content("same")), () -> push(CALLER, ID, content("same")),
                     () -> runner.run("ten_a", before.jobId()));
             try (ExecutorService threads = Executors.newFixedThreadPool(all.size())) {
@@ -514,7 +515,7 @@ class DocumentsTest {
             }
             runJobs();
 
-            Optional<Document> left = documents.find(CALLER, ID);
+            Optional<Document> left = documents.find(CALLER, DEFAULT, ID);
             if (left.isEmpty()) {
                 assertNothingLeft();
             } else {
@@ -533,14 +534,14 @@ class DocumentsTest {
         push(CALLER, ID, content("a"));
         runJobs();
 
-        assertThat(documents.remove(SAME_TENANT, ID)).isFalse();
-        assertThat(documents.remove(OTHER_TENANT, ID)).isFalse();
+        assertThat(documents.remove(SAME_TENANT, DEFAULT, ID)).isFalse();
+        assertThat(documents.remove(OTHER_TENANT, DEFAULT, ID)).isFalse();
         assertThat(searchable()).hasSize(1);
 
         push(SAME_TENANT, ID, content("a2"));
         push(OTHER_TENANT, ID, content("b"));
         runJobs();
-        assertThat(documents.remove(CALLER, ID)).isTrue();
+        assertThat(documents.remove(CALLER, DEFAULT, ID)).isTrue();
         assertThat(searchable()).containsExactlyInAnyOrder("app_a2 faq:opening-hours v1 #1: a2", "app_b faq:opening-hours v1 #1: b");
     }
 
@@ -551,13 +552,13 @@ class DocumentsTest {
         push(OTHER_TENANT, ID, content("b"));
         runJobs();
 
-        assertThat(documents.find(SAME_TENANT, ID)).isEmpty();
+        assertThat(documents.find(SAME_TENANT, DEFAULT, ID)).isEmpty();
         assertThat(push(SAME_TENANT, ID, content("a2")).version()).isEqualTo(1);
         runJobs();
 
         assertThat(searchable()).containsExactlyInAnyOrder("app_a faq:opening-hours v1 #1: a", "app_a2 faq:opening-hours v1 #1: a2",
                 "app_b faq:opening-hours v1 #1: b");
-        assertThat(documents.find(OTHER_TENANT, ID).orElseThrow().version()).isEqualTo(1);
+        assertThat(documents.find(OTHER_TENANT, DEFAULT, ID).orElseThrow().version()).isEqualTo(1);
     }
 
     /** ADR-0006: without a class a document has the application's default; above what the models take it is refused. */
@@ -568,9 +569,9 @@ class DocumentsTest {
         assertThat(push(CALLER, "a", unnamed).dataClass()).isEqualTo(DataClass.INTERNAL);
         assertThat(push(OTHER_TENANT, "a", unnamed).dataClass()).isEqualTo(DataClass.PUBLIC);
         assertThat(push(CALLER, "b", content("c")).dataClass()).as("below the default").isEqualTo(DataClass.PUBLIC);
-        assertThat(documents.push(CALLER, "c", new Content("t", "c", null, null, DataClass.PERSONAL, List.of("public"))))
+        assertThat(documents.push(CALLER, DEFAULT, "c", new Content("t", "c", null, null, DataClass.PERSONAL, List.of("public"))))
                 .isEqualTo(new Pushed.AboveCeiling(DataClass.PERSONAL, DataClass.INTERNAL));
-        assertThat(documents.find(CALLER, "c")).isEmpty();
+        assertThat(documents.find(CALLER, DEFAULT, "c")).isEmpty();
         assertThat(scheduled).hasSize(3);
     }
 
@@ -591,9 +592,9 @@ class DocumentsTest {
     void anotherAclOrIdIsRefused() {
         Content secret = new Content("t", "c", null, null, null, List.of("user:1"));
 
-        assertThatThrownBy(() -> documents.push(CALLER, ID, secret)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> documents.push(CALLER, DEFAULT, ID, secret)).isInstanceOf(IllegalArgumentException.class);
         for (String id : List.of("a/b", ".", "..", "")) {
-            assertThatThrownBy(() -> documents.push(CALLER, id, content("c"))).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> documents.push(CALLER, DEFAULT, id, content("c"))).isInstanceOf(IllegalArgumentException.class);
         }
     }
 }

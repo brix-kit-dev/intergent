@@ -218,8 +218,8 @@ class MessageEventsTest {
     @Test
     void theDocumentsOfAnAnswerAreSent() throws Exception {
         String answer = "msg_cited";
-        Messages.Citation hours = new Messages.Citation("faq:hours", "Hours", "https://shop.example/hours");
-        Messages.Citation parking = new Messages.Citation("faq:parking", "Parking", null);
+        Messages.Citation hours = new Messages.Citation("default", "faq:hours", "Hours", "https://shop.example/hours");
+        Messages.Citation parking = new Messages.Citation("staff", "faq:parking", "Parking", null);
         ANSWERS.answers.put(answer, new Messages.Message(answer, "conv_1", Messages.Role.ASSISTANT, Messages.Status.COMPLETED,
                 "", new Messages.Usage(6, 2), null, TestApi.StandInAnswers.ASKED_AT, TestApi.StandInAnswers.ENDED_AT, List.of(hours, parking)));
         ANSWERS.events.put(answer, List.of(
@@ -230,9 +230,9 @@ class MessageEventsTest {
                         TestApi.StandInAnswers.ASKED_AT)));
 
         assertThat(streamed(events(answer, "Last-Event-ID", "1")).body()).isEqualTo(
-                "id: 2\nevent: message.citation\ndata: {\"citation\":{\"external_id\":\"faq:hours\",\"title\":\"Hours\","
+                "id: 2\nevent: message.citation\ndata: {\"citation\":{\"external_id\":\"faq:hours\",\"knowledge_base\":\"default\",\"title\":\"Hours\","
                         + "\"url\":\"https://shop.example/hours\"},\"message_id\":\"msg_cited\"}\n\n"
-                        + "id: 3\nevent: message.citation\ndata: {\"citation\":{\"external_id\":\"faq:parking\",\"title\":\"Parking\"},"
+                        + "id: 3\nevent: message.citation\ndata: {\"citation\":{\"external_id\":\"faq:parking\",\"knowledge_base\":\"staff\",\"title\":\"Parking\"},"
                         + "\"message_id\":\"msg_cited\"}\n\n" + completed(answer, 4));
     }
 

@@ -261,11 +261,12 @@ public interface Messages {
     /**
      * A document that an answer rests on, as it was when the question was asked.
      *
+     * @param knowledgeBase the host's ID for the knowledge base it is in
      * @param externalId the host's ID for it
      * @param title what people know it by
      * @param url where people read it, or null
      */
-    record Citation(String externalId, String title, String url) {
+    record Citation(String knowledgeBase, String externalId, String title, String url) {
     }
 
     /** The tokens an answer took. */

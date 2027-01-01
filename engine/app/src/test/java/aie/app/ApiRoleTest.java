@@ -1793,8 +1793,8 @@ class ApiRoleTest {
         String vectors = "SELECT count(*) FROM engine.knowledge_vectors WHERE tenant_id = '" + tenant + "'";
         try (ConfigurableApplicationContext worker = WorkerRole.start("--role=worker", address(), password(TestDatabase.APP_PASSWORD),
                 TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING)) {
-            assertThat(modelKeys("PUT", "/v1/knowledge/documents/hours", key, "{\"title\":\"Hours\",\"content\":\"From 10 to 19.\"}").statusCode())
-                    .isEqualTo(202);
+            assertThat(modelKeys("PUT", "/v1/knowledge-bases/default/documents/hours", key,
+                    "{\"title\":\"Hours\",\"content\":\"From 10 to 19.\"}").statusCode()).isEqualTo(202);
             await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE, vectors))
                     .containsExactly("1"));
         }
@@ -1812,6 +1812,43 @@ class ApiRoleTest {
                         blocked.headers().firstValue("Request-Id").orElseThrow() + " text_embedding input_blocked -");
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT concat_ws(' ', task, model, message_id IS NULL) FROM engine.metering_usage"
                 + " WHERE request_id = '" + searched + "'")).containsExactly("text_embedding fake/embedding t");
+    }
+
+    /**
+     * Point 158 on the real api, beside a worker: one ID names a document in each of two knowledge bases, and a search goes
+     * through those that it names, or through default alone.
+     */
+    @Test
+    void documentsAreInKnowledgeBases() throws Exception {
+        Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
+        String tenant = provisioning.createTenant("jp1", null);
+        String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "public")).key();
+        String documents = "/v1/knowledge-bases/%s/documents/hours";
+        String body = "{\"title\":\"Hours\",\"content\":\"Opening hours for %s.\"}";
+
+        HttpResponse<String> made = modelKeys("PUT", "/v1/knowledge-bases/staff", key, "{\"name\":\"For staff\"}");
+        assertThat(made.statusCode()).as(made.body()).isEqualTo(201);
+        assertThat(modelKeys("PUT", documents.formatted("stuff"), key, body.formatted("nobody")).statusCode()).isEqualTo(404);
+        for (String base : List.of("default", "staff")) {
+            HttpResponse<String> pushed = modelKeys("PUT", documents.formatted(base), key, body.formatted(base));
+            assertThat(pushed.statusCode()).as(pushed.body()).isEqualTo(202);
+            assertThat(pushed.body()).contains("\"knowledge_base\":\"" + base + "\"");
+        }
+        try (ConfigurableApplicationContext worker = WorkerRole.start("--role=worker", address(), password(TestDatabase.APP_PASSWORD),
+                TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING)) {
+            await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE,
+                    "SELECT count(*) FROM engine.knowledge_vectors WHERE tenant_id = '" + tenant + "'")).containsExactly("2"));
+        }
+
+        assertThat(modelKeys("GET", "/v1/knowledge-bases", key, null).body()).contains("\"default\"", "\"staff\"", "\"For staff\"");
+        assertThat(postJson("/v1/retrieve", key, "{\"query\":\"opening hours\"}").body())
+                .contains("hours for default.").doesNotContain("hours for staff.");
+        assertThat(postJson("/v1/retrieve", key, "{\"query\":\"opening hours\",\"knowledge_bases\":[\"staff\"]}").body())
+                .contains("hours for staff.").doesNotContain("hours for default.");
+        assertThat(postJson("/v1/retrieve", key, "{\"query\":\"opening hours\",\"knowledge_bases\":[\"staff\",\"default\"]}").body())
+                .contains("hours for staff.", "hours for default.");
+        assertThat(postJson("/v1/retrieve", key, "{\"query\":\"opening hours\",\"knowledge_bases\":[\"stuff\"]}").statusCode()).isEqualTo(404);
+        assertThat(modelKeys("PUT", "/v1/knowledge/documents/hours", key, body.formatted("nobody")).statusCode()).isEqualTo(404);
     }
 
     /**

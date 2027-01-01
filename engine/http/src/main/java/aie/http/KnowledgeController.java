@@ -10,6 +10,7 @@ import aie.modules.knowledge.api.Documents;
 import aie.modules.knowledge.api.Documents.Content;
 import aie.modules.knowledge.api.Documents.Document;
 import aie.modules.knowledge.api.Documents.Pushed;
+import aie.modules.knowledge.api.KnowledgeBases;
 import aie.modules.knowledge.api.PageReader;
 import aie.modules.knowledge.api.Retrieval;
 import aie.modules.knowledge.api.Retrieval.Passage;
@@ -28,14 +29,15 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 /**
- * The knowledge operations of the contract (points 144 to 146, ADR-0006): a host pushes the documents that answers draw on,
- * by its own IDs, and searches them. Server keys only, as the contract's x-callers say (S-10); with On-Behalf-Of, the
+ * The knowledge operations of the contract (points 144 to 146, ADR-0006): a host pushes the documents that answers draw on
+ * into its knowledge bases, by its own IDs, and searches them. Server keys only, as the contract's x-callers say (S-10); with On-Behalf-Of, the
  * documents are those of the lower tenant's application the key acts as.
  */
 @RestController
 class KnowledgeController implements KnowledgeApi {
 
-    private static final String EXTERNAL_ID_RULE = "external_id must be 1 to 200 letters, digits or . _ : -, and neither . nor ..";
+    private static final String BASES_RULE = "knowledge_bases must be a list of 1 to " + KnowledgeBases.MOST_SEARCHED
+            + " IDs of knowledge bases";
     private static final String URL_RULE = "url must be an http or https address of at most " + Documents.MAX_URL + " characters";
 
     /** How many passages a search returns when it does not say. */
@@ -43,13 +45,16 @@ class KnowledgeController implements KnowledgeApi {
     /** A question is a sentence or two, and all that is searched for is in its first words. */
     private static final int MAX_QUERY = 2_000;
 
+    private final KnowledgeBases bases;
     private final Documents documents;
     private final Retrieval retrieval;
     private final PageReader pages;
     private final SentMessagesFilter sent;
     private final HttpServletRequest request;
 
-    KnowledgeController(Documents documents, Retrieval retrieval, PageReader pages, SentMessagesFilter sent, HttpServletRequest request) {
+    KnowledgeController(KnowledgeBases bases, Documents documents, Retrieval retrieval, PageReader pages, SentMessagesFilter sent,
+            HttpServletRequest request) {
+        this.bases = bases;
         this.documents = documents;
         this.retrieval = retrieval;
         this.pages = pages;
@@ -59,15 +64,18 @@ class KnowledgeController implements KnowledgeApi {
 
     /** The document as it is kept: 202 while a job is to take it in, and 200 when it was pushed like this before and is found. */
     @Override
-    public ResponseEntity<aie.http.api.model.Document> putDocument(String externalId, PutDocumentRequest body,
+    public ResponseEntity<aie.http.api.model.Document> putDocument(String knowledgeBase, String externalId, PutDocumentRequest body,
             @Nullable String engineVersion, @Nullable String traceparent, @Nullable String onBehalfOf) {
+        String base = knowledgeBase(knowledgeBase);
         String id = externalId(externalId);
         Content content = new Content(title(body.getTitle()), text(body.getContent(), body.getFormat()), url(body.getUrl()),
                 SessionRequests.locale(body.getLocale()), dataClass(body.getDataClass()), acl(body.getAcl()));
         sent.hold(request, content.text());
-        return switch (documents.push(caller(), id, content)) {
+        return switch (documents.push(caller(), base, id, content)) {
             case Pushed.Taken taken -> ResponseEntity.status(taken.document().isSearchable() ? HttpStatus.OK : HttpStatus.ACCEPTED)
                     .body(shown(taken.document()));
+            case Pushed.NoKnowledgeBase none -> throw new ResponseStatusException(HttpStatus.NOT_FOUND, noKnowledgeBase(base)
+                    + ". Make it first");
             case Pushed.AboveCeiling refused -> throw new NotTaken("no_eligible_model", "The document is "
                     + refused.dataClass().wireName() + ", but the models that answer take data up to "
                     + refused.ceiling().wireName() + ", so nothing was kept");
@@ -78,19 +86,26 @@ class KnowledgeController implements KnowledgeApi {
     }
 
     @Override
-    public ResponseEntity<aie.http.api.model.Document> getDocument(String externalId, @Nullable String engineVersion,
-            @Nullable String traceparent, @Nullable String onBehalfOf) {
-        return documents.find(caller(), externalId(externalId)).map(document -> ResponseEntity.ok(shown(document)))
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+    public ResponseEntity<aie.http.api.model.Document> getDocument(String knowledgeBase, String externalId,
+            @Nullable String engineVersion, @Nullable String traceparent, @Nullable String onBehalfOf) {
+        String base = knowledgeBase(knowledgeBase);
+        return documents.find(caller(), base, externalId(externalId)).map(document -> ResponseEntity.ok(shown(document)))
+                .orElseThrow(() -> notIn(base));
     }
 
     @Override
-    public ResponseEntity<Void> deleteDocument(String externalId, @Nullable String engineVersion, @Nullable String traceparent,
-            @Nullable String onBehalfOf) {
-        if (!documents.remove(caller(), externalId(externalId))) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+    public ResponseEntity<Void> deleteDocument(String knowledgeBase, String externalId, @Nullable String engineVersion,
+            @Nullable String traceparent, @Nullable String onBehalfOf) {
+        String base = knowledgeBase(knowledgeBase);
+        if (!documents.remove(caller(), base, externalId(externalId))) {
+            throw notIn(base);
         }
         return ResponseEntity.noContent().build();
+    }
+
+    /** Who slipped in the name of a knowledge base is told so, and does not take it that the document is gone. */
+    private ResponseStatusException notIn(String base) {
+        return new ResponseStatusException(HttpStatus.NOT_FOUND, bases.find(caller(), base).isPresent() ? null : noKnowledgeBase(base));
     }
 
     /** It changes nothing, so an Idempotency-Key is passed by ({@link IdempotencyFilter}). */
@@ -105,13 +120,35 @@ class KnowledgeController implements KnowledgeApi {
         if (limit < 1 || limit > Retrieval.MAX_PASSAGES) {
             throw refused("limit must be 1 to " + Retrieval.MAX_PASSAGES);
         }
-        List<Passage> passages = retrieval.find(caller(), withoutNul("query", query), limit);
-        sent.holdPassages(request, passages);
-        return ResponseEntity.ok(new RetrieveResponse(passages.stream().map(KnowledgeController::shown).toList()));
+        return switch (retrieval.find(caller(), searched(body.getKnowledgeBases()), withoutNul("query", query), limit)) {
+            case Retrieval.Result.NoKnowledgeBase none -> throw new ResponseStatusException(HttpStatus.NOT_FOUND,
+                    noKnowledgeBase(none.externalId()));
+            case Retrieval.Result.Found found -> {
+                sent.holdPassages(request, found.passages());
+                yield ResponseEntity.ok(new RetrieveResponse(found.passages().stream().map(KnowledgeController::shown).toList()));
+            }
+        };
+    }
+
+    /** Those that a search names, or the default one. One that is named twice is searched once. */
+    private static List<String> searched(@Nullable List<String> named) {
+        if (named == null) {
+            return List.of(KnowledgeBases.DEFAULT);
+        }
+        if (named.isEmpty() || named.size() > KnowledgeBases.MOST_SEARCHED
+                || named.stream().anyMatch(id -> id == null || !Documents.EXTERNAL_ID.matcher(id).matches())) {
+            throw refused(BASES_RULE);
+        }
+        return named.stream().distinct().toList();
+    }
+
+    private static String noKnowledgeBase(String externalId) {
+        return "There is no knowledge base " + externalId;
     }
 
     private static aie.http.api.model.Passage shown(Passage passage) {
-        return new aie.http.api.model.Passage(passage.externalId(), passage.title(), passage.version(), passage.text())
+        return new aie.http.api.model.Passage(passage.knowledgeBase(), passage.externalId(), passage.title(), passage.version(),
+                passage.text())
                 .url(passage.url() == null ? null : URI.create(passage.url()))
                 .locale(passage.locale());
     }
@@ -123,23 +160,19 @@ class KnowledgeController implements KnowledgeApi {
     }
 
     private static aie.http.api.model.Document shown(Document document) {
-        return new aie.http.api.model.Document(document.externalId(), document.title(), document.dataClass().wireName(),
-                document.acl(), document.version(), document.searchableVersion(), document.jobId(),
+        return new aie.http.api.model.Document(document.knowledgeBase(), document.externalId(), document.title(),
+                document.dataClass().wireName(), document.acl(), document.version(), document.searchableVersion(), document.jobId(),
                 document.createdAt().atOffset(ZoneOffset.UTC), document.updatedAt().atOffset(ZoneOffset.UTC))
                 .url(document.url() == null ? null : URI.create(document.url()))
                 .locale(document.locale());
     }
 
-    /**
-     * The ID of the path, as the contract's ExternalDocumentId allows it, checked before anything is looked up. Spring takes
-     * what follows a semicolon for a parameter of the path and drops it, so {@code price;jp} would name the same document as
-     * {@code price;cn}: the address as it came tells.
-     */
-    private String externalId(String externalId) {
-        if (!Documents.EXTERNAL_ID.matcher(externalId).matches() || request.getRequestURI().indexOf(';') >= 0) {
-            throw refused(EXTERNAL_ID_RULE);
-        }
-        return externalId;
+    private String knowledgeBase(String id) {
+        return HostIds.inPath(request, 3, "knowledge_base", id);
+    }
+
+    private String externalId(String id) {
+        return HostIds.inPath(request, 5, "external_id", id);
     }
 
     private static String title(@Nullable String title) {

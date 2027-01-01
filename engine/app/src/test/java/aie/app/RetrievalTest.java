@@ -1,7 +1,9 @@
 package aie.app;
 
+import static aie.modules.knowledge.api.KnowledgeBases.DEFAULT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 import aie.adapters.modeltokens.TokenCount;
 import aie.adapters.storepg.PgDatabase;
@@ -24,9 +26,11 @@ import aie.modules.knowledge.api.Documents;
 import aie.modules.knowledge.api.Documents.Content;
 import aie.modules.knowledge.api.Documents.Document;
 import aie.modules.knowledge.api.Documents.Pushed;
+import aie.modules.knowledge.api.KnowledgeBases;
 import aie.modules.knowledge.api.Retrieval;
 import aie.modules.knowledge.api.Retrieval.Passage;
 import aie.modules.knowledge.internal.DatabaseDocuments;
+import aie.modules.knowledge.internal.DatabaseKnowledgeBases;
 import aie.modules.knowledge.internal.DocumentIngestion;
 import aie.modules.knowledge.internal.DocumentVectors;
 import aie.modules.knowledge.internal.IndexRetrieval;
@@ -140,6 +144,7 @@ class RetrievalTest {
         TestDatabase.asAdmin(DATABASE, """
                 -- Row by row, as to TRUNCATE the 64 parts of the index takes a tenth of a second.
                 DELETE FROM engine.knowledge_documents;
+                DELETE FROM engine.knowledge_bases;
                 TRUNCATE engine.tenancy_tenants, engine.jobs_jobs CASCADE;
                 INSERT INTO engine.tenancy_tenants (tenant_id, cell_id) VALUES ('ten_a', 'jp1'), ('ten_b', 'jp1');
                 INSERT INTO engine.tenancy_applications (application_id, tenant_id, environment, api_version, default_data_class)
@@ -154,7 +159,11 @@ class RetrievalTest {
     }
 
     private Document push(Owner caller, String id, Content content) {
-        return ((Pushed.Taken) documents.push(caller, id, content)).document();
+        return push(caller, DEFAULT, id, content);
+    }
+
+    private Document push(Owner caller, String base, String id, Content content) {
+        return ((Pushed.Taken) documents.push(caller, base, id, content)).document();
     }
 
     /** Pushes a document and takes it in. */
@@ -164,12 +173,16 @@ class RetrievalTest {
         return pushed;
     }
 
-    /** Pushes a document, takes it in, and makes its vectors with {@link #meaning}. */
     private Document addWithVectors(Owner caller, String id, Content content, Embeddings model) {
+        return addWithVectors(caller, DEFAULT, id, content, model);
+    }
+
+    /** Pushes a document, takes it in, and makes its vectors with {@link #meaning}. */
+    private Document addWithVectors(Owner caller, String base, String id, Content content, Embeddings model) {
         List<String> next = new ArrayList<>();
         Jobs following = new DatabaseJobs(database, (tenantId, jobId, ahead) -> next.add(jobId));
         DocumentVectors job = new DocumentVectors(database, following, model, vectors);
-        Document pushed = push(caller, id, content);
+        Document pushed = push(caller, base, id, content);
         assertThat(new DocumentIngestion(database, index, TokenCount::of, Optional.of(job)).run(caller.tenantId(), pushed.jobId()))
                 .isEqualTo(JobHandler.Outcome.DONE);
         assertThat(job.run(caller.tenantId(), next.getFirst())).isEqualTo(JobHandler.Outcome.DONE);
@@ -180,12 +193,21 @@ class RetrievalTest {
         return addWithVectors(caller, id, content(title, text, DataClass.PUBLIC), embeddings);
     }
 
+    /** What a search of the default knowledge base finds. */
+    private static List<Passage> find(Retrieval retrieval, Owner caller, String question, int limit) {
+        return find(retrieval, caller, List.of(DEFAULT), question, limit);
+    }
+
+    private static List<Passage> find(Retrieval retrieval, Owner caller, List<String> bases, String question, int limit) {
+        return ((Retrieval.Result.Found) retrieval.find(caller, bases, question, limit)).passages();
+    }
+
     private static List<String> ids(Retrieval retrieval, Owner caller, String question, int limit) {
-        return retrieval.find(caller, question, limit).stream().map(Passage::externalId).toList();
+        return find(retrieval, caller, question, limit).stream().map(Passage::externalId).toList();
     }
 
     private List<String> found(Owner caller, String question) {
-        return retrieval.find(caller, question, 10).stream().map(Passage::text).toList();
+        return find(retrieval, caller, question, 10).stream().map(Passage::text).toList();
     }
 
     @Test
@@ -195,9 +217,9 @@ class RetrievalTest {
                 DataClass.INTERNAL, List.of(Documents.PUBLIC)));
         ingestion.run("ten_a", pushed.jobId());
 
-        assertThat(retrieval.find(CALLER, "返品したい", 10)).containsExactly(
-                new Passage(ID, "返品と交換", "https://shop.example/returns", "ja", 2, "商品の到着から7日以内なら返品できます。", DataClass.INTERNAL));
-        assertThat(retrieval.find(CALLER, "駐車場", 10)).isEmpty();
+        assertThat(find(retrieval, CALLER, "返品したい", 10)).containsExactly(
+                new Passage(DEFAULT, ID, "返品と交換", "https://shop.example/returns", "ja", 2, "商品の到着から7日以内なら返品できます。", DataClass.INTERNAL));
+        assertThat(find(retrieval, CALLER, "駐車場", 10)).isEmpty();
     }
 
     /** The title is searched with each piece, though it is in none, and the best comes first. */
@@ -207,8 +229,8 @@ class RetrievalTest {
         add(CALLER, "parking", "Parking", "The car park opens an hour before the shop. Parking is free, and hours are long.");
         add(CALLER, "gifts", "Gift wrapping", "Wrapping takes a day.");
 
-        assertThat(retrieval.find(CALLER, "opening hours", 10)).extracting(Passage::externalId).containsExactly("hours", "parking");
-        assertThat(retrieval.find(CALLER, "opening hours", 1)).extracting(Passage::externalId).containsExactly("hours");
+        assertThat(find(retrieval, CALLER, "opening hours", 10)).extracting(Passage::externalId).containsExactly("hours", "parking");
+        assertThat(find(retrieval, CALLER, "opening hours", 1)).extracting(Passage::externalId).containsExactly("hours");
     }
 
     /**
@@ -227,13 +249,13 @@ class RetrievalTest {
         String question = "returns within days code alpha bravo charlie";
         assertThat(found(CALLER, question)).containsExactly("Returns within 7 days, code ALPHA.");
         assertThat(found(SAME_TENANT, question)).hasSize(10).startsWith("Returns within 14 days, code BRAVO.");
-        assertThat(retrieval.find(CALLER, "returns", 1)).extracting(Passage::text).containsExactly("Returns within 7 days, code ALPHA.");
+        assertThat(find(retrieval, CALLER, "returns", 1)).extracting(Passage::text).containsExactly("Returns within 7 days, code ALPHA.");
         assertThat(found(OTHER_TENANT, question)).hasSize(10).containsOnly("Returns returns within 30 days, code CHARLIE.");
         assertThat(found(CALLER, "charlie")).isEmpty();
         assertThat(found(CALLER, "bravo")).isEmpty();
         assertThat(found(new Owner("key_x", "ten_a", "app_b"), "charlie")).as("another tenant's application").isEmpty();
 
-        documents.remove(CALLER, ID);
+        documents.remove(CALLER, DEFAULT, ID);
         assertThat(found(CALLER, question)).isEmpty();
         assertThat(found(SAME_TENANT, question)).hasSize(10);
     }
@@ -253,9 +275,9 @@ class RetrievalTest {
         Document internal = push(CALLER, "internal", content("Shipping", "No returns by ship.", DataClass.INTERNAL));
         ingestion.run("ten_a", internal.jobId());
 
-        assertThat(retrieval.find(CALLER, "returns", 1)).extracting(Passage::externalId).containsExactly("internal");
-        assertThat(byWords(index, DataClass.PUBLIC).find(CALLER, "returns", 10)).isEmpty();
-        assertThat(byWords(index, DataClass.PERSONAL).find(CALLER, "returns", 10)).hasSize(6);
+        assertThat(find(retrieval, CALLER, "returns", 1)).extracting(Passage::externalId).containsExactly("internal");
+        assertThat(find(byWords(index, DataClass.PUBLIC), CALLER, "returns", 10)).isEmpty();
+        assertThat(find(byWords(index, DataClass.PERSONAL), CALLER, "returns", 10)).hasSize(6);
     }
 
     /**
@@ -270,7 +292,7 @@ class RetrievalTest {
 
         List<String> between = new ArrayList<>();
         new DocumentIngestion(database, new Between(index, () -> { }, () ->
-                retrieval.find(CALLER, "returns within days", 1).forEach(passage -> between.add(passage.text()))), TokenCount::of, Optional.empty())
+                find(retrieval, CALLER, "returns within days", 1).forEach(passage -> between.add(passage.text()))), TokenCount::of, Optional.empty())
                 .run("ten_a", second.jobId());
 
         assertThat(between).as("the best are in the index, and not published").containsExactly("old: returns within 7 days");
@@ -287,7 +309,7 @@ class RetrievalTest {
             add(CALLER, ID, "Returns", "new: returns");
         };
 
-        assertThat(byWords(slow, DataClass.INTERNAL).find(CALLER, "returns", 10)).extracting(Passage::text)
+        assertThat(find(byWords(slow, DataClass.INTERNAL), CALLER, "returns", 10)).extracting(Passage::text)
                 .containsExactly("new: returns");
     }
 
@@ -322,7 +344,7 @@ class RetrievalTest {
                 return index.find(tenantId, question);
             }
         };
-        assertThat(byWords(slow, DataClass.INTERNAL).find(CALLER, "returns", 10)).extracting(Passage::text)
+        assertThat(find(byWords(slow, DataClass.INTERNAL), CALLER, "returns", 10)).extracting(Passage::text)
                 .containsExactly("new: returns returns");
         assertThat(left).startsWith(0, 1, 0);
     }
@@ -331,11 +353,93 @@ class RetrievalTest {
     @Test
     void aDocumentRemovedWhileItIsCutLeavesNothingInTheIndex() throws SQLException {
         Document pushed = push(CALLER, ID, content("Returns", "returns", DataClass.PUBLIC));
-        DocumentIngestion slow = new DocumentIngestion(database, new Between(index, () -> documents.remove(CALLER, ID), () -> { }),
+        DocumentIngestion slow = new DocumentIngestion(database, new Between(index, () -> documents.remove(CALLER, DEFAULT, ID), () -> { }),
                 TokenCount::of, Optional.empty());
 
         assertThat(slow.run("ten_a", pushed.jobId())).isEqualTo(JobHandler.Outcome.MISSING);
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.knowledge_search_terms")).containsExactly("0");
+    }
+
+    /**
+     * Point 158-2: a search goes through the knowledge bases that it names. What is in another takes no place among the hits,
+     * by its words or by its meaning.
+     */
+    @Test
+    void aSearchGoesThroughTheKnowledgeBasesItNames() {
+        KnowledgeBases bases = new DatabaseKnowledgeBases(database);
+        meaning = text -> new float[] {1, 0};
+        assertThat(byBoth.find(CALLER, List.of(DEFAULT), "hours", 10)).as("before it has a row").isEqualTo(new Retrieval.Result.Found(List.of()));
+        for (String base : List.of("staff", "blog", DEFAULT)) {
+            bases.put(CALLER, base, base);
+            for (int i = 0; i < 12; i++) {
+                addWithVectors(CALLER, base, "hours-" + i, content("Hours", "The hours of " + base, DataClass.PUBLIC), embeddings);
+            }
+        }
+        bases.put(CALLER, "empty", "Empty");
+        bases.put(OTHER_TENANT, "theirs", "Theirs");
+
+        for (Retrieval search : List.of(retrieval, byBoth)) {
+            assertThat(find(search, CALLER, "hours", 10)).hasSize(10).extracting(Passage::knowledgeBase, Passage::text)
+                    .containsOnly(tuple(DEFAULT, "The hours of default"));
+            assertThat(find(search, CALLER, List.of("staff"), "hours", 10)).hasSize(10).extracting(Passage::knowledgeBase, Passage::text)
+                    .containsOnly(tuple("staff", "The hours of staff"));
+            assertThat(find(search, CALLER, List.of("staff", "empty", "blog"), "hours", 50)).hasSize(24).extracting(Passage::knowledgeBase)
+                    .containsOnly("staff", "blog");
+            assertThat(find(search, CALLER, List.of("empty"), "hours", 10)).isEmpty();
+            assertThat(search.find(CALLER, List.of("staff", "stuff", "theirs"), "hours", 10))
+                    .isEqualTo(new Retrieval.Result.NoKnowledgeBase("stuff"));
+            assertThat(search.find(CALLER, List.of("theirs"), "hours", 10)).isEqualTo(new Retrieval.Result.NoKnowledgeBase("theirs"));
+        }
+    }
+
+    /** Nobody is there to be told that an assistant names a knowledge base which is gone, so its visitor still gets an answer. */
+    @Test
+    void aQuestionToAnswerPassesByAKnowledgeBaseThatIsGone() {
+        add(CALLER, "hours", "Hours", "From 10 to 19.");
+        try {
+            assertThat(retrieval.find(CALLER, List.of("gone", DEFAULT), checked("hours"), "", DataClass.PUBLIC, 10))
+                    .extracting(Passage::text).containsExactly("From 10 to 19.");
+            assertThat(retrieval.find(CALLER, List.of("gone"), checked("hours"), "", DataClass.PUBLIC, 10)).isEmpty();
+        } finally {
+            MDC.remove(LogContext.DATA_CLASS);
+        }
+    }
+
+    /**
+     * Right after many documents came, PostgreSQL has counted none of them. A search must not go through all of them for
+     * each piece then, which took half a minute for as many as these.
+     */
+    @Test
+    void aSearchRightAfterManyDocumentsCameIsNotSlow() throws SQLException {
+        meaning = RetrievalTest::eastForHours;
+        addWithVectors(CALLER, "hours", "Hours", "We are here from 10 to 19.");
+        TestDatabase.asAdmin(DATABASE, """
+                SET search_path = engine, extensions;
+                INSERT INTO knowledge_documents
+                    (document_id, tenant_id, application_id, knowledge_base_id, external_id, version, searchable_version, pieces)
+                SELECT 'doc_' || n, tenant_id, application_id, knowledge_base_id, 'gifts-' || n, 1, 1, 1
+                FROM knowledge_documents, generate_series(1, 9999) n;
+                INSERT INTO knowledge_document_versions
+                    (tenant_id, application_id, document_id, version, job_id, title, data_class, acl, content, content_hash)
+                SELECT tenant_id, application_id, 'doc_' || n, 1, 'job_' || n, 'Gifts', data_class, acl, 'We wrap them.', repeat('a', 64)
+                FROM knowledge_document_versions, generate_series(1, 9999) n;
+                INSERT INTO knowledge_search_terms
+                    (tenant_id, application_id, document_id, version, tokenizer, position, data_class, acl, terms)
+                SELECT tenant_id, application_id, 'doc_' || n, 1, tokenizer, 1, data_class, acl, 'gifts:1A wrap:2'
+                FROM knowledge_search_terms, generate_series(1, 9999) n;
+                INSERT INTO knowledge_vectors
+                    (tenant_id, application_id, document_id, version, space, position, data_class, acl, embedding)
+                SELECT tenant_id, application_id, 'doc_' || n, 1, space, 1, data_class, acl, '[0,1]'
+                FROM knowledge_vectors, generate_series(1, 9999) n;
+                """);
+        PgDatabase impatient = new PgDatabase(new DriverManagerDataSource(DATABASE.getJdbcUrl(), "engine_app", TestDatabase.APP_PASSWORD),
+                Duration.ofSeconds(5));
+        List<String> base = TestDatabase.firstColumn(DATABASE, "SELECT knowledge_base_id FROM engine.knowledge_bases");
+
+        assertThat(new PgSearch(impatient).find("ten_a", new SearchPort.Question("app_a", base, "hours", "public", List.of("public"), Set.of(), 10)))
+                .hasSize(1);
+        assertThat(new PgVectors(impatient).find("ten_a", new VectorStorePort.Question("app_a", base, space, new float[] {1, 0}, "public",
+                List.of("public"), Set.of(), 1))).hasSize(1);
     }
 
     /** A job that runs again puts the same into the index, in place of what was there. */
@@ -373,6 +477,8 @@ class RetrievalTest {
         addWithVectors(OTHER_TENANT, "hours", "Hours", "We are here from 11 to 20.");
         String id = TestDatabase.firstColumn(DATABASE, "SELECT document_id FROM engine.knowledge_documents WHERE application_id = 'app_a'")
                 .getFirst();
+        String base = TestDatabase.firstColumn(DATABASE, "SELECT knowledge_base_id FROM engine.knowledge_bases WHERE application_id = 'app_a'")
+                .getFirst();
         List<String> parts = TestDatabase.firstColumn(DATABASE, """
                 SELECT DISTINCT tableoid::regclass::text FROM engine.knowledge_search_terms WHERE application_id = 'app_b'
                 UNION SELECT DISTINCT tableoid::regclass::text FROM engine.knowledge_vectors WHERE application_id = 'app_b'
@@ -386,14 +492,14 @@ class RetrievalTest {
             other.setAutoCommit(false);
             statement.execute("LOCK TABLE " + String.join(", ", parts) + " IN ACCESS EXCLUSIVE MODE");
 
-            assertThat(words.find("ten_a", new SearchPort.Question("app_a", "hours", "public", List.of("public"), Set.of(), 10)))
+            assertThat(words.find("ten_a", new SearchPort.Question("app_a", List.of(base), "hours", "public", List.of("public"), Set.of(), 10)))
                     .containsExactly(new Hit(id, 1, 1));
-            assertThat(store.find("ten_a", new VectorStorePort.Question("app_a", space, new float[] {1, 0}, "public", List.of("public"),
-                    Set.of(), 10))).containsExactly(new Hit(id, 1, 1));
+            assertThat(store.find("ten_a", new VectorStorePort.Question("app_a", List.of(base), space, new float[] {1, 0}, "public",
+                    List.of("public"), Set.of(), 10))).containsExactly(new Hit(id, 1, 1));
             assertThat(store.last("ten_a", version, space)).isEqualTo(1);
             words.add("ten_a", new SearchPort.Version("app_a", id, 1, "Hours", "public", List.of("public")), List.of("From 9 to 18."));
             store.add("ten_a", version, space, 2, List.of(new float[] {1, 0}));
-            assertThat(new DatabaseDocuments(fresh, jobs, applications, DataClass.SENSITIVE).remove(CALLER, "hours")).isTrue();
+            assertThat(new DatabaseDocuments(fresh, jobs, applications, DataClass.SENSITIVE).remove(CALLER, DEFAULT, "hours")).isTrue();
         }
         assertThat(ids(byBoth, OTHER_TENANT, "too late?", 10)).containsExactly("hours");
     }
@@ -421,7 +527,7 @@ class RetrievalTest {
         Document pushed = push(CALLER, ID, content("規約", text.toString(), DataClass.PUBLIC));
         assertThat(ingestion.run("ten_a", pushed.jobId())).isEqualTo(JobHandler.Outcome.DONE);
 
-        assertThat(retrieval.find(CALLER, "発送はいつですか。".repeat(3_500), Retrieval.MAX_PASSAGES)).hasSize(Retrieval.MAX_PASSAGES);
+        assertThat(find(retrieval, CALLER, "発送はいつですか。".repeat(3_500), Retrieval.MAX_PASSAGES)).hasSize(Retrieval.MAX_PASSAGES);
     }
 
     /** East for what is said of hours, north for the rest: a stand-in for what a model knows of meanings. */
@@ -478,7 +584,7 @@ class RetrievalTest {
         addWithVectors(SAME_TENANT, "hours", "Hours", "We are here from 10 to 19.");
         push(CALLER, ID, content("Hours", "Not taken in yet.", DataClass.PUBLIC));
 
-        assertThat(byBoth.find(CALLER, "too late?", 10)).isEmpty();
+        assertThat(find(byBoth, CALLER, "too late?", 10)).isEmpty();
         assertThat(asked).isEmpty();
     }
 
@@ -536,7 +642,7 @@ class RetrievalTest {
         // A document that goes while it is found has the words searched once more.
         Between leaving = new Between(index, () -> { }, () -> { });
         add(CALLER, "leaving", "Wrapping", "Wrapping paper.");
-        leaving.afterFind = () -> documents.remove(CALLER, "leaving");
+        leaving.afterFind = () -> documents.remove(CALLER, DEFAULT, "leaving");
 
         assertThat(ids(new IndexRetrieval(database, applications, leaving, broken, Optional.of(embeddings), DataClass.INTERNAL), CALLER,
                 "wrapping", 10)).containsExactly("gifts");
@@ -548,7 +654,7 @@ class RetrievalTest {
     void theLogContextSaysTheClassOfTheSearch() {
         add(CALLER, "gifts", "Gift wrapping", "Wrapping takes a day.");
         try {
-            retrieval.find(CALLER, "wrapping", 10);
+            find(retrieval, CALLER, "wrapping", 10);
 
             assertThat(MDC.get(LogContext.DATA_CLASS)).isEqualTo("internal");
         } finally {
@@ -567,7 +673,7 @@ class RetrievalTest {
         Gateway.Checked checked = checked("too late?");
         asked.clear();
         try {
-            assertThat(byBoth.find(CALLER, checked, "", DataClass.PERSONAL, 10)).singleElement()
+            assertThat(byBoth.find(CALLER, List.of(DEFAULT), checked, "", DataClass.PERSONAL, 10)).singleElement()
                     .extracting(Passage::externalId, Passage::dataClass).containsExactly("hours", DataClass.PUBLIC);
 
             assertThat(asked).singleElement().satisfies(question -> {
@@ -588,7 +694,8 @@ class RetrievalTest {
 
     private static List<String> follow(Retrieval retrieval, String before, String question, int limit) {
         try {
-            return retrieval.find(CALLER, checked(question), before, DataClass.PUBLIC, limit).stream().map(Passage::text).toList();
+            return retrieval.find(CALLER, List.of(DEFAULT), checked(question), before, DataClass.PUBLIC, limit).stream()
+                    .map(Passage::text).toList();
         } finally {
             MDC.remove(LogContext.DATA_CLASS);
         }
@@ -640,7 +747,7 @@ class RetrievalTest {
 
     /** T-3 for the vectors: every document means the same as the question, and each asker still finds its own alone. */
     @Test
-    void aSearchByMeaningFindsNothingOfAnotherTenant() {
+    void aSearchByMeaningFindsNothingOfAnotherTenant() throws SQLException {
         meaning = text -> new float[] {1, 0};
         addWithVectors(CALLER, ID, "Returns", "ALPHA");
         for (int i = 0; i < 12; i++) {
@@ -648,16 +755,20 @@ class RetrievalTest {
             addWithVectors(OTHER_TENANT, i == 0 ? ID : "copy-" + i, "Returns", "CHARLIE");
         }
 
-        assertThat(byBoth.find(CALLER, "Send it back", 10)).extracting(Passage::text).containsExactly("ALPHA");
-        assertThat(byBoth.find(CALLER, "Send it back", 1)).extracting(Passage::text).containsExactly("ALPHA");
-        assertThat(byBoth.find(SAME_TENANT, "Send it back", 10)).hasSize(10).extracting(Passage::text).containsOnly("BRAVO");
-        assertThat(byBoth.find(OTHER_TENANT, "Send it back", 10)).hasSize(10).extracting(Passage::text).containsOnly("CHARLIE");
-        assertThat(byBoth.find(new Owner("key_x", "ten_a", "app_b"), "Send it back", 10)).as("another tenant's application").isEmpty();
-        assertThat(vectors.find("ten_a", new VectorStorePort.Question("app_b", space, new float[] {1, 0}, Documents.PUBLIC,
+        assertThat(find(byBoth, CALLER, "Send it back", 10)).extracting(Passage::text).containsExactly("ALPHA");
+        assertThat(find(byBoth, CALLER, "Send it back", 1)).extracting(Passage::text).containsExactly("ALPHA");
+        assertThat(find(byBoth, SAME_TENANT, "Send it back", 10)).hasSize(10).extracting(Passage::text).containsOnly("BRAVO");
+        assertThat(find(byBoth, OTHER_TENANT, "Send it back", 10)).hasSize(10).extracting(Passage::text).containsOnly("CHARLIE");
+        assertThat(find(byBoth, new Owner("key_x", "ten_a", "app_b"), "Send it back", 10)).as("another tenant's application").isEmpty();
+        List<String> bases = TestDatabase.firstColumn(DATABASE, "SELECT knowledge_base_id FROM engine.knowledge_bases");
+        assertThat(bases).hasSize(3);
+        assertThat(vectors.find("ten_a", new VectorStorePort.Question("app_b", bases, space, new float[] {1, 0}, Documents.PUBLIC,
                 List.of("public"), Set.of(), 10))).isEmpty();
+        assertThat(index.find("ten_a", new SearchPort.Question("app_b", bases, "returns", Documents.PUBLIC, List.of("public"), Set.of(), 10)))
+                .isEmpty();
 
-        documents.remove(CALLER, ID);
-        assertThat(byBoth.find(CALLER, "Send it back", 10)).isEmpty();
+        documents.remove(CALLER, DEFAULT, ID);
+        assertThat(find(byBoth, CALLER, "Send it back", 10)).isEmpty();
     }
 
     /** What the asker may not have takes no place among the closest either. */
@@ -685,8 +796,8 @@ class RetrievalTest {
         addWithVectors(CALLER, ID, "Hours", "old: from 10 to 19");
         add(CALLER, ID, "Hours", "new: from 11 to 20");
 
-        assertThat(byBoth.find(CALLER, "too late?", 10)).isEmpty();
-        assertThat(byBoth.find(CALLER, "from 10 to 19", 10)).extracting(Passage::text).containsExactly("new: from 11 to 20");
+        assertThat(find(byBoth, CALLER, "too late?", 10)).isEmpty();
+        assertThat(find(byBoth, CALLER, "from 10 to 19", 10)).extracting(Passage::text).containsExactly("new: from 11 to 20");
     }
 
     /** V-5: for 90 questions to a shop's 30 documents, the document with the answer is among the first five at least 72 times. */

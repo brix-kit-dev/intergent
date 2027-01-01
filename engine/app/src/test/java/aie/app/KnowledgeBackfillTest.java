@@ -6,6 +6,9 @@ import aie.adapters.storepg.PgDatabase;
 import aie.adapters.storepg.PgSearch;
 import aie.adapters.storepg.PgVectors;
 import aie.adapters.storepg.TestDatabase;
+import aie.core.tenancy.api.ApiKeyLookup.Owner;
+import aie.modules.knowledge.api.KnowledgeBases;
+import aie.modules.knowledge.internal.DatabaseKnowledgeBases;
 import aie.ports.SearchPort;
 import aie.ports.SearchPort.Hit;
 import aie.ports.VectorStorePort;
@@ -23,7 +26,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * The documents that an engine of M4 took in are there, and found, once the newer scripts of the knowledge module have run.
- * That module is migrated up to V4 first, as migrate does it, with two documents of two tenants; then migrate runs the whole
+ * That module is migrated up to V4 first, as migrate does it, with documents of two tenants; then migrate runs the whole
  * way.
  */
 @Testcontainers
@@ -48,12 +51,14 @@ class KnowledgeBackfillTest {
         TestDatabase.asAdmin(DATABASE, """
                 SET search_path = engine;
                 INSERT INTO knowledge_documents (document_id, tenant_id, application_id, external_id, version, searchable_version)
-                VALUES ('doc_1', 'ten_1', 'app_1', 'faq', 2, 1), ('doc_2', 'ten_2', 'app_2', 'faq', 1, 1);
+                VALUES ('doc_1', 'ten_1', 'app_1', 'faq', 2, 1), ('doc_2', 'ten_2', 'app_2', 'faq', 1, 1),
+                       ('doc_3', 'ten_1', 'app_1', 'prices', 1, NULL);
                 INSERT INTO knowledge_document_versions
                     (tenant_id, document_id, version, job_id, title, data_class, acl, content, content_hash)
                 VALUES ('ten_1', 'doc_1', 1, 'job_1', 'Hours', 'public', '{public}', 'From ten. Until seven.', repeat('a', 64)),
                        ('ten_1', 'doc_1', 2, 'job_2', 'Hours', 'public', '{public}', 'From nine.', repeat('b', 64)),
-                       ('ten_2', 'doc_2', 1, 'job_3', 'Hours', 'internal', '{public}', 'From noon.', repeat('c', 64));
+                       ('ten_2', 'doc_2', 1, 'job_3', 'Hours', 'internal', '{public}', 'From noon.', repeat('c', 64)),
+                       ('ten_1', 'doc_3', 1, 'job_4', 'Prices', 'public', '{public}', 'From 100 yen.', repeat('d', 64));
                 INSERT INTO knowledge_chunks (tenant_id, document_id, version, position, content)
                 VALUES ('ten_1', 'doc_1', 1, 1, 'From ten.'), ('ten_1', 'doc_1', 1, 2, 'Until seven.'),
                        ('ten_2', 'doc_2', 1, 1, 'From noon.');
@@ -79,24 +84,36 @@ class KnowledgeBackfillTest {
         assertThat(TestDatabase.firstColumn(DATABASE, """
                 SELECT concat_ws(' ', tenant_id, application_id, document_id, version, content) FROM engine.knowledge_document_versions ORDER BY 1
                 """)).containsExactly("ten_1 app_1 doc_1 1 From ten. Until seven.", "ten_1 app_1 doc_1 2 From nine.",
-                "ten_2 app_2 doc_2 1 From noon.");
+                "ten_1 app_1 doc_3 1 From 100 yen.", "ten_2 app_2 doc_2 1 From noon.");
+        assertThat(TestDatabase.firstColumn(DATABASE, """
+                SELECT concat_ws(' ', d.tenant_id, d.application_id, b.external_id, d.external_id, d.document_id)
+                FROM engine.knowledge_documents d JOIN engine.knowledge_bases b USING (tenant_id, application_id, knowledge_base_id) ORDER BY 1
+                """)).as("point 158-2: what was there is in default").containsExactly("ten_1 app_1 default faq doc_1",
+                "ten_1 app_1 default prices doc_3", "ten_2 app_2 default faq doc_2");
         theEngineWorksWithThem();
     }
 
-    /** Point 158-1: each of the two tables is in 32 parts by application, and nothing is left of how they were. */
+    /**
+     * Point 158-1: each of the two tables of the index is in 32 parts by application, and nothing is left of how they were.
+     * Point 158-2: the knowledge base that the scripts have made is the one that the engine takes for default.
+     */
     private static void theEngineWorksWithThem() throws SQLException {
         assertThat(TestDatabase.firstColumn(DATABASE, """
                 SELECT relname || ' ' || relforcerowsecurity || ' ' || (SELECT count(*) FROM pg_inherits WHERE inhparent = c.oid) FROM pg_class c
                 WHERE relnamespace = 'engine'::regnamespace AND relkind IN ('r', 'p') AND relname LIKE 'knowledge\\_%' AND NOT relispartition
                 ORDER BY relname
-                """)).containsExactly("knowledge_chunks true 0", "knowledge_document_versions true 0", "knowledge_documents true 0",
+                """)).containsExactly("knowledge_bases true 0", "knowledge_chunks true 0", "knowledge_document_versions true 0", "knowledge_documents true 0",
                 "knowledge_search_terms true 32", "knowledge_vector_jobs true 0", "knowledge_vectors true 32");
         PgDatabase database = new PgDatabase(new DriverManagerDataSource(DATABASE.getJdbcUrl(), "engine_app", TestDatabase.APP_PASSWORD),
                 Duration.ofSeconds(30));
-        assertThat(new PgSearch(database).find("ten_1", new SearchPort.Question("app_1", "seven", "public", List.of("public"), Set.of(), 10)))
-                .containsExactly(new Hit("doc_1", 1, 2));
-        assertThat(new PgVectors(database).find("ten_1", new VectorStorePort.Question("app_1", "test/vectors/2", new float[] {1, 0}, "public",
-                List.of("public"), Set.of(), 1))).containsExactly(new Hit("doc_1", 1, 1));
+        KnowledgeBases bases = new DatabaseKnowledgeBases(database);
+        assertThat(bases.list(new Owner("key_1", "ten_1", "app_1"), "", 10)).extracting(KnowledgeBases.KnowledgeBase::externalId)
+                .containsExactly("default");
+        List<String> base = TestDatabase.firstColumn(DATABASE, "SELECT knowledge_base_id FROM engine.knowledge_bases WHERE tenant_id = 'ten_1'");
+        assertThat(new PgSearch(database).find("ten_1",
+                new SearchPort.Question("app_1", base, "seven", "public", List.of("public"), Set.of(), 10))).containsExactly(new Hit("doc_1", 1, 2));
+        assertThat(new PgVectors(database).find("ten_1", new VectorStorePort.Question("app_1", base, "test/vectors/2", new float[] {1, 0},
+                "public", List.of("public"), Set.of(), 1))).containsExactly(new Hit("doc_1", 1, 1));
 
         database.inTenantTx("ten_1", tx -> tx.update("DELETE FROM knowledge_documents WHERE document_id = 'doc_1'"));
         assertThat(TestDatabase.firstColumn(DATABASE, INDEX)).hasSize(2).allMatch(row -> row.startsWith("ten_2 app_2 doc_2 1 "));

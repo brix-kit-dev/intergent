@@ -121,14 +121,15 @@ class SentMessagesFilter extends OncePerRequestFilter {
         hold(request, passages.stream().mapToLong(SentMessagesFilter::bytes).sum());
     }
 
-    /** A passage takes as much as a message besides its text, and its title and address may be longer than that. */
+    /** A passage takes as much as a message besides its text, its two IDs included, and its title and address may be longer than that. */
     private static long bytes(Retrieval.Passage passage) {
         // The address is there twice: as it was read, and in the parts of a URI.
         return MESSAGE + bytes(passage.text()) + bytes(passage.title()) + (passage.url() == null ? 0 : 2 * bytes(passage.url()));
     }
 
     private static long bytes(Messages.Citation citation) {
-        return CITATION + bytes(citation.externalId()) + bytes(citation.title()) + (citation.url() == null ? 0 : 2 * bytes(citation.url()));
+        return CITATION + bytes(citation.knowledgeBase()) + bytes(citation.externalId()) + bytes(citation.title())
+                + (citation.url() == null ? 0 : 2 * bytes(citation.url()));
     }
 
     /** Takes or gives back room, until the request holds what so many bytes take past the first {@link #FREE}. */

@@ -2,6 +2,7 @@ package aie.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 import aie.adapters.modelfake.FakeModel;
 import aie.adapters.moderationrules.RuleModeration;
@@ -1489,19 +1490,24 @@ class AnswersTest {
         private Supplier<List<Passage>> found = List::of;
 
         @Override
-        public List<Passage> find(Owner caller, String question, int limit) {
+        public Result find(Owner caller, List<String> knowledgeBases, String question, int limit) {
             throw new UnsupportedOperationException("A question to answer comes with its receipt");
         }
 
         @Override
-        public List<Passage> find(Owner caller, Gateway.Checked question, String before, DataClass dataClass, int limit) {
-            asked.add(caller.applicationId() + " " + dataClass.wireName() + " " + limit + " " + question.text()
+        public List<Passage> find(Owner caller, List<String> knowledgeBases, Gateway.Checked question, String before,
+                DataClass dataClass, int limit) {
+            asked.add(caller.applicationId() + " " + knowledgeBases + " " + dataClass.wireName() + " " + limit + " " + question.text()
                     + (before.isEmpty() ? "" : " after " + before));
             return found.get();
         }
 
         private static Passage passage(String title, String text, DataClass dataClass) {
-            return new Passage(title, title, null, null, 1, text, dataClass);
+            return passage("default", title, text, dataClass);
+        }
+
+        private static Passage passage(String knowledgeBase, String title, String text, DataClass dataClass) {
+            return new Passage(knowledgeBase, title, title, null, null, 1, text, dataClass);
         }
     }
 
@@ -1525,8 +1531,9 @@ class AnswersTest {
             awaitEnd(started(answers.ask(caller, conversation, "Parking?", DataClass.INTERNAL)));
         }
 
-        assertThat(search.asked).containsExactly(caller.applicationId() + " internal 10 Open?",
-                caller.applicationId() + " internal 10 Parking? after Open?\nUntil 19.");
+        assertThat(search.asked).as("what another knowledge base holds is told to nobody").containsExactly(
+                caller.applicationId() + " [default] internal 10 Open?",
+                caller.applicationId() + " [default] internal 10 Parking? after Open?\nUntil 19.");
         assertThat(shown.getFirst()).extracting(ModelPort.Turn::text)
                 .containsExactly("<document id=\"doc1\">\n<title>Hours</title>\nFrom 10 to 19.\n</document>\n\nOpen?");
         assertThat(shown.getLast()).extracting(ModelPort.Turn::text).containsExactly("Open?", "Until 19.",
@@ -1535,13 +1542,17 @@ class AnswersTest {
                 .containsExactly("Open?", "Until 19.", "Parking?", "Until 19.");
     }
 
-    /** Point 152: an answer keeps the documents that it rests on, each once, in the order in which it names them. */
+    /**
+     * Point 152: an answer keeps the documents that it rests on, each once, in the order in which it names them. Those of two
+     * knowledge bases are two documents, whatever their IDs are (point 158-2).
+     */
     @Test
     void anAnswerKeepsTheDocumentsThatItRestsOn() throws Exception {
         Search search = new Search();
         search.found = () -> List.of(Search.passage("Hours", "From 10.", DataClass.PUBLIC), Search.passage("Parking", "Free.", DataClass.PUBLIC),
-                Search.passage("Hours", "Until 19.", DataClass.PUBLIC));
-        List<String> said = new CopyOnWriteArrayList<>(List.of("Free [doc2]. From 10 [doc3] until 19 [doc1][doc7].", "I do not know."));
+                Search.passage("Hours", "Until 19.", DataClass.PUBLIC), Search.passage("staff", "Hours", "From 9.", DataClass.PUBLIC));
+        List<String> said = new CopyOnWriteArrayList<>(List.of("Free [doc2]. From 10 [doc3] until 19 [doc1][doc7]. We come at 9 [doc4].",
+                "I do not know."));
         ModelPort model = (request, output) -> {
             output.text(said.removeFirst());
             return new ModelPort.Completed(new ModelPort.Usage(3, 1));
@@ -1552,8 +1563,9 @@ class AnswersTest {
             Started second = started(answers.ask(caller, conversation, "Why?", DataClass.PUBLIC));
             awaitEnd(second);
 
-            assertThat(answerOf(first).text()).isEqualTo("Free. From 10 until 19.");
-            assertThat(answerOf(first).citations()).extracting(Messages.Citation::title).containsExactly("Parking", "Hours");
+            assertThat(answerOf(first).text()).isEqualTo("Free. From 10 until 19. We come at 9.");
+            assertThat(answerOf(first).citations()).extracting(Messages.Citation::knowledgeBase, Messages.Citation::externalId)
+                    .containsExactly(tuple("default", "Parking"), tuple("default", "Hours"), tuple("staff", "Hours"));
             assertThat(answerOf(second).citations()).isEmpty();
         }
     }
@@ -1581,8 +1593,8 @@ class AnswersTest {
             MDC.clear();
         }
 
-        assertThat(search.asked).containsExactly(caller.applicationId() + " public 10 [fake pieces=1 delay=1ms] First",
-                caller.applicationId() + " personal 10 [fake pieces=1 delay=1ms] Second after [fake pieces=1 delay=1ms] First\n"
+        assertThat(search.asked).containsExactly(caller.applicationId() + " [default] public 10 [fake pieces=1 delay=1ms] First",
+                caller.applicationId() + " [default] personal 10 [fake pieces=1 delay=1ms] Second after [fake pieces=1 delay=1ms] First\n"
                         + messages.list(caller, conversation).get(1).text());
     }
 
@@ -1607,8 +1619,8 @@ class AnswersTest {
             MDC.clear();
         }
 
-        assertThat(search.asked).containsExactly(caller.applicationId() + " personal 10 Mine?",
-                caller.applicationId() + " personal 10 Open? after Mine?\nYes.");
+        assertThat(search.asked).containsExactly(caller.applicationId() + " [default] personal 10 Mine?",
+                caller.applicationId() + " [default] personal 10 Open? after Mine?\nYes.");
     }
 
     /** A question that no model may get goes to no search either, which would show it to one. */

@@ -302,7 +302,8 @@ class UnreadMessagesTest {
         Reader server = server("a");
         String title = "t".repeat(300);
         String url = "https://shop.example/" + "p".repeat(2_000);
-        TestApi.RETRIEVAL.passages = Collections.nCopies(50, new Retrieval.Passage("faq", title, url, null, 1, "short", DataClass.PUBLIC));
+        TestApi.RETRIEVAL.passages = Collections.nCopies(50,
+                new Retrieval.Passage("default", "faq", title, url, null, 1, "short", DataClass.PUBLIC));
         try {
             long held = 50 * (MESSAGE + 2 * (title.length() + "short".length()) + 4 * url.length()) - FREE;
             for (int i = 0; i < 3; i++) {

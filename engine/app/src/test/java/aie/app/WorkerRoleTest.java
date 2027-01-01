@@ -18,6 +18,7 @@ import aie.modules.conversation.api.Messages;
 import aie.modules.conversation.internal.DatabaseConversations;
 import aie.modules.conversation.internal.DatabaseMessages;
 import aie.modules.knowledge.api.Documents;
+import aie.modules.knowledge.api.KnowledgeBases;
 import aie.modules.knowledge.internal.Chunks;
 import aie.modules.knowledge.internal.DatabaseDocuments;
 import java.io.IOException;
@@ -174,7 +175,7 @@ class WorkerRoleTest {
             int pieces = Chunks.of(text, TokenCount::of).size();
             assertThat(pieces).isGreaterThan(1);
             for (int i = 0; i < 20; i++) {
-                documents.push(caller, "faq-" + i, new Documents.Content("営業時間", text, null, "ja", null,
+                documents.push(caller, KnowledgeBases.DEFAULT, "faq-" + i, new Documents.Content("営業時間", text, null, "ja", null,
                         List.of(Documents.PUBLIC)));
             }
 

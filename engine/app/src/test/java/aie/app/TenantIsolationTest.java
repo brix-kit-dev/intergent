@@ -106,9 +106,13 @@ class TenantIsolationTest {
                     INSERT INTO jobs_jobs (job_id, tenant_id, application_id, type)
                     VALUES ('job_{tenant}', '{tenant}', 'app_{tenant}', 'document_ingestion')
                     """),
+            Sample.keptAndChanged("knowledge_bases", """
+                    INSERT INTO knowledge_bases (knowledge_base_id, tenant_id, application_id, external_id, name)
+                    VALUES ('kb_{tenant}', '{tenant}', 'app_{tenant}', 'default', 'FAQ')
+                    """),
             new Sample("knowledge_documents", """
-                    INSERT INTO knowledge_documents (document_id, tenant_id, application_id, external_id, version)
-                    VALUES ('doc_{tenant}', '{tenant}', 'app_{tenant}', 'faq', 1)
+                    INSERT INTO knowledge_documents (document_id, tenant_id, application_id, knowledge_base_id, external_id, version)
+                    VALUES ('doc_{tenant}', '{tenant}', 'app_{tenant}', 'kb_{tenant}', 'faq', 1)
                     """),
             new Sample("knowledge_document_versions", """
                     INSERT INTO knowledge_document_versions (tenant_id, application_id, document_id, version, job_id, title,

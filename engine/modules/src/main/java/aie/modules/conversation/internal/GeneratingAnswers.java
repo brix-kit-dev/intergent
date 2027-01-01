@@ -19,6 +19,7 @@ import aie.modules.conversation.api.Messages.Renewal;
 import aie.modules.conversation.api.Messages.Role;
 import aie.modules.conversation.api.Messages.Usage;
 import aie.modules.conversation.api.Messages.Written;
+import aie.modules.knowledge.api.KnowledgeBases;
 import aie.modules.knowledge.api.Retrieval;
 import aie.modules.knowledge.api.Retrieval.Passage;
 import java.time.Duration;
@@ -106,6 +107,8 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
 
     /** How many passages of the documents a model is shown with a question, the best ones (V-5). */
     static final int PASSAGES = 10;
+    /** What is in another knowledge base is told to nobody, until an assistant may be set to draw on it (ADR-0007, rule 5). */
+    private static final List<String> SEARCHED = List.of(KnowledgeBases.DEFAULT);
 
     private static final String WENT_WRONG = "Answer {} went wrong before its end, so it ends as interrupted";
 
@@ -310,7 +313,7 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
         Optional<Messages.Said> before = messages.lastSaid(caller, conversationId);
         DataClass whole = before.map(said -> higher(said.dataClass(), dataClass)).orElse(dataClass);
         return whole.compareTo(ceiling) > 0 ? List.of()
-                : retrieval.find(caller, question, before.map(Messages.Said::text).orElse(""), whole, PASSAGES);
+                : retrieval.find(caller, SEARCHED, question, before.map(Messages.Said::text).orElse(""), whole, PASSAGES);
     }
 
     private static DataClass higher(DataClass one, DataClass other) {
@@ -696,10 +699,11 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
 
         /** The documents that the answer rests on, each once, though several of its passages may bear it out. */
         private List<Citation> citations(List<Integer> cited) {
-            Map<String, Citation> documents = new LinkedHashMap<>();
+            Map<List<String>, Citation> documents = new LinkedHashMap<>();
             for (int place : cited) {
                 Passage passage = passages.get(place);
-                documents.putIfAbsent(passage.externalId(), new Citation(passage.externalId(), passage.title(), passage.url()));
+                documents.putIfAbsent(List.of(passage.knowledgeBase(), passage.externalId()), new Citation(passage.knowledgeBase(),
+                        passage.externalId(), passage.title(), passage.url()));
             }
             return List.copyOf(documents.values());
         }

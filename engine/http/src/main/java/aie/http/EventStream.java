@@ -252,7 +252,7 @@ final class EventStream {
 
     /** A document that an answer rests on, as the contract shows it. */
     static aie.http.api.model.Citation citation(Citation cited) {
-        return new aie.http.api.model.Citation(cited.externalId()).title(cited.title())
+        return new aie.http.api.model.Citation(cited.knowledgeBase(), cited.externalId()).title(cited.title())
                 .url(cited.url() == null ? null : URI.create(cited.url()));
     }
 

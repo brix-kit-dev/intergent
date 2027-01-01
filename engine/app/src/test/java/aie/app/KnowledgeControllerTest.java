@@ -7,6 +7,8 @@ import aie.core.jobs.api.Jobs;
 import aie.core.trust.api.DataClass;
 import aie.http.api.model.Document;
 import aie.http.api.model.Job;
+import aie.http.api.model.KnowledgeBase;
+import aie.http.api.model.KnowledgeBaseList;
 import aie.http.api.model.Problem;
 import aie.modules.knowledge.api.Documents.Content;
 import aie.modules.knowledge.api.Retrieval.Passage;
@@ -35,13 +37,17 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.context.ConfigurableApplicationContext;
 import tools.jackson.databind.json.JsonMapper;
 
-/** Point 144 over HTTP, without a database: pushing and reading a document, and reading a job. DocumentsTest has the rest. */
+/**
+ * Points 144 and 158 over HTTP, without a database: knowledge bases, pushing and reading a document, and reading a job.
+ * DocumentsTest and KnowledgeBasesTest have the rest.
+ */
 @Timeout(30)
 @ExtendWith(QuietOutput.class)
 class KnowledgeControllerTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
-    private static final String FAQ = "/v1/knowledge/documents/faq:1";
+    private static final String FAQ = "/v1/knowledge-bases/default/documents/faq:1";
+    private static final String STAFF = "/v1/knowledge-bases/staff";
     private static final String TITLE_RULE = "title must have 1 to 300 characters, and not spaces alone";
     private static final String CONTENT_RULE = "content must have at least 1 character, and not spaces alone";
     private static final String URL_RULE = "url must be an http or https address of at most 2048 characters";
@@ -64,6 +70,7 @@ class KnowledgeControllerTest {
 
     @BeforeEach
     void startWithoutDocumentsAndJobs() {
+        TestApi.KNOWLEDGE_BASES.reset();
         TestApi.DOCUMENTS.reset();
         TestApi.JOBS.reset();
         TestApi.RETRIEVAL.reset();
@@ -135,7 +142,8 @@ class KnowledgeControllerTest {
         assertThat(TestApi.DOCUMENTS.pushed).isEqualTo(new Content("営業時間", "10時から\n19時です。", "https://shop.example/hours?a=1#top",
                 "ja-JP", DataClass.PUBLIC, List.of("public")));
         Document document = JSON.readValue(response.body(), Document.class);
-        assertThat(document).returns("faq:1", Document::getExternalId).returns("営業時間", Document::getTitle)
+        assertThat(document).returns("default", Document::getKnowledgeBase).returns("faq:1", Document::getExternalId)
+                .returns("営業時間", Document::getTitle)
                 .returns(URI.create("https://shop.example/hours?a=1#top"), Document::getUrl).returns("ja-JP", Document::getLocale)
                 .returns("public", Document::getDataClass).returns(List.of("public"), Document::getAcl)
                 .returns(1, Document::getVersion).returns(null, Document::getSearchableVersion).returns("job_1", Document::getJobId);
@@ -143,7 +151,7 @@ class KnowledgeControllerTest {
         HttpResponse<String> read = send("GET", FAQ, null);
         assertThat(read.statusCode()).isEqualTo(200);
         assertThat(read.body()).isEqualTo(response.body());
-        assertThat(TestApi.DOCUMENTS.calls).containsExactly("push ten_test/app_test faq:1", "find ten_test/app_test faq:1");
+        assertThat(TestApi.DOCUMENTS.calls).containsExactly("push ten_test/app_test default faq:1", "find ten_test/app_test default faq:1");
     }
 
     /** What a host may leave out: without an acl it is public, and the application's default class is for the module to find. */
@@ -162,7 +170,7 @@ class KnowledgeControllerTest {
     void aLowerTenantsDocumentsAreItsOwn() throws Exception {
         send("PUT", FAQ, "{\"title\":\"t\",\"content\":\"c\"}", "On-Behalf-Of", "ten_lower");
 
-        assertThat(TestApi.DOCUMENTS.calls).containsExactly("push ten_lower/app_lowertest faq:1");
+        assertThat(TestApi.DOCUMENTS.calls).containsExactly("push ten_lower/app_lowertest default faq:1");
         assertThat(send("GET", FAQ, null).statusCode()).isEqualTo(404);
     }
 
@@ -178,7 +186,7 @@ class KnowledgeControllerTest {
         HttpResponse<String> again = send("DELETE", FAQ, null);
         assertThat(again.statusCode()).isEqualTo(404);
         assertThat(JSON.readValue(again.body(), Problem.class).getCode()).isEqualTo("not_found");
-        assertThat(TestApi.DOCUMENTS.calls).contains("remove ten_test/app_test faq:1");
+        assertThat(TestApi.DOCUMENTS.calls).contains("remove ten_test/app_test default faq:1");
     }
 
     @Test
@@ -274,20 +282,128 @@ class KnowledgeControllerTest {
 
     @Test
     void aSearchReturnsPassagesWithTheirSources() throws Exception {
-        TestApi.RETRIEVAL.passages = List.of(new Passage("faq:1", "Hours", "https://shop.example/hours", "en", 3, "From 10 to 19.", DataClass.PUBLIC),
-                new Passage("faq:2", "Parking", null, null, 1, "Free.", DataClass.PUBLIC));
+        TestApi.RETRIEVAL.passages = List.of(
+                new Passage("default", "faq:1", "Hours", "https://shop.example/hours", "en", 3, "From 10 to 19.", DataClass.PUBLIC),
+                new Passage("staff", "faq:2", "Parking", null, null, 1, "Free.", DataClass.PUBLIC));
 
         HttpResponse<String> found = send("POST", "/v1/retrieve", "{\"query\":\"When do you open?\"}");
 
         assertThat(found.statusCode()).as(found.body()).isEqualTo(200);
         assertThat(JSON.readTree(found.body())).isEqualTo(JSON.readTree("""
                 {"passages": [
-                    {"external_id": "faq:1", "title": "Hours", "url": "https://shop.example/hours", "locale": "en", "version": 3,
-                        "content": "From 10 to 19."},
-                    {"external_id": "faq:2", "title": "Parking", "version": 1, "content": "Free."}]}
+                    {"knowledge_base": "default", "external_id": "faq:1", "title": "Hours", "url": "https://shop.example/hours",
+                        "locale": "en", "version": 3, "content": "From 10 to 19."},
+                    {"knowledge_base": "staff", "external_id": "faq:2", "title": "Parking", "version": 1, "content": "Free."}]}
                 """));
-        send("POST", "/v1/retrieve", "{\"query\":\"q\",\"limit\":50}");
-        assertThat(TestApi.RETRIEVAL.calls).containsExactly("ten_test/app_test 10 When do you open?", "ten_test/app_test 50 q");
+        send("POST", "/v1/retrieve", "{\"query\":\"q\",\"limit\":50,\"knowledge_bases\":null}");
+        assertThat(TestApi.RETRIEVAL.calls).containsExactly("ten_test/app_test [default] 10 When do you open?",
+                "ten_test/app_test [default] 50 q");
+    }
+
+    @Test
+    void aSearchNamesItsKnowledgeBases() throws Exception {
+        String ten = "\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"g\",\"h\",\"i\",\"a\"";
+        assertThat(send("POST", "/v1/retrieve", "{\"query\":\"q\",\"knowledge_bases\":[" + ten + "]}").statusCode()).isEqualTo(200);
+        assertThat(TestApi.RETRIEVAL.calls).as("each once").containsExactly("ten_test/app_test [a, b, c, d, e, f, g, h, i] 10 q");
+
+        HttpResponse<String> missing = send("POST", "/v1/retrieve", "{\"query\":\"q\",\"knowledge_bases\":[\"staff\",\"nobody\"]}");
+
+        assertThat(missing.statusCode()).isEqualTo(404);
+        assertThat(JSON.readValue(missing.body(), Problem.class)).returns("not_found", Problem::getCode)
+                .returns("There is no knowledge base nobody", Problem::getDetail);
+        for (String named : List.of("[]", "[" + ten + ",\"j\"]", "[\"a/b\"]", "[\"..\"]", "[\"\"]", "[null]", "[\"" + "a".repeat(201) + "\"]")) {
+            HttpResponse<String> refused = send("POST", "/v1/retrieve", "{\"query\":\"q\",\"knowledge_bases\":" + named + "}");
+            assertThat(refused.statusCode()).as(named).isEqualTo(400);
+            assertThat(JSON.readValue(refused.body(), Problem.class).getDetail()).as(named)
+                    .isEqualTo("knowledge_bases must be a list of 1 to 10 IDs of knowledge bases");
+        }
+        assertThat(TestApi.RETRIEVAL.calls).hasSize(2);
+    }
+
+    /**
+     * ADR-0007, rule 5: a knowledge base is made first, so a slip in its name keeps nothing. Who reads or removes a document is
+     * told of the slip too, as not_found alone would say that the document is gone.
+     */
+    @Test
+    void aSlipInTheNameOfAKnowledgeBaseIsTold() throws Exception {
+        String slip = "/v1/knowledge-bases/nobody/documents/faq:1";
+
+        HttpResponse<String> pushed = send("PUT", slip, "{\"title\":\"t\",\"content\":\"c\"}");
+
+        assertThat(pushed.statusCode()).isEqualTo(404);
+        assertThat(JSON.readValue(pushed.body(), Problem.class)).returns("not_found", Problem::getCode)
+                .returns("There is no knowledge base nobody. Make it first", Problem::getDetail);
+        for (String method : List.of("GET", "DELETE")) {
+            HttpResponse<String> missing = send(method, slip, null);
+            assertThat(missing.statusCode()).isEqualTo(404);
+            assertThat(JSON.readValue(missing.body(), Problem.class)).as(method).returns("not_found", Problem::getCode)
+                    .returns("There is no knowledge base nobody", Problem::getDetail);
+            assertThat(JSON.readValue(send(method, FAQ, null).body(), Problem.class).getDetail()).as(method + " where there is one").isNull();
+        }
+    }
+
+    @Test
+    void aKnowledgeBaseIsMadeNamedAndRead() throws Exception {
+        HttpResponse<String> made = send("PUT", STAFF, "{\"name\":\"For staff\"}");
+        HttpResponse<String> named = send("PUT", STAFF, "{\"name\":\"社員用\"}");
+
+        assertThat(made.statusCode()).as(made.body()).isEqualTo(201);
+        assertThat(JSON.readTree(made.body())).isEqualTo(JSON.readTree("""
+                {"knowledge_base_id": "staff", "name": "For staff", "created_at": "2027-01-01T00:00:00Z"}
+                """));
+        assertThat(named.statusCode()).isEqualTo(200);
+        assertThat(named.body()).contains("\"name\":\"社員用\"");
+        assertThat(send("GET", STAFF, null).body()).isEqualTo(named.body());
+        assertThat(send("GET", "/v1/knowledge-bases/it", null).statusCode()).isEqualTo(404);
+        assertThat(send("GET", STAFF, null, "On-Behalf-Of", "ten_lower").statusCode()).isEqualTo(404);
+        assertThat(TestApi.KNOWLEDGE_BASES.calls).containsExactly("put ten_test/app_test staff For staff", "put ten_test/app_test staff 社員用",
+                "find ten_test/app_test staff", "find ten_test/app_test it", "find ten_lower/app_lowertest staff");
+    }
+
+    @Test
+    void knowledgeBasesAreListedPageByPage() throws Exception {
+        for (String id : List.of("c", "a", "b")) {
+            send("PUT", "/v1/knowledge-bases/" + id, "{\"name\":\"" + id + "\"}");
+        }
+
+        KnowledgeBaseList first = JSON.readValue(send("GET", "/v1/knowledge-bases?limit=2", null).body(), KnowledgeBaseList.class);
+        HttpResponse<String> last = send("GET", "/v1/knowledge-bases?limit=2&cursor=" + first.getNextCursor(), null);
+
+        assertThat(first.getData()).extracting(KnowledgeBase::getKnowledgeBaseId).containsExactly("a", "b");
+        assertThat(first.getNextCursor()).isEqualTo("b");
+        assertThat(last.body()).contains("\"knowledge_base_id\":\"c\"", "\"next_cursor\":null").doesNotContain("\"a\"", "\"b\"");
+        send("GET", "/v1/knowledge-bases", null);
+        assertThat(TestApi.KNOWLEDGE_BASES.calls).endsWith("list ten_test/app_test  3", "list ten_test/app_test b 3",
+                "list ten_test/app_test  21");
+        for (String bad : List.of("limit=0", "limit=101", "limit=a")) {
+            HttpResponse<String> refused = send("GET", "/v1/knowledge-bases?" + bad, null);
+            assertThat(refused.statusCode()).as(bad).isEqualTo(400);
+            assertThat(JSON.readValue(refused.body(), Problem.class).getDetail()).isEqualTo("limit must be a whole number from 1 to 100");
+        }
+        HttpResponse<String> refused = send("GET", "/v1/knowledge-bases?cursor=a%2Fb", null);
+        assertThat(refused.statusCode()).isEqualTo(400);
+        assertThat(JSON.readValue(refused.body(), Problem.class).getDetail()).isEqualTo("cursor must be a next_cursor of this list");
+    }
+
+    @Test
+    void aKnowledgeBaseNeedsANameAndRoom() throws Exception {
+        assertThat(send("PUT", STAFF, "{\"name\":\"" + "😀".repeat(100) + "\"}").statusCode()).isEqualTo(201);
+        TestApi.KNOWLEDGE_BASES.reset();
+        for (String body : List.of("{}", "{\"name\":null}", "{\"name\":\"\"}", "{\"name\":\" \\n\"}", "{\"name\":\"a\\u0000\"}",
+                "{\"name\":\"" + "😀".repeat(101) + "\"}")) {
+            HttpResponse<String> refused = send("PUT", STAFF, body);
+            assertThat(refused.statusCode()).as(body).isEqualTo(400);
+            assertThat(JSON.readValue(refused.body(), Problem.class).getDetail())
+                    .isEqualTo("name must have 1 to 100 characters, and not spaces alone, nor a NUL character");
+        }
+        assertThat(TestApi.KNOWLEDGE_BASES.calls).isEmpty();
+        TestApi.KNOWLEDGE_BASES.full = true;
+
+        HttpResponse<String> full = send("PUT", STAFF, "{\"name\":\"For staff\"}");
+
+        assertThat(full.statusCode()).isEqualTo(422);
+        assertThat(JSON.readValue(full.body(), Problem.class)).returns("knowledge_limit_exceeded", Problem::getCode)
+                .returns("The application has 100 knowledge bases, as many as it may, so none was made", Problem::getDetail);
     }
 
     @ParameterizedTest
@@ -309,8 +425,12 @@ class KnowledgeControllerTest {
     @ParameterizedTest
     @ValueSource(strings = {"a%2Fb", "a/b", "..", ".", "%2E%2E"})
     void anIdThatIsAnotherPathReachesNothing(String id) throws Exception {
-        assertThat(send("PUT", "/v1/knowledge/documents/" + id, "{\"title\":\"t\",\"content\":\"c\"}").statusCode()).isBetween(400, 405);
+        String body = "{\"title\":\"t\",\"content\":\"c\"}";
+        assertThat(send("PUT", "/v1/knowledge-bases/default/documents/" + id, body).statusCode()).isBetween(400, 405);
+        assertThat(send("PUT", "/v1/knowledge-bases/" + id + "/documents/faq:1", body).statusCode()).isBetween(400, 405);
+        assertThat(send("PUT", "/v1/knowledge-bases/" + id, "{\"name\":\"n\"}").statusCode()).isBetween(400, 405);
         assertThat(TestApi.DOCUMENTS.calls).isEmpty();
+        assertThat(TestApi.KNOWLEDGE_BASES.calls).isEmpty();
     }
 
     /** A job under way has no end, one that ended has, and one that failed says why. */

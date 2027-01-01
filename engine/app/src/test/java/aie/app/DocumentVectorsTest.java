@@ -1,5 +1,6 @@
 package aie.app;
 
+import static aie.modules.knowledge.api.KnowledgeBases.DEFAULT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
@@ -121,7 +122,7 @@ class DocumentVectorsTest {
     }
 
     private void push(String text, DataClass dataClass) {
-        assertThat(documents.push(CALLER, ID, new Content("Hours", text, null, "en", dataClass, List.of("public"))))
+        assertThat(documents.push(CALLER, DEFAULT, ID, new Content("Hours", text, null, "en", dataClass, List.of("public"))))
                 .isInstanceOf(Pushed.Taken.class);
     }
 
@@ -153,7 +154,7 @@ class DocumentVectorsTest {
     void aSearchableDocumentGetsAVectorForEachPieceWithItsTitle() throws SQLException {
         push("Open from nine.", DataClass.PUBLIC);
         assertThat(runNext()).isEmpty();
-        assertThat(documents.find(CALLER, ID).orElseThrow().isSearchable()).as("found by its words at once").isTrue();
+        assertThat(documents.find(CALLER, DEFAULT, ID).orElseThrow().isSearchable()).as("found by its words at once").isTrue();
         assertThat(stored()).isEmpty();
 
         assertThat(runNext()).isEmpty();
@@ -202,7 +203,7 @@ class DocumentVectorsTest {
         assertThat(runNext()).contains(Duration.ofHours(1));
 
         assertThat(statuses()).containsExactlyInAnyOrder("document_ingestion succeeded", "document_vectors queued");
-        assertThat(documents.find(CALLER, ID).orElseThrow().isSearchable()).isTrue();
+        assertThat(documents.find(CALLER, DEFAULT, ID).orElseThrow().isSearchable()).isTrue();
     }
 
     /**
@@ -301,7 +302,7 @@ class DocumentVectorsTest {
             @Override
             public String start(Owner caller, String type) {
                 String job = jobs.start(caller, type);
-                assertThat(documents.remove(CALLER, ID)).isTrue();
+                assertThat(documents.remove(CALLER, DEFAULT, ID)).isTrue();
                 return job;
             }
 
@@ -330,7 +331,7 @@ class DocumentVectorsTest {
         runNext();
         Function<Embeddings.Request, Embeddings.Result> well = model;
         model = request -> {
-            assertThat(documents.remove(CALLER, ID)).isTrue();
+            assertThat(documents.remove(CALLER, DEFAULT, ID)).isTrue();
             return well.apply(request);
         };
 

@@ -10,8 +10,8 @@ import java.util.Set;
  * 11.2). The vectors of one space say nothing about those of another, so each is kept with its space's name (blueprint
  * 8.8).
  *
- * <p>It takes part in no transaction, as {@link SearchPort} says of itself, and has the vectors of a version for as long as
- * the version is kept.
+ * <p>It takes part in no transaction, as {@link SearchPort} says of itself, has the vectors of a version for as long as the
+ * version is kept, and looks up which knowledge base a document is in.
  */
 public interface VectorStorePort {
 
@@ -39,16 +39,18 @@ public interface VectorStorePort {
     /**
      * What is asked. All of it narrows the search itself, so that what the asker may not see takes no place among the hits.
      *
+     * @param knowledgeBases the engine's IDs of those whose documents are searched
      * @param space the space of the question's vector, the only one that is searched
      * @param reader who asks, as an acl names them
      * @param dataClasses the names of the data classes to search
      * @param without the versions to leave out, as the caller knows that they are not published
      * @param limit how many hits at most
      */
-    record Question(String applicationId, String space, float[] vector, String reader, List<String> dataClasses, Set<Which> without,
-            int limit) {
+    record Question(String applicationId, List<String> knowledgeBases, String space, float[] vector, String reader,
+            List<String> dataClasses, Set<Which> without, int limit) {
 
         public Question {
+            knowledgeBases = List.copyOf(knowledgeBases);
             dataClasses = List.copyOf(dataClasses);
             without = Set.copyOf(without);
         }

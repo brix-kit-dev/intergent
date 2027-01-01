@@ -39,6 +39,7 @@ import aie.modules.conversation.api.Conversations;
 import aie.modules.conversation.api.EventSignals;
 import aie.modules.conversation.api.Messages;
 import aie.modules.knowledge.api.Documents;
+import aie.modules.knowledge.api.KnowledgeBases;
 import aie.modules.knowledge.api.PageReader;
 import aie.modules.knowledge.api.Retrieval;
 import aie.ports.DatabaseBusyException;
@@ -72,6 +73,7 @@ import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -340,6 +342,7 @@ final class TestApi {
     }
 
     /** The documents and jobs of the web layer without a database (point 144). */
+    static final StandInKnowledgeBases KNOWLEDGE_BASES = new StandInKnowledgeBases();
     static final StandInDocuments DOCUMENTS = new StandInDocuments();
     static final StandInJobs JOBS = new StandInJobs();
     static final StandInRetrieval RETRIEVAL = new StandInRetrieval();
@@ -352,15 +355,19 @@ final class TestApi {
         final List<String> calls = new CopyOnWriteArrayList<>();
         volatile List<Passage> passages = List.of();
 
+        /** Every application has each, but for one whose ID begins with no. */
         @Override
-        public List<Passage> find(Owner caller, String question, int limit) {
-            calls.add(caller.tenantId() + "/" + caller.applicationId() + " " + limit + " " + question);
-            return passages;
+        public Result find(Owner caller, List<String> knowledgeBases, String question, int limit) {
+            calls.add(caller.tenantId() + "/" + caller.applicationId() + " " + knowledgeBases + " " + limit + " " + question);
+            return knowledgeBases.stream().filter(named -> named.startsWith("no")).findFirst()
+                    .<Result>map(Result.NoKnowledgeBase::new).orElse(new Result.Found(passages));
         }
 
         @Override
-        public List<Passage> find(Owner caller, Gateway.Checked question, String before, DataClass dataClass, int limit) {
-            return find(caller, question.text() + " (" + dataClass.wireName() + ")", limit);
+        public List<Passage> find(Owner caller, List<String> knowledgeBases, Gateway.Checked question, String before,
+                DataClass dataClass, int limit) {
+            find(caller, knowledgeBases, question.text() + " (" + dataClass.wireName() + ")", limit);
+            return passages;
         }
 
         void reset() {
@@ -369,7 +376,55 @@ final class TestApi {
         }
     }
 
-    /** Keeps the documents pushed in memory, by application and ID, takes none in, and remembers every call. */
+    /** Keeps the knowledge bases in memory, by application and ID, and remembers every call. None has one it did not make. */
+    static final class StandInKnowledgeBases implements KnowledgeBases {
+
+        static final Instant MADE_AT = Instant.parse("2027-01-01T00:00:00Z");
+
+        final List<String> calls = new CopyOnWriteArrayList<>();
+        /** Whether every application has as many as it may. */
+        volatile boolean full;
+        private final Map<String, KnowledgeBase> kept = new ConcurrentSkipListMap<>();
+
+        @Override
+        public Put put(Owner caller, String externalId, String name) {
+            calls.add("put " + at(caller, externalId) + " " + name);
+            if (full) {
+                return new Put.OverLimit();
+            }
+            KnowledgeBase base = new KnowledgeBase(externalId, name, MADE_AT);
+            return kept.put(at(caller, externalId), base) == null ? new Put.Made(base) : new Put.Named(base);
+        }
+
+        @Override
+        public Optional<KnowledgeBase> find(Owner caller, String externalId) {
+            calls.add("find " + at(caller, externalId));
+            return Optional.ofNullable(kept.get(at(caller, externalId)))
+                    .or(() -> externalId.equals(DEFAULT) ? Optional.of(new KnowledgeBase(DEFAULT, DEFAULT, MADE_AT)) : Optional.empty());
+        }
+
+        @Override
+        public List<KnowledgeBase> list(Owner caller, String after, int limit) {
+            calls.add("list " + at(caller, after) + " " + limit);
+            return kept.entrySet().stream().filter(each -> each.getKey().startsWith(at(caller, "")))
+                    .filter(each -> each.getKey().compareTo(at(caller, after)) > 0).limit(limit).map(Map.Entry::getValue).toList();
+        }
+
+        private static String at(Owner caller, String externalId) {
+            return caller.tenantId() + "/" + caller.applicationId() + " " + externalId;
+        }
+
+        void reset() {
+            calls.clear();
+            kept.clear();
+            full = false;
+        }
+    }
+
+    /**
+     * Keeps the documents pushed in memory, by application, knowledge base and ID, takes none in, and remembers every call.
+     * Every application has each knowledge base, but for one whose ID begins with no.
+     */
     static final class StandInDocuments implements Documents {
 
         static final Instant PUSHED_AT = Instant.parse("2026-12-29T00:00:00Z");
@@ -386,8 +441,12 @@ final class TestApi {
         private final Map<String, Document> kept = new ConcurrentHashMap<>();
 
         @Override
-        public Pushed push(Owner caller, String externalId, Content content) {
-            calls.add("push " + at(caller, externalId));
+        public Pushed push(Owner caller, String knowledgeBase, String externalId, Content content) {
+            String at = at(caller, knowledgeBase, externalId);
+            calls.add("push " + at);
+            if (knowledgeBase.startsWith("no")) {
+                return new Pushed.NoKnowledgeBase();
+            }
             pushed = content;
             CountDownLatch database = wait;
             if (database != null && content.text().length() > 100_000) {
@@ -404,28 +463,28 @@ final class TestApi {
             if (full) {
                 return new Pushed.OverLimit(10_001);
             }
-            Document before = kept.get(at(caller, externalId));
-            Document next = new Document(externalId, content.title(), content.url(), content.locale(), dataClass, content.acl(),
-                    before == null ? 1 : before.version() + 1, before == null ? null : before.searchableVersion(), "job_1", PUSHED_AT,
-                    PUSHED_AT);
-            kept.put(at(caller, externalId), next);
+            Document before = kept.get(at);
+            Document next = new Document(knowledgeBase, externalId, content.title(), content.url(), content.locale(), dataClass,
+                    content.acl(), before == null ? 1 : before.version() + 1, before == null ? null : before.searchableVersion(),
+                    "job_1", PUSHED_AT, PUSHED_AT);
+            kept.put(at, next);
             return new Pushed.Taken(next);
         }
 
         @Override
-        public Optional<Document> find(Owner caller, String externalId) {
-            calls.add("find " + at(caller, externalId));
-            return Optional.ofNullable(kept.get(at(caller, externalId)));
+        public Optional<Document> find(Owner caller, String knowledgeBase, String externalId) {
+            calls.add("find " + at(caller, knowledgeBase, externalId));
+            return Optional.ofNullable(kept.get(at(caller, knowledgeBase, externalId)));
         }
 
         @Override
-        public boolean remove(Owner caller, String externalId) {
-            calls.add("remove " + at(caller, externalId));
-            return kept.remove(at(caller, externalId)) != null;
+        public boolean remove(Owner caller, String knowledgeBase, String externalId) {
+            calls.add("remove " + at(caller, knowledgeBase, externalId));
+            return kept.remove(at(caller, knowledgeBase, externalId)) != null;
         }
 
-        private static String at(Owner caller, String externalId) {
-            return caller.tenantId() + "/" + caller.applicationId() + " " + externalId;
+        private static String at(Owner caller, String knowledgeBase, String externalId) {
+            return caller.tenantId() + "/" + caller.applicationId() + " " + knowledgeBase + " " + externalId;
         }
 
         void reset() {
@@ -728,6 +787,7 @@ final class TestApi {
             context.registerBean(ModelKeyChecks.class, () -> KEY_CHECKS);
             context.registerBean(ModelChoices.class, () -> MODEL_CHOICES);
             context.registerBean(ModelOffers.class, () -> MODEL_OFFERS);
+            context.registerBean(KnowledgeBases.class, () -> KNOWLEDGE_BASES);
             context.registerBean(Documents.class, () -> DOCUMENTS);
             context.registerBean(PageReader.class, () -> PageText::of);
             context.registerBean(Jobs.class, () -> JOBS);

@@ -170,13 +170,13 @@ class AnswerEndingsTest {
      * where the history is read a page at a time.
      */
     @Test
-    void aCompletedAnswerKeepsTheDocumentsItRestsOn() {
+    void aCompletedAnswerKeepsTheDocumentsItRestsOn() throws SQLException {
         Owner caller = newApplication();
         String conversation = newConversation(caller);
         String answer = newAnswer(caller, conversation);
         messages.addDelta(caller, conversation, answer, "Hello");
-        List<Citation> citations = List.of(new Citation("faq:z", "営業時間 \"10\"", "https://shop.example/hours?a=1&b=2"),
-                new Citation("faq:a", "Parking", null));
+        List<Citation> citations = List.of(new Citation("default", "faq:z", "営業時間 \"10\"", "https://shop.example/hours?a=1&b=2"),
+                new Citation("staff", "faq:a", "Parking", null));
 
         assertThat(messages.complete(caller, conversation, answer, USAGE, citations)).isEqualTo(new Added(5));
 
@@ -187,6 +187,14 @@ class AnswerEndingsTest {
         assertThat(events(caller, conversation, answer)).extracting(event -> event.type().wireName(), Event::citation).containsExactly(
                 tuple("message.started", null), tuple("message.delta", null), tuple("message.citation", citations.getFirst()),
                 tuple("message.citation", citations.getLast()), tuple("message.completed", null));
+
+        TestDatabase.asAdmin(DATABASE, """
+                SET session_replication_role = replica;
+                UPDATE engine.conversation_events SET citation = citation - 'base' WHERE message_id = '%1$s' AND seq = 3;
+                UPDATE engine.conversation_messages SET citations = citations #- '{0,base}' WHERE message_id = '%1$s';
+                """.formatted(answer));
+        assertThat(found(caller, conversation, answer).citations()).as("one from before there were knowledge bases").isEqualTo(citations);
+        assertThat(events(caller, conversation, answer)).extracting(Event::citation).contains(citations.getFirst());
     }
 
     /** They are written in one transaction: a request to cancel that comes right behind the first finds the answer completed. */
@@ -205,8 +213,9 @@ class AnswerEndingsTest {
                     return result;
                 });
 
-        assertThat(new DatabaseMessages(cancelledBehindTheFirst).complete(caller, conversation, answer, USAGE,
-                List.of(new Citation("faq:z", "Hours", null), new Citation("faq:a", "Parking", null)))).isEqualTo(new Added(4));
+        List<Citation> citations = List.of(new Citation("default", "faq:z", "Hours", null), new Citation("default", "faq:a", "Parking", null));
+        assertThat(new DatabaseMessages(cancelledBehindTheFirst).complete(caller, conversation, answer, USAGE, citations))
+                .isEqualTo(new Added(4));
 
         assertThat(transactions).hasPositiveValue();
         assertThat(events(caller, conversation, answer)).extracting(Event::type).containsExactly(EventType.MESSAGE_STARTED,
@@ -219,7 +228,7 @@ class AnswerEndingsTest {
         Owner caller = newApplication();
         String conversation = newConversation(caller);
         String answer = newAnswer(caller, conversation);
-        List<Citation> citations = List.of(new Citation("faq:a", "Parking", null));
+        List<Citation> citations = List.of(new Citation("default", "faq:a", "Parking", null));
         messages.requestCancel(caller, conversation, answer);
 
         assertThat(messages.complete(caller, conversation, answer, USAGE, citations)).isEqualTo(new Messages.Written.CancelRequested());

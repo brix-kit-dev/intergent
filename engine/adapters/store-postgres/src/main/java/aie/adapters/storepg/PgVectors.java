@@ -11,7 +11,7 @@ import java.util.stream.Collectors;
 /**
  * Keeps the vectors in PostgreSQL with pgvector, of half precision, which finds as well in half the room.
  *
- * <p>A search compares the question with every piece of the application, of which there are 10,000 at the most (ADR-0006), so
+ * <p>A search compares the question with every piece that it may find, of which there are 10,000 at the most (ADR-0006), so
  * it finds the closest without fail. An index for vectors would find most of them, sooner, and only pays among far more.
  * The table is in parts by application, so every statement names the application, and then reads and writes its part alone.
  */
@@ -33,9 +33,10 @@ public final class PgVectors implements VectorStorePort {
             SELECT document_id, version, position FROM knowledge_vectors
             WHERE tenant_id = ? AND application_id = ? AND space = ? AND ? = ANY (acl)
                 AND data_class = ANY ((SELECT string_to_array(?, ' '))::text[])
+                AND %s
                 AND document_id || '/' || version <> ALL ((SELECT string_to_array(?, ' '))::text[])
             ORDER BY embedding OPERATOR(extensions.<=>) (SELECT ?::extensions.halfvec), document_id, version, position LIMIT ?
-            """;
+            """.formatted(PgSearch.OF_THE_BASES);
 
     private final PgDatabase database;
 
@@ -71,8 +72,9 @@ public final class PgVectors implements VectorStorePort {
                 .collect(Collectors.joining(" "));
         return database.inSearchTx(tenantId, tx -> tx.query(FIND,
                 row -> new Hit(row.string("document_id"), row.number("version"), row.number("position")), tenantId,
-                question.applicationId(), question.space(), question.reader(), String.join(" ", question.dataClasses()), without,
-                text(question.vector()), question.limit()));
+                question.applicationId(), question.space(), question.reader(), String.join(" ", question.dataClasses()), tenantId,
+                question.applicationId(), String.join(" ", question.knowledgeBases()), without, text(question.vector()),
+                question.limit()));
     }
 
     /** As pgvector reads it. */

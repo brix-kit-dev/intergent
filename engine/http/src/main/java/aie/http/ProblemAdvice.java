@@ -15,6 +15,7 @@ import org.springframework.web.ErrorResponse;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
 /**
@@ -32,8 +33,9 @@ class ProblemAdvice extends ResponseEntityExceptionHandler {
         if (status.is5xxServerError()) {
             return internalError(failure);
         }
-        // On a 404 Spring's detail only talks about static resources, which mean nothing to a caller.
-        String detail = status.value() == HttpStatus.NOT_FOUND.value() ? null : detail(failure, body);
+        // On a 404 of its own, Spring's detail only talks about static resources, which mean nothing to a caller.
+        String detail = status.value() == HttpStatus.NOT_FOUND.value() && !(failure instanceof ResponseStatusException) ? null
+                : detail(failure, body);
         return logged(failure, Problems.response(status.value(), detail, headers));
     }
 

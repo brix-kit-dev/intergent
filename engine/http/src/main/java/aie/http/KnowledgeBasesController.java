@@ -1,0 +1,119 @@
+package aie.http;
+
+import aie.core.tenancy.api.ApiKeyLookup.Owner;
+import aie.http.api.KnowledgeBasesApi;
+import aie.http.api.model.KnowledgeBaseList;
+import aie.http.api.model.PutKnowledgeBaseRequest;
+import aie.modules.knowledge.api.Documents;
+import aie.modules.knowledge.api.KnowledgeBases;
+import aie.modules.knowledge.api.KnowledgeBases.KnowledgeBase;
+import aie.modules.knowledge.api.KnowledgeBases.Put;
+import jakarta.servlet.http.HttpServletRequest;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Objects;
+import org.jspecify.annotations.Nullable;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.server.ResponseStatusException;
+
+/**
+ * The knowledge-bases operations of the contract (point 158, ADR-0007 rule 5). Server keys only, as the contract's x-callers
+ * say (S-10); with On-Behalf-Of, the knowledge bases are those of the lower tenant's application the key acts as.
+ */
+@RestController
+class KnowledgeBasesController implements KnowledgeBasesApi {
+
+    private static final String NAME_RULE = "name must have 1 to " + KnowledgeBases.MAX_NAME + " characters, and not spaces alone,"
+            + " nor a NUL character";
+    private static final int MAX_PAGE = 100;
+    private static final String LIMIT_RULE = "limit must be a whole number from 1 to " + MAX_PAGE;
+    /** A cursor is the next_cursor of a page before: the ID of its last knowledge base. */
+    private static final String CURSOR_RULE = "cursor must be a next_cursor of this list";
+
+    private final KnowledgeBases bases;
+    private final HttpServletRequest request;
+
+    KnowledgeBasesController(KnowledgeBases bases, HttpServletRequest request) {
+        this.bases = bases;
+        this.request = request;
+    }
+
+    @Override
+    public ResponseEntity<aie.http.api.model.KnowledgeBase> putKnowledgeBase(String knowledgeBase, PutKnowledgeBaseRequest body,
+            @Nullable String engineVersion, @Nullable String traceparent, @Nullable String onBehalfOf) {
+        return switch (bases.put(caller(), id(knowledgeBase), name(body.getName()))) {
+            case Put.Made made -> ResponseEntity.status(HttpStatus.CREATED).body(shown(made.base()));
+            case Put.Named named -> ResponseEntity.ok(shown(named.base()));
+            case Put.OverLimit full -> throw new Full();
+        };
+    }
+
+    @Override
+    public ResponseEntity<aie.http.api.model.KnowledgeBase> getKnowledgeBase(String knowledgeBase, @Nullable String engineVersion,
+            @Nullable String traceparent, @Nullable String onBehalfOf) {
+        return bases.find(caller(), id(knowledgeBase)).map(base -> ResponseEntity.ok(shown(base)))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    @Override
+    public ResponseEntity<KnowledgeBaseList> listKnowledgeBases(Integer limit, @Nullable String cursor, @Nullable String engineVersion,
+            @Nullable String traceparent, @Nullable String onBehalfOf) {
+        if (limit < 1 || limit > MAX_PAGE) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, LIMIT_RULE);
+        }
+        if (cursor != null && !Documents.EXTERNAL_ID.matcher(cursor).matches()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, CURSOR_RULE);
+        }
+        List<KnowledgeBase> found = bases.list(caller(), cursor == null ? "" : cursor, limit + 1);
+        List<KnowledgeBase> page = found.subList(0, Math.min(limit, found.size()));
+        return ResponseEntity.ok(new KnowledgeBaseList(page.stream().map(KnowledgeBasesController::shown).toList(),
+                found.size() > limit ? page.getLast().externalId() : null));
+    }
+
+    /** A limit that is no whole number never reaches listKnowledgeBases, since Spring cannot make it an Integer. */
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    ResponseEntity<Object> notAWholeNumber(MethodArgumentTypeMismatchException mismatch) {
+        return Problems.response(HttpStatus.BAD_REQUEST.value(), LIMIT_RULE, HttpHeaders.EMPTY);
+    }
+
+    @ExceptionHandler(Full.class)
+    ResponseEntity<Object> full(Full full) {
+        return Problems.response(HttpStatus.UNPROCESSABLE_CONTENT.value(), "knowledge_limit_exceeded", "The application has "
+                + KnowledgeBases.MOST + " knowledge bases, as many as it may, so none was made", HttpHeaders.EMPTY);
+    }
+
+    private static aie.http.api.model.KnowledgeBase shown(KnowledgeBase base) {
+        return new aie.http.api.model.KnowledgeBase(base.externalId(), base.name(), base.createdAt().atOffset(ZoneOffset.UTC));
+    }
+
+    private String id(String knowledgeBase) {
+        return HostIds.inPath(request, 3, "knowledge_base", knowledgeBase);
+    }
+
+    private static String name(@Nullable String name) {
+        if (name == null || name.isBlank() || name.codePointCount(0, name.length()) > KnowledgeBases.MAX_NAME || name.indexOf('\0') >= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, NAME_RULE);
+        }
+        return name;
+    }
+
+    /** ApiKeyFilter has put the caller here before any /v1 request reaches a controller. */
+    private Owner caller() {
+        return Objects.requireNonNull((Owner) request.getAttribute(ApiKeyFilter.CALLER), "No caller on a /v1 request");
+    }
+
+    /** One knowledge base more than an application may have, for {@link #full}. It carries no stack. */
+    private static final class Full extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+
+        Full() {
+            super(null, null, false, false);
+        }
+    }
+}
