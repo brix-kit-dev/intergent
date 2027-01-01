@@ -9,13 +9,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 /** The details for bodies that a model cannot read, from the exceptions Jackson really throws. */
 class UnreadableBodiesTest {
 
-    private static final JsonMapper JSON = JsonMapper.builder().enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).build();
+    private static final JsonMapper JSON = JsonMapper.builder().enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
 
     private static String detail(JsonMapper json, Class<?> model, String body) {
         try {
@@ -38,6 +40,8 @@ class UnreadableBodiesTest {
             []                             | The body must be a single JSON object
             {} 5                           | The body must be a single JSON object
             {broken                        | The body is not valid JSON
+            {"scopes":["a"],"scopes":[]}   | scopes is there twice
+            {"context":{"k":"1","k":"2"}}  | A name is there twice in context
             """)
     void aSessionBodySaysWhatIsWrong(String body, String detail) {
         assertThat(detail(JSON, CreateSessionRequest.class, body)).isEqualTo(detail);

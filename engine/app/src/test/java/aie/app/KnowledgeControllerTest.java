@@ -343,9 +343,6 @@ class KnowledgeControllerTest {
         refused(pushed("{\"" + "a".repeat(65) + "\":1}"), "each name in attributes must have 1 to 64 characters");
         refused(pushed("{\"a\\u0000\":1}"), "each name in attributes cannot hold a NUL character");
         refused(pushed("{\"a\\ud83d\":1}"), "The body is not valid JSON");
-        // The parser lets such a name through when the body is in another encoding than UTF-8.
-        refused(pushed("{\"a\\ud83d\":1}"), "each name in attributes cannot hold half of a surrogate pair", "Content-Type",
-                "application/json;charset=ISO-8859-1");
         refused(pushed("{" + many + ",\"b\":1}"), "attributes may have at most 16 entries");
         refused(pushed("[]"), "attributes must be an object");
 

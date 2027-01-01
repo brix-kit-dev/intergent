@@ -9,8 +9,13 @@ info:
     Compatibility: new fields, optional parameters, event types and enum values are not
     breaking changes, so clients must ignore what they do not recognise. The engine does not: a
     JSON body with a field that this contract does not have fails with `invalid_request` (400),
-    and `detail` names the field. So does one with a string that holds a NUL or half of a
-    surrogate pair, such as half an emoji.
+    and `detail` names the field. So does one in which a field is there twice, where `detail` names
+    the field or the part of the body that it is in, and one with a string that holds a NUL or half
+    of a surrogate pair, such as half an emoji. A query parameter that this contract does not have
+    is ignored, so check how you write its name.
+
+    A JSON body is in UTF-8. One whose `Content-Type` names another `charset` fails with
+    `invalid_request` (415), and one of other bytes with `invalid_request` (400).
 
     Errors: any request can also fail with `internal_error` (500) or, for a wrong method, media
     type or size, with `invalid_request` and the HTTP status that says so (405, 406, 413, 415).
@@ -2112,7 +2117,9 @@ components:
           minLength: 1
           maxLength: 32000
         locale:
-          $ref: "#/components/schemas/Locale"
+          allOf:
+            - $ref: "#/components/schemas/Locale"
+          description: Checked, and without effect yet. An answer is in the language of its question.
         data_class:
           type: string
           description: The data class the caller declares. The engine can only raise it.

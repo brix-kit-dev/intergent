@@ -5,7 +5,6 @@ import aie.http.api.model.KeptFilter;
 import aie.modules.knowledge.api.Documents;
 import aie.modules.knowledge.api.Filter;
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -138,10 +137,6 @@ final class AttributeRequests {
     private static String name(String at, @Nullable String name) {
         if (name == null || name.isEmpty() || name.codePointCount(0, name.length()) > Documents.MAX_ATTRIBUTE_NAME) {
             throw refused(at + " must have 1 to " + Documents.MAX_ATTRIBUTE_NAME + " characters");
-        }
-        // StrictBodies sees to this in every string but the names in an object.
-        if (!StandardCharsets.UTF_8.newEncoder().canEncode(name)) {
-            throw refused(at + " cannot hold half of a surrogate pair");
         }
         return withoutNul(at, name);
     }

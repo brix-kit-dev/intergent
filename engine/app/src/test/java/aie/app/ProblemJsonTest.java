@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 import aie.http.api.model.Problem;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.Socket;
 import java.net.URI;
@@ -11,8 +12,11 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -140,6 +144,79 @@ class ProblemJsonTest {
 
         assertThat(problem(body).getDetail()).isEqualTo("The body is not valid JSON");
         assertThat(body).doesNotContain("broken", "jackson", "Unexpected", "line:");
+    }
+
+    /**
+     * Point 189: JSON is in UTF-8 (RFC 8259), whatever a header says. Read in another charset, bytes that it has no character for
+     * all become the same one, and two of a host's users could become one. So a caller that names another is told.
+     */
+    @ParameterizedTest
+    @CsvSource({"application/json; charset=Shift_JIS, 415", "application/json;charset=ISO-8859-1, 415", "application/json;charset=UTF-16, 415",
+            "application/json;charset=UTF-8, 200", "application/json; charset=\"utf8\", 200",
+            "application/json, 200"})
+    void aBodyIsInUtf8OrRefused(String contentType, int status) throws Exception {
+        HttpResponse<String> response = send(post("/test/body", contentType, "{\"a\":\"営業\"}"));
+
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(status);
+        if (status == 415) {
+            assertProblem(response, 415, "invalid_request");
+            assertThat(problem(response.body()).getDetail())
+                    .isEqualTo("The body must be JSON in UTF-8, and its Content-Type may name no other charset");
+        }
+    }
+
+    /** And so are bytes that are none, or those of UTF-16, which a parser would tell by itself. */
+    @ParameterizedTest
+    @ValueSource(strings = {"Shift_JIS", "UTF-16LE", "UTF-16BE", "UTF-16", "UTF-32LE"})
+    void aBodyOfOtherBytesIsRefused(String written) throws Exception {
+        // In ASCII alone, the bytes of UTF-16 and UTF-32 are those of UTF-8 with zeros between them.
+        for (String json : written.startsWith("UTF") ? List.of("{\"a\":\"営業\"}", "{\"a\":\"b\"}") : List.of("{\"a\":\"営業\"}")) {
+            HttpResponse<String> response = send(request("/test/body").header("Content-Type", "application/json")
+                    .POST(BodyPublishers.ofByteArray(json.getBytes(Charset.forName(written)))));
+
+            assertProblem(response, 400, "invalid_request");
+            assertThat(problem(response.body()).getDetail()).as(json).isEqualTo("The body must be JSON in UTF-8");
+        }
+    }
+
+    /** A mark of the byte order says nothing in UTF-8, and some editors and platforms write one. */
+    @Test
+    void aBodyMayStartWithAByteOrderMark() throws Exception {
+        assertThat(send(post("/test/body", "application/json", "\uFEFF{\"a\":\"営業\"}")).body()).contains("営業");
+    }
+
+    /**
+     * An A of two bytes, one of three, half of a surrogate pair, a character beyond the last one, and one that ends early: as a
+     * parser may take the first two for an A, two IDs that a host sees apart would be one here.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"C181", "E08181", "EDA0BD", "F7BFBFBF", "FD", "E381"})
+    void bytesThatStandForNoCharacterAreRefused(String hex) throws Exception {
+        for (int before : new int[] {0, 1017, 1018, 7993, 7994}) {
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            body.writeBytes(("{\"a\":\"" + "営".repeat(before / 3) + "a".repeat(before % 3)).getBytes(StandardCharsets.UTF_8));
+            body.writeBytes(HexFormat.of().parseHex(hex));
+            body.writeBytes("\"}".getBytes(StandardCharsets.UTF_8));
+
+            HttpResponse<String> response = send(request("/test/body").header("Content-Type", "application/json")
+                    .POST(BodyPublishers.ofByteArray(body.toByteArray())));
+
+            assertProblem(response, 400, "invalid_request");
+            assertThat(problem(response.body()).getDetail()).as("behind %s bytes", before).isEqualTo("The body must be JSON in UTF-8");
+        }
+    }
+
+    /** The characters of every length are read wherever the reader's own pieces end. */
+    @Test
+    void aLongBodyIsReadAsItIs() throws Exception {
+        for (int before = 0; before < 4; before++) {
+            String text = "a".repeat(before) + "aé営😀".repeat(5000);
+
+            HttpResponse<String> response = send(post("/test/body", "application/json", "{\"a\":\"" + text + "\"}"));
+
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(response.body()).contains(text);
+        }
     }
 
     @Test

@@ -21,6 +21,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.UnaryOperator;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -492,6 +493,38 @@ class RequestTextTest {
         Problem problem = JSON.readValue(response.body(), Problem.class);
         assertThat(problem.getCode()).isEqualTo("invalid_request");
         assertThat(problem.getDetail()).isEqualTo(field(append(path, "made_up")) + " is not a field of this request");
+        assertNothingMade();
+    }
+
+    /**
+     * Point 189: of a field that is there twice, parsers take one or the other, so whoever checked the body before, such as the
+     * host's own gateway, may have read another than the engine. An acl that was for a group first could be public then.
+     */
+    @ParameterizedTest
+    @MethodSource("values")
+    void aFieldThatIsThereTwiceIsRefusedByItsName(Typed typed) throws Exception {
+        List<Object> path = typed.value().path();
+        if (path.isEmpty() || path.getLast() instanceof Integer) {
+            return; // The body itself, or an entry of a list.
+        }
+        List<Object> around = path.subList(0, path.size() - 1);
+        AtomicReference<String> name = new AtomicReference<>();
+        String body = with(typed.operation(), around, false, fields -> {
+            Map<String, Object> twice = new LinkedHashMap<>(map(fields));
+            name.set(EACH.equals(path.getLast()) ? twice.keySet().iterator().next() : (String) path.getLast());
+            twice.putIfAbsent(name.get(), "words");
+            twice.put("its_twin", twice.get(name.get()));
+            return twice;
+        });
+        // The same name, with its second letter as an escape.
+        body = body.replace("its_twin", name.get().charAt(0) + "\\u%04x".formatted((int) name.get().charAt(1)) + name.get().substring(2));
+
+        HttpResponse<String> response = send(typed.operation(), body);
+
+        assertThat(response.statusCode()).as(body + response.body()).isEqualTo(400);
+        Problem problem = JSON.readValue(response.body(), Problem.class);
+        assertThat(problem.getCode()).isEqualTo("invalid_request");
+        assertThat(problem.getDetail()).isEqualTo(around.isEmpty() ? name + " is there twice" : "A name is there twice in " + field(around));
         assertNothingMade();
     }
 

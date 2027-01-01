@@ -1,6 +1,7 @@
 package aie.http;
 
 import java.math.BigInteger;
+import java.nio.charset.CharacterCodingException;
 import java.time.temporal.Temporal;
 import java.util.Arrays;
 import java.util.Collection;
@@ -11,6 +12,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.jspecify.annotations.Nullable;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
 import tools.jackson.core.exc.InputCoercionException;
 import tools.jackson.core.exc.StreamReadException;
 import tools.jackson.databind.exc.InvalidFormatException;
@@ -30,6 +32,8 @@ final class UnreadableBodies {
     /** What a misspelt field may look like. A name of another shape may be anything the caller has, so it is not repeated. */
     private static final Pattern PLAIN_NAME = Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,63}");
 
+    private static final String NOT_UTF_8 = "The body must be JSON in UTF-8";
+
     private UnreadableBodies() {
     }
 
@@ -48,8 +52,12 @@ final class UnreadableBodies {
         if (cause instanceof InputCoercionException && !path.isEmpty()) {
             return field(path) + " is out of range";
         }
-        if (cause instanceof StreamReadException) {
-            return "The body is not valid JSON";
+        if (cause instanceof StreamReadException unread) {
+            return says(unread, "Duplicate ") && unread.processor() instanceof JsonParser parser
+                    ? twice(parser.streamReadContext().currentName(), path) : "The body is not valid JSON";
+        }
+        if (cause.getCause() instanceof CharacterCodingException) {
+            return NOT_UTF_8;
         }
         if (!(cause instanceof JacksonException)) {
             return "The body cannot be read";
@@ -64,6 +72,18 @@ final class UnreadableBodies {
                 : cause instanceof ValueInstantiationException instantiation ? instantiation.getType().getRawClass()
                 : null);
         return expected == null ? field(path) + " has a value of the wrong type" : field(path) + " must be " + expected;
+    }
+
+    /** The parser has one exception for all that is wrong with JSON, and only its message says what. */
+    private static boolean says(StreamReadException unread, String start) {
+        String message = unread.getOriginalMessage();
+        return message != null && message.startsWith(start);
+    }
+
+    /** Inside a field the name may be the key of a map, which is the caller's own, and the parser does not say. */
+    private static String twice(@Nullable String name, List<JacksonException.Reference> path) {
+        return path.isEmpty() && name != null && PLAIN_NAME.matcher(name).matches() ? name + " is there twice"
+                : "A name is there twice in " + (path.isEmpty() ? "the body" : field(path));
     }
 
     /** The field as the caller wrote it, such as scopes[1]. The keys of a map are the caller's own, so they stay out. */
