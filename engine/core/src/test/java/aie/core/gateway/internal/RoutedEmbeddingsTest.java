@@ -371,11 +371,29 @@ class RoutedEmbeddingsTest {
         Gateway.Checked receipt = receipt("Open?");
         events.clear();
 
-        assertThat(embeddings.ofQuestion(new Question("ten_a", "app_a", DataClass.PUBLIC, "Open?", Duration.ofSeconds(2), receipt)))
+        assertThat(embeddings.ofQuestion(new Question("ten_a", "app_a", DataClass.PUBLIC, "Open?", "", Duration.ofSeconds(2), receipt)))
                 .isInstanceOf(Vectors.class);
 
         assertThat(events).contains("mask", "call").doesNotContain("check");
         assertThat(audited).extracting(Audit.Entry::dataClass).containsOnly(DataClass.INTERNAL);
+    }
+
+    /** Point 153: one call makes a vector of the question and one of the same behind what was said before, and shows neither unmasked. */
+    @Test
+    void aQuestionWithWhatWasSaidBeforeItGetsTwoVectors() {
+        input = text -> new Checks.Passed(DataClass.PUBLIC);
+        Gateway.Checked receipt = receipt("How much?");
+        calls.clear();
+        events.clear();
+
+        assertThat(embeddings.ofQuestion(new Question("ten_a", "app_a", DataClass.PUBLIC, "How much?", "Pans?\nCall 090-1234-5678.", Duration.ofSeconds(2),
+                receipt))).isInstanceOfSatisfying(Vectors.class, made -> assertThat(made.vectors()).hasSize(2));
+
+        assertThat(calls).singleElement().satisfies(call -> assertThat(call.texts()).containsExactly("How much?", "Pans?\nCall [phone].\nHow much?"));
+        assertThat(events).containsSubsequence("mask", "mask", "call");
+        assertThatThrownBy(() -> embeddings.ofQuestion(new Question("ten_a", "app_a", DataClass.PUBLIC, "How much?", "Pans?", MINUTE, null)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("What was said before a question comes only with one that was checked in its conversation");
     }
 
     /** A-15: nobody gets around the check with a receipt for another text, of another application, or of its own making. */
@@ -386,10 +404,10 @@ class RoutedEmbeddingsTest {
         Gateway.Checked forged = (Gateway.Checked) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {Gateway.Checked.class},
                 (proxy, method, arguments) -> method.invoke(receipt, arguments));
 
-        for (Question question : List.of(new Question("ten_a", "app_a", DataClass.PUBLIC, "Closed?", MINUTE, receipt),
-                new Question("ten_b", "app_a", DataClass.PUBLIC, "Open?", MINUTE, receipt),
-                new Question("ten_a", "app_b", DataClass.PUBLIC, "Open?", MINUTE, receipt),
-                new Question("ten_a", "app_a", DataClass.PUBLIC, "Open?", MINUTE, forged))) {
+        for (Question question : List.of(new Question("ten_a", "app_a", DataClass.PUBLIC, "Closed?", "", MINUTE, receipt),
+                new Question("ten_b", "app_a", DataClass.PUBLIC, "Open?", "", MINUTE, receipt),
+                new Question("ten_a", "app_b", DataClass.PUBLIC, "Open?", "", MINUTE, receipt),
+                new Question("ten_a", "app_a", DataClass.PUBLIC, "Open?", "", MINUTE, forged))) {
             assertThatThrownBy(() -> embeddings.ofQuestion(question)).isInstanceOf(IllegalArgumentException.class)
                     .hasMessage("A question goes unchecked only with a gateway's receipt for this very text (A-15)");
         }

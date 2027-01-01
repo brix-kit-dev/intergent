@@ -1,0 +1,11 @@
+# By itself, "Can it be extended?" does not find the passage that says so: the search is told what was said before it (point
+# 153). Members can, to three years, when they ask for it with the order; any of these shows that the passage was read. The
+# second answer names its source again.
+documents: shop
+turns:
+  - 電気ケトルの保証は何年ですか？
+  - 延ばすことはできる？
+expect:
+  any_of: [3年, ３年, 三年, かもめ会員, 同時に]
+  cites: ["ja:warranty-repair"]
+  max_chars: 600

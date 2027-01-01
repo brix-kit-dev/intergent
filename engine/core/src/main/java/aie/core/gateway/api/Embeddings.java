@@ -36,7 +36,8 @@ public interface Embeddings {
     Result embed(Request request);
 
     /**
-     * The vector of a question that a search is to find passages for, or none, and then the search does without. What an end
+     * The vector of a question that a search is to find passages for, or none, and then the search does without. A question that
+     * comes with what was said before it has a second one, of both together, made by the same call (point 153). What an end
      * user may have said is checked before any model is shown it (blueprint 9.1): a question that the check blocks gets
      * none, and one that holds personal data is of that class at least. Nor does one of a class above {@link #ceiling()}, or
      * a tenant that has as many of these calls under way on this instance as it may.
@@ -51,15 +52,21 @@ public interface Embeddings {
      * A question to search by.
      *
      * @param dataClass the class of what it was asked in, which its own text may raise
+     * @param before what was said in the conversation before it, which has been checked by then, or empty
      * @param within how long whoever asks can wait for the vector, the checks and the budget before the call included
      * @param checked the gateway's receipt for this very text, which is not checked again then (blueprint 9.1), or null
      */
-    record Question(String tenantId, String applicationId, DataClass dataClass, String text, Duration within,
+    record Question(String tenantId, String applicationId, DataClass dataClass, String text, String before, Duration within,
             Gateway.Checked checked) {
 
         /** A question that nobody has checked. */
         public Question(String tenantId, String applicationId, DataClass dataClass, String text, Duration within) {
-            this(tenantId, applicationId, dataClass, text, within, null);
+            this(tenantId, applicationId, dataClass, text, "", within, null);
+        }
+
+        /** What to search by: the question, and the same behind what was said before it, if anything was. */
+        public List<String> texts() {
+            return before.isBlank() ? List.of(text) : List.of(text, before + "\n" + text);
         }
     }
 
@@ -78,7 +85,7 @@ public interface Embeddings {
     sealed interface Result permits Vectors, NoVectors {
     }
 
-    /** @param vectors one for each text, in their order */
+    /** @param vectors one for each text, in their order, and for a question as {@link Question#texts} has them */
     record Vectors(List<float[]> vectors) implements Result {
     }
 

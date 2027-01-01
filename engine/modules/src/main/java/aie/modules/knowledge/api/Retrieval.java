@@ -28,10 +28,15 @@ public interface Retrieval {
      * As {@link #find(Owner, String, int)}, for a question that a model is to answer. The gateway's input check has let it
      * through, so it is not checked again (blueprint 9.1).
      *
+     * <p>A question such as "how much is the large one?" says little without what was said before it (point 153). So it is
+     * searched for twice, by itself and behind that, and what either finds counts the same. By itself it still finds what it
+     * asks when it has nothing to do with what was said before.
+     *
+     * @param before what was said just before the question in its conversation, of the call's class at most, or empty
      * @param dataClass the class of the call that is to answer it, as far as it is known, and at least the application's
      *     default: no model gets the question that may not read that (blueprint 7.3)
      */
-    List<Passage> find(Owner caller, Gateway.Checked question, DataClass dataClass, int limit);
+    List<Passage> find(Owner caller, Gateway.Checked question, String before, DataClass dataClass, int limit);
 
     /**
      * A piece of a document, and where it is from.

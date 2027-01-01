@@ -109,19 +109,19 @@ public final class IndexRetrieval implements Retrieval {
 
     @Override
     public List<Passage> find(Owner caller, String question, int limit) {
-        return find(caller, question, null, null, limit);
+        return find(caller, question, "", null, null, limit);
     }
 
     @Override
-    public List<Passage> find(Owner caller, Gateway.Checked question, DataClass dataClass, int limit) {
-        return find(caller, question.text(), question, dataClass, limit);
+    public List<Passage> find(Owner caller, Gateway.Checked question, String before, DataClass dataClass, int limit) {
+        return find(caller, question.text(), before, question, dataClass, limit);
     }
 
     /**
      * @param checked the gateway's receipt for the question, or null for one that nobody has checked
      * @param asked the class of the question, or null for the application's default
      */
-    private List<Passage> find(Owner caller, String question, Gateway.Checked checked, DataClass asked, int limit) {
+    private List<Passage> find(Owner caller, String text, String before, Gateway.Checked checked, DataClass asked, int limit) {
         // Many applications have no documents, and their questions need no model.
         if (database.inTenantTx(caller.tenantId(), tx -> tx.query(HAS_ANY, row -> row.number("one"), caller.tenantId(),
                 caller.applicationId())).isEmpty()) {
@@ -129,23 +129,23 @@ public final class IndexRetrieval implements Retrieval {
         }
         DataClass floor = asked == null ? applications.defaultDataClass(caller) : asked;
         MDC.put(LogContext.DATA_CLASS, floor.wireName());
-        Optional<float[]> vector = embeddings.flatMap(made -> vector(made, caller, question, checked, floor));
+        Embeddings.Question question = new Embeddings.Question(caller.tenantId(), caller.applicationId(), floor, text, before,
+                FOR_THE_VECTOR, checked);
+        List<float[]> meanings = embeddings.map(made -> vectors(made, question)).orElse(List.of());
         long start = System.nanoTime();
         Looked looked = new Looked(List.of(), Set.of(), false);
         for (int tries = 0; !looked.whole() && tries < TRIES && System.nanoTime() - start < TRYING.toNanos(); tries++) {
             Set<Which> without = looked.unpublished();
-            List<Hit> byWords = index.find(caller.tenantId(), new SearchPort.Question(caller.applicationId(), question,
-                    Documents.PUBLIC, dataClasses, without, Math.max(limit, CANDIDATES)));
-            List<Hit> byMeaning = List.of();
-            if (vector.isPresent()) {
-                try {
-                    byMeaning = vectors.find(caller.tenantId(), new VectorStorePort.Question(caller.applicationId(),
-                            embeddings.orElseThrow().space(), vector.get(), Documents.PUBLIC, dataClasses, without,
-                            Math.max(limit, CANDIDATES)));
-                } catch (DatabaseException e) {
-                    LOG.warn("The vectors of {} could not be searched, so the words count alone: {}", caller.applicationId(), e.toString());
-                    vector = Optional.empty();
-                }
+            List<List<Hit>> byWords = question.texts().stream().map(words -> index.find(caller.tenantId(), new SearchPort.Question(
+                    caller.applicationId(), words, Documents.PUBLIC, dataClasses, without, Math.max(limit, CANDIDATES)))).toList();
+            List<List<Hit>> byMeaning = List.of();
+            try {
+                byMeaning = meanings.stream().map(meaning -> vectors.find(caller.tenantId(), new VectorStorePort.Question(
+                        caller.applicationId(), embeddings.orElseThrow().space(), meaning, Documents.PUBLIC, dataClasses, without,
+                        Math.max(limit, CANDIDATES)))).toList();
+            } catch (DatabaseException e) {
+                LOG.warn("The vectors of {} could not be searched, so the words count alone: {}", caller.applicationId(), e.toString());
+                meanings = List.of();
             }
             List<Hit> hits = merged(byWords, byMeaning, limit);
             looked = hits.isEmpty() && without.isEmpty() ? new Looked(List.of(), without, true)
@@ -155,26 +155,26 @@ public final class IndexRetrieval implements Retrieval {
     }
 
     /** None when none can be made now, or may be. {@link Embeddings} logs why. */
-    private static Optional<float[]> vector(Embeddings made, Owner caller, String question, Gateway.Checked checked,
-            DataClass floor) {
-        return switch (made.ofQuestion(new Embeddings.Question(caller.tenantId(), caller.applicationId(), floor, question,
-                FOR_THE_VECTOR, checked))) {
-            case Embeddings.Vectors of -> Optional.of(of.vectors().getFirst());
-            case Embeddings.NoVectors none -> Optional.empty();
+    private static List<float[]> vectors(Embeddings made, Embeddings.Question question) {
+        return switch (made.ofQuestion(question)) {
+            case Embeddings.Vectors of -> of.vectors();
+            case Embeddings.NoVectors none -> List.of();
         };
     }
 
-    /** The best of both searches. Of two that count as much, the one that the words found, or found first, comes first. */
-    static List<Hit> merged(List<Hit> byWords, List<Hit> byMeaning, int limit) {
+    /** The best of all searches. Of two that count as much, the one that the words found, or found first, comes first. */
+    static List<Hit> merged(List<List<Hit>> byWords, List<List<Hit>> byMeaning, int limit) {
         Map<Hit, Double> counts = new LinkedHashMap<>();
-        for (int place = 0; place < byWords.size(); place++) {
-            counts.merge(byWords.get(place), 1.0 / (RANK + place + 1), Double::sum);
-        }
-        for (int place = 0; place < byMeaning.size(); place++) {
-            counts.merge(byMeaning.get(place), (double) OF_MEANING / (RANK + place + 1), Double::sum);
-        }
+        byWords.forEach(hits -> count(hits, 1, counts));
+        byMeaning.forEach(hits -> count(hits, OF_MEANING, counts));
         return counts.entrySet().stream().sorted(Map.Entry.<Hit, Double>comparingByValue().reversed()).limit(limit)
                 .map(Map.Entry::getKey).toList();
+    }
+
+    private static void count(List<Hit> hits, int weight, Map<Hit, Double> counts) {
+        for (int place = 0; place < hits.size(); place++) {
+            counts.merge(hits.get(place), (double) weight / (RANK + place + 1), Double::sum);
+        }
     }
 
     /**

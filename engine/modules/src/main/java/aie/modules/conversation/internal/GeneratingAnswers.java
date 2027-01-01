@@ -249,7 +249,7 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
             }
             DataClass ceiling = gateway.ceiling(TASK);
             DataClass least = higher(question.dataClass(), floor);
-            List<Passage> passages = passages(caller, question, higher(least, conversation.get().watermark()), ceiling);
+            List<Passage> passages = passages(caller, conversationId, question, higher(least, conversation.get().watermark()), ceiling);
             for (Passage passage : passages) {
                 least = higher(least, passage.dataClass());
             }
@@ -299,12 +299,18 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
     }
 
     /**
-     * What the documents say on the question. None for a call that no model takes, as its question may go to the model of the
-     * search no more than to one that answers, nor for a question of spaces alone, which there is nothing to search by.
+     * What the documents say on the question, as it stands in its conversation. None for a call that no model takes, as its
+     * question may go to the model of the search no more than to one that answers, nor for a question of spaces alone, which
+     * there is nothing to search by.
      */
-    private List<Passage> passages(Owner caller, Gateway.Checked question, DataClass dataClass, DataClass ceiling) {
-        return dataClass.compareTo(ceiling) > 0 || question.text().isBlank() ? List.of()
-                : retrieval.find(caller, question, dataClass, PASSAGES);
+    private List<Passage> passages(Owner caller, String conversationId, Gateway.Checked question, DataClass dataClass, DataClass ceiling) {
+        if (dataClass.compareTo(ceiling) > 0 || question.text().isBlank()) {
+            return List.of();
+        }
+        Optional<Messages.Said> before = messages.lastSaid(caller, conversationId);
+        DataClass whole = before.map(said -> higher(said.dataClass(), dataClass)).orElse(dataClass);
+        return whole.compareTo(ceiling) > 0 ? List.of()
+                : retrieval.find(caller, question, before.map(Messages.Said::text).orElse(""), whole, PASSAGES);
     }
 
     private static DataClass higher(DataClass one, DataClass other) {

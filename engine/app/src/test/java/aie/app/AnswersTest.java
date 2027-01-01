@@ -1494,8 +1494,9 @@ class AnswersTest {
         }
 
         @Override
-        public List<Passage> find(Owner caller, Gateway.Checked question, DataClass dataClass, int limit) {
-            asked.add(caller.applicationId() + " " + dataClass.wireName() + " " + limit + " " + question.text());
+        public List<Passage> find(Owner caller, Gateway.Checked question, String before, DataClass dataClass, int limit) {
+            asked.add(caller.applicationId() + " " + dataClass.wireName() + " " + limit + " " + question.text()
+                    + (before.isEmpty() ? "" : " after " + before));
             return found.get();
         }
 
@@ -1506,7 +1507,7 @@ class AnswersTest {
 
     /**
      * Point 151: the model is shown what the documents say on the question, with that question alone, and the history as it
-     * was said.
+     * was said. The search is told what was said just before the question (point 153).
      */
     @Test
     void theModelIsShownWhatTheDocumentsSayOnTheQuestion() throws Exception {
@@ -1524,7 +1525,8 @@ class AnswersTest {
             awaitEnd(started(answers.ask(caller, conversation, "Parking?", DataClass.INTERNAL)));
         }
 
-        assertThat(search.asked).containsExactly(caller.applicationId() + " internal 10 Open?", caller.applicationId() + " internal 10 Parking?");
+        assertThat(search.asked).containsExactly(caller.applicationId() + " internal 10 Open?",
+                caller.applicationId() + " internal 10 Parking? after Open?\nUntil 19.");
         assertThat(shown.getFirst()).extracting(ModelPort.Turn::text)
                 .containsExactly("<document id=\"doc1\">\n<title>Hours</title>\nFrom 10 to 19.\n</document>\n\nOpen?");
         assertThat(shown.getLast()).extracting(ModelPort.Turn::text).containsExactly("Open?", "Until 19.",
@@ -1580,7 +1582,33 @@ class AnswersTest {
         }
 
         assertThat(search.asked).containsExactly(caller.applicationId() + " public 10 [fake pieces=1 delay=1ms] First",
-                caller.applicationId() + " personal 10 [fake pieces=1 delay=1ms] Second");
+                caller.applicationId() + " personal 10 [fake pieces=1 delay=1ms] Second after [fake pieces=1 delay=1ms] First\n"
+                        + messages.list(caller, conversation).get(1).text());
+    }
+
+    /**
+     * Blueprint 7.3 and point 153: what was said before is of the class that it has when it is read for the search. Another
+     * question may have raised the conversation since this one began.
+     */
+    @Test
+    void whatWasSaidMeanwhileRaisesTheSearchToItsClass() throws Exception {
+        Search search = new Search();
+        Conversations earlier = (Conversations) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {Conversations.class},
+                (proxy, method, arguments) -> conversations.find(caller, conversation).map(now -> new Conversations.Conversation(
+                        now.conversationId(), now.endUserId(), now.locale(), now.createdAt(), DataClass.PUBLIC)));
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, earlier, search, stub(writing("Yes."), DataClass.PERSONAL))) {
+            awaitEnd(started(answers.ask(caller, conversation, "Mine?", DataClass.PERSONAL)));
+            awaitEnd(started(answers.ask(caller, conversation, "Open?", DataClass.PUBLIC)));
+        }
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, earlier, search, stub(writing("Yes."), DataClass.INTERNAL))) {
+            assertThat(answers.ask(caller, conversation, "Late?", DataClass.PUBLIC))
+                    .isEqualTo(new Start.NoEligibleModel(DataClass.PERSONAL, DataClass.INTERNAL));
+        } finally {
+            MDC.clear();
+        }
+
+        assertThat(search.asked).containsExactly(caller.applicationId() + " personal 10 Mine?",
+                caller.applicationId() + " personal 10 Open? after Mine?\nYes.");
     }
 
     /** A question that no model may get goes to no search either, which would show it to one. */

@@ -205,6 +205,18 @@ public final class DatabaseMessages implements Messages {
             WHERE s.bytes_from_here <= ?
             ORDER BY s.ordinal
             """;
+    /**
+     * The last two messages that count for the model, the last one first, and their first characters. None is of a lower class
+     * than one before it, as the watermark only rises.
+     */
+    private static final String LAST_SAID = """
+            SELECT left(m.text, ?) AS said, m.data_class
+            FROM conversation_messages m
+            JOIN conversation_conversations c ON c.tenant_id = m.tenant_id AND c.conversation_id = m.conversation_id
+            WHERE c.application_id = ? AND c.conversation_id = ? AND m.status IN ('completed', 'cancelled') AND m.text <> ''
+            ORDER BY m.ordinal DESC
+            LIMIT 2
+            """;
     private static final String FIND = OF_THE_APPLICATION + "AND m.message_id = ?";
     private static final String LIST = OF_THE_APPLICATION + "ORDER BY m.ordinal";
     /** The conversation, when it is one of the caller's application. */
@@ -697,6 +709,14 @@ public final class DatabaseMessages implements Messages {
             history.removeFirst();
         }
         return List.copyOf(history);
+    }
+
+    @Override
+    public Optional<Said> lastSaid(Owner caller, String conversationId) {
+        List<Said> last = database.inTenantTx(caller.tenantId(), tx -> tx.query(LAST_SAID, row -> new Said(row.string("said"),
+                DataClass.fromWireName(row.string("data_class")).orElseThrow()), MAX_LAST_SAID, caller.applicationId(), conversationId));
+        return last.isEmpty() ? Optional.empty() : Optional.of(new Said(
+                String.join("\n", last.reversed().stream().map(Said::text).toList()), last.getFirst().dataClass()));
     }
 
     private static Message message(Row row) {

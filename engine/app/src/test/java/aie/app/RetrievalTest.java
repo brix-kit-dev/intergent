@@ -104,8 +104,8 @@ class RetrievalTest {
         public Result ofQuestion(Question question) {
             assertThat(database.insideTx()).isFalse();
             asked.add(question);
-            float[] vector = meaning.apply(question.text());
-            return vector == null ? new NoVectors(Why.FAILED) : new Vectors(List.of(vector));
+            List<float[]> made = question.texts().stream().map(meaning).toList();
+            return made.contains(null) ? new NoVectors(Why.FAILED) : new Vectors(made);
         }
     };
     private final PgVectors vectors = new PgVectors(database);
@@ -512,11 +512,10 @@ class RetrievalTest {
     void aQuestionToAnswerIsOfTheClassOfItsCall() {
         meaning = RetrievalTest::eastForHours;
         addWithVectors(CALLER, "hours", content("Hours", "We are here from 10 to 19.", DataClass.PUBLIC), embeddings);
-        Gateway.Checked checked = (Gateway.Checked) Proxy.newProxyInstance(getClass().getClassLoader(),
-                new Class<?>[] {Gateway.Checked.class}, (proxy, method, arguments) -> "too late?");
+        Gateway.Checked checked = checked("too late?");
         asked.clear();
         try {
-            assertThat(byBoth.find(CALLER, checked, DataClass.PERSONAL, 10)).singleElement()
+            assertThat(byBoth.find(CALLER, checked, "", DataClass.PERSONAL, 10)).singleElement()
                     .extracting(Passage::externalId, Passage::dataClass).containsExactly("hours", DataClass.PUBLIC);
 
             assertThat(asked).singleElement().satisfies(question -> {
@@ -528,6 +527,50 @@ class RetrievalTest {
         } finally {
             MDC.remove(LogContext.DATA_CLASS);
         }
+    }
+
+    private static Gateway.Checked checked(String question) {
+        return (Gateway.Checked) Proxy.newProxyInstance(RetrievalTest.class.getClassLoader(), new Class<?>[] {Gateway.Checked.class},
+                (proxy, method, arguments) -> question);
+    }
+
+    private static List<String> follow(Retrieval retrieval, String before, String question, int limit) {
+        try {
+            return retrieval.find(CALLER, checked(question), before, DataClass.PUBLIC, limit).stream().map(Passage::text).toList();
+        } finally {
+            MDC.remove(LogContext.DATA_CLASS);
+        }
+    }
+
+    /** Point 153: a question that says little by itself is about what was said before it, by its words and by its meaning. */
+    @Test
+    void aQuestionIsAlsoAboutWhatWasSaidBeforeIt() {
+        add(CALLER, "pans", "Frying pans", "Small 4,400 yen, big 5,500 yen.");
+        add(CALLER, "kettles", "Kettles", "Boil water twice before the first use.");
+
+        assertThat(follow(retrieval, "", "And that?", 10)).isEmpty();
+        assertThat(follow(retrieval, "Do you sell frying pans?\nYes, in two sizes.", "And that?", 10))
+                .containsExactly("Small 4,400 yen, big 5,500 yen.");
+
+        meaning = text -> text.contains("sizes") ? new float[] {1, 0} : text.startsWith("Frying") ? new float[] {1, 0.1f}
+                : text.startsWith("Gifts") ? new float[] {1, 1} : new float[] {0, 1};
+        addWithVectors(CALLER, "pans", "Frying pans", "The big one is 26 cm wide.");
+        addWithVectors(CALLER, "gifts", "Gifts", "We wrap them.");
+        addWithVectors(CALLER, "hours", "Hours", "From 10 to 19.");
+        assertThat(follow(byBoth, "", "And that?", 2)).containsExactly("From 10 to 19.", "We wrap them.");
+        assertThat(follow(byBoth, "Yes, in two sizes.", "And that?", 2)).containsExactly("From 10 to 19.", "The big one is 26 cm wide.");
+    }
+
+    /** What the question asks by itself comes first, when what was said before it was about something else. */
+    @Test
+    void aQuestionOfSomethingElseStillFindsWhatItAsks() {
+        for (int i = 0; i < 20; i++) {
+            add(CALLER, "pans-" + i, "Frying pans", "Frying pans, sizes and prices, part " + i + ".");
+        }
+        add(CALLER, "hours", "Opening hours", "From 10 to 19.");
+
+        assertThat(follow(retrieval, "Do you sell frying pans in two sizes?\nYes, frying pans of all sizes and prices.", "opening hours?", 3))
+                .contains("From 10 to 19.");
     }
 
     /** Blueprint 8.8: the vectors of another model say nothing about this one's, and may be of another length. */
@@ -618,6 +661,33 @@ class RetrievalTest {
 
         assertThat(missed(new IndexRetrieval(database, applications, index, vectors, Optional.of(model), DataClass.INTERNAL)))
                 .hasSizeLessThanOrEqualTo(4);
+    }
+
+    /**
+     * Point 153: of 44 questions asked behind another one, each finds the passage with its answer among the ten that the model is
+     * shown. In 8 of them the visitor goes on to something else. By themselves 4 would not.
+     */
+    @Test
+    void theQuestionsThatFollowFindTheirPassages() throws IOException {
+        Embeddings model = Models.embeddings(RegionPacks.read("jp"), new RecordedVectors(), (entry, content) -> { },
+                estimate -> used -> { }, TestApi.WITHIN_BUDGET, TestApi.TELEMETRY, TestApi.TENANT_CALLS, database::insideTx);
+        for (String[] document : shop()) {
+            addWithVectors(CALLER, document[0], content(document[1], document[2], DataClass.PUBLIC), model);
+        }
+        // As texts that are masked and not checked, as no gateway has checked these questions here.
+        Embeddings each = (Embeddings) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {Embeddings.class},
+                (proxy, method, arguments) -> method.getName().equals("ofQuestion") && arguments[0] instanceof Embeddings.Question question
+                        ? model.embed(new Embeddings.Request(question.tenantId(), question.applicationId(), question.dataClass(),
+                                question.texts()))
+                        : method.invoke(model, arguments));
+        Retrieval shop = new IndexRetrieval(database, applications, index, vectors, Optional.of(each), DataClass.INTERNAL);
+        List<String[]> questions = Files.readAllLines(SHOP.resolve("follow-ups.tsv")).stream().map(line -> line.split("\t")).toList();
+        assertThat(questions).hasSize(44);
+
+        assertThat(questions).filteredOn(asked -> follow(shop, asked[1] + "\n" + asked[2], asked[3], 10).stream()
+                .noneMatch(text -> text.contains(asked[4]))).extracting(asked -> asked[3]).isEmpty();
+        assertThat(questions).filteredOn(asked -> follow(shop, "", asked[3], 10).stream()
+                .noneMatch(text -> text.contains(asked[4]))).as("by themselves").hasSizeGreaterThan(2);
     }
 
     /** The shop's documents, each its ID, its title and its text. */

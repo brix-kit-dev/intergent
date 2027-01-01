@@ -359,7 +359,7 @@ final class TestApi {
         }
 
         @Override
-        public List<Passage> find(Owner caller, Gateway.Checked question, DataClass dataClass, int limit) {
+        public List<Passage> find(Owner caller, Gateway.Checked question, String before, DataClass dataClass, int limit) {
             return find(caller, question.text() + " (" + dataClass.wireName() + ")", limit);
         }
 
@@ -1231,6 +1231,11 @@ final class TestApi {
 
         @Override
         public List<Message> historyFor(Owner caller, String conversationId, String answerId) {
+            throw notNeeded();
+        }
+
+        @Override
+        public Optional<Said> lastSaid(Owner caller, String conversationId) {
             throw notNeeded();
         }
 

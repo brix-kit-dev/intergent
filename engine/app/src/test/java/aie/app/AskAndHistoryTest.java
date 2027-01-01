@@ -21,6 +21,7 @@ import aie.modules.conversation.api.Messages.Event;
 import aie.modules.conversation.api.Messages.EventType;
 import aie.modules.conversation.api.Messages.Message;
 import aie.modules.conversation.api.Messages.Role;
+import aie.modules.conversation.api.Messages.Said;
 import aie.modules.conversation.api.Messages.Status;
 import aie.modules.conversation.api.Messages.Usage;
 import aie.modules.conversation.internal.DatabaseConversations;
@@ -359,6 +360,29 @@ class AskAndHistoryTest {
         assertThat(history).extracting(Message::status).containsOnly(Status.COMPLETED, Status.CANCELLED);
         assertThat(history.get(1).usage()).isEqualTo(USAGE);
         assertThat(history.getLast()).isEqualTo(last.question());
+    }
+
+    /** Point 153: what a search is told that the next question may be about. */
+    @Test
+    void whatWasSaidLastIsTheLastQuestionAndItsAnswer() {
+        Owner caller = newApplication();
+        String conversation = newConversation(caller);
+        assertThat(messages.lastSaid(caller, conversation)).isEmpty();
+        exchange(caller, conversation, "Hi", Status.COMPLETED, "Hello!");
+        exchange(caller, conversation, "Tell me more", Status.CANCELLED, "It ", "is");
+        assertThat(messages.lastSaid(caller, conversation)).contains(new Said("Tell me more\nIt is", DataClass.PUBLIC));
+
+        exchange(caller, conversation, "Weather?", Status.FAILED, "Sun");
+        assertThat(messages.lastSaid(caller, conversation)).as("nobody was told what a failed answer says")
+                .contains(new Said("It is\nWeather?", DataClass.PUBLIC));
+        exchange(caller, conversation, "長".repeat(3_000), Status.COMPLETED, "a".repeat(1_001));
+        assertThat(messages.lastSaid(caller, conversation))
+                .contains(new Said("長".repeat(1_000) + "\n" + "a".repeat(1_000), DataClass.PUBLIC));
+
+        assertThat(messages.lastSaid(caller, newConversation(caller))).isEmpty();
+        assertThat(messages.lastSaid(new Owner("key_unused", caller.tenantId(), provisioning.createApplication(caller.tenantId(), "test",
+                "internal")), conversation)).isEmpty();
+        assertThat(messages.lastSaid(new Owner("key_unused", newApplication().tenantId(), caller.applicationId()), conversation)).isEmpty();
     }
 
     @Test

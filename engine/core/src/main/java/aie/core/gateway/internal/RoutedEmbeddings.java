@@ -100,9 +100,12 @@ public final class RoutedEmbeddings implements Embeddings {
     public Result ofQuestion(Question question) {
         refuseInsideATransaction();
         if (question.tenantId() == null || question.applicationId() == null || question.dataClass() == null
-                || question.text() == null || question.text().isBlank() || question.within() == null) {
+                || question.text() == null || question.text().isBlank() || question.before() == null || question.within() == null) {
             throw new IllegalArgumentException("A question to search by is a tenant's and its application's, of a class, with a"
                     + " text and a time");
+        }
+        if (question.checked() == null && !question.before().isEmpty()) {
+            throw new IllegalArgumentException("What was said before a question comes only with one that was checked in its conversation");
         }
         if (question.checked() != null && !RoutingGateway.checked(question.checked(), question.tenantId(),
                 question.applicationId(), question.text())) {
@@ -163,7 +166,7 @@ public final class RoutedEmbeddings implements Embeddings {
             LOG.info("The model {} takes no {} data, so no vector is made of a question that is", model, dataClass.wireName());
             return new NoVectors(Why.REJECTED);
         }
-        return made(new Request(question.tenantId(), question.applicationId(), dataClass, List.of(question.text())),
+        return made(new Request(question.tenantId(), question.applicationId(), dataClass, question.texts()),
                 budgets.standing(question.tenantId()), question.within(), asked, parent);
     }
 

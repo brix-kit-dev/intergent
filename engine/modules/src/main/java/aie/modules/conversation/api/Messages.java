@@ -204,6 +204,24 @@ public interface Messages {
      */
     List<Message> historyFor(Owner caller, String conversationId, String answerId);
 
+    /** How many characters of each message {@link #lastSaid} gives, from its start, where a message says what it is about. */
+    int MAX_LAST_SAID = 1_000;
+
+    /**
+     * What was said last in a conversation, for a search to know what the next question is about (point 153): the last two
+     * messages that {@link #historyFor} would count, so a question and its answer as a rule, a line each, and of a long one
+     * its first {@link #MAX_LAST_SAID} characters. Empty when nothing was said yet.
+     */
+    Optional<Said> lastSaid(Owner caller, String conversationId);
+
+    /**
+     * What was said.
+     *
+     * @param dataClass the class of its messages, read with them, as another question may raise the conversation meanwhile
+     */
+    record Said(String text, DataClass dataClass) {
+    }
+
     /** Who wrote a message. */
     enum Role {
         USER, ASSISTANT
