@@ -158,6 +158,30 @@ class WorkerRoleTest {
         }
     }
 
+    /** Point 186: for searches to go more by the rare ones. */
+    @Test
+    void aWorkerCountsTheWordsOfDocuments(CapturedOutput output) throws SQLException {
+        TestDatabase.asAdmin(DATABASE, """
+                TRUNCATE engine.knowledge_documents CASCADE;
+                INSERT INTO engine.knowledge_bases (knowledge_base_id, tenant_id, application_id, external_id, name)
+                VALUES ('kb_words', 'ten_a', 'app_a', 'words', 'Words');
+                INSERT INTO engine.knowledge_documents
+                    (document_id, tenant_id, application_id, knowledge_base_id, external_id, version, searchable_version)
+                VALUES ('doc_words', 'ten_a', 'app_a', 'kb_words', 'words', 1, 1);
+                INSERT INTO engine.knowledge_document_versions
+                    (tenant_id, application_id, document_id, version, job_id, title, data_class, acl, content, content_hash)
+                VALUES ('ten_a', 'app_a', 'doc_words', 1, 'job_words', 'Words', 'public', '{public}', 'Open', repeat('a', 64));
+                INSERT INTO engine.knowledge_search_terms (tenant_id, application_id, document_id, version, tokenizer, position, terms)
+                VALUES ('ten_a', 'app_a', 'doc_words', 1, 'cjk-bigrams-1', 1, 'open:1 early:2'), ('ten_a', 'app_a', 'doc_words', 1,
+                    'cjk-bigrams-1', 2, 'open:1')
+                """);
+        try (ConfigurableApplicationContext worker = WorkerRole.start(arguments())) {
+            await().atMost(SOON).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE,
+                    "SELECT application_id || ' ' || term || ' ' || pieces FROM engine.knowledge_word_counts")).containsExactly("app_a open 2"));
+            await().atMost(SOON).untilAsserted(() -> assertThat(output).contains("Counted the words in the documents of 1 applications"));
+        }
+    }
+
     /** Each of the worker's own tasks has run at once, and comes again after its time. */
     @Test
     void theWorkersTasksComeAgain() throws SQLException {
@@ -165,8 +189,8 @@ class WorkerRoleTest {
             await().atMost(SOON).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE, """
                     SELECT task_name || ' ' || round(extract(epoch FROM execution_time - last_success) / 60) || ' min'
                     FROM engine.jobs_scheduled_tasks WHERE last_success IS NOT NULL ORDER BY 1
-                    """)).containsExactly("delete-removed-knowledge-bases 1 min", "end-unattended-answers 1 min",
-                    "remove-anonymous-end-users 60 min",
+                    """)).containsExactly("count-words 1 min", "delete-removed-knowledge-bases 1 min",
+                    "end-unattended-answers 1 min", "remove-anonymous-end-users 60 min",
                     "remove-expired-idempotency-keys 60 min", "remove-groups-of-ended-sessions 60 min", "remove-old-conversations 60 min",
                     "remove-old-events 60 min"));
         }

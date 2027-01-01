@@ -29,6 +29,7 @@ import aie.modules.knowledge.internal.DocumentVectors;
 import aie.modules.knowledge.internal.RemovedKnowledgeBases;
 import aie.ports.DatabaseException;
 import aie.ports.EmbeddingPort;
+import aie.ports.SearchPort;
 import aie.ports.SecretPort;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -69,6 +70,8 @@ class WorkerRole {
     private static final Duration CONVERSATIONS_EVERY = Duration.ofHours(1);
     /** What a removed one held must be gone soon, and until it is, searches go through it for nothing. */
     private static final Duration KNOWLEDGE_BASES_EVERY = Duration.ofMinutes(1);
+    /** Until the words of new documents are counted, searches find them, in an order that is not as good. */
+    private static final Duration WORDS_EVERY = Duration.ofMinutes(1);
     /** Whoever reads an answer ends it as soon as its writer has gone, so this is for the others alone. */
     private static final Duration ANSWERS_EVERY = Duration.ofMinutes(1);
 
@@ -115,6 +118,7 @@ class WorkerRole {
             DatabaseSessionGroups sessionGroups = new DatabaseSessionGroups(database);
             ConversationRetention retention = new ConversationRetention(database, keys);
             RemovedKnowledgeBases removedBases = new RemovedKnowledgeBases(database);
+            SearchPort index = new PgSearch(database);
             PgScheduler scheduler = PgScheduler.of(address, password, List.of(
                     new Recurring("remove-expired-idempotency-keys", KEYS_EVERY, () -> removed(keys.removeExpired())),
                     new Recurring("end-unattended-answers", ANSWERS_EVERY,
@@ -128,8 +132,9 @@ class WorkerRole {
                     new Recurring("remove-old-conversations", CONVERSATIONS_EVERY,
                             () -> conversationsRemoved(tenants.sum("old conversations", retention::removeOld))),
                     new Recurring("delete-removed-knowledge-bases", KNOWLEDGE_BASES_EVERY,
-                            () -> documentsDeleted(tenants.sum("removed knowledge bases", removedBases::delete)))),
-                    AT_ONCE, new JobRunner(database, handlers(database, embeddings)));
+                            () -> documentsDeleted(tenants.sum("removed knowledge bases", removedBases::delete))),
+                    new Recurring("count-words", WORDS_EVERY, () -> wordsCounted(tenants.sum("words to count", index::count)))),
+                    AT_ONCE, new JobRunner(database, handlers(database, index, embeddings)));
             opened.push(scheduler);
             ConfigurableApplicationContext worker = new SpringApplicationBuilder(WorkerRole.class)
                     .web(WebApplicationType.NONE)
@@ -152,11 +157,11 @@ class WorkerRole {
     }
 
     /** What does each type of job. Without vectors in the region, documents are found by their words alone. */
-    private static List<JobHandler> handlers(PgPool database, Optional<Embeddings> embeddings) {
+    private static List<JobHandler> handlers(PgPool database, SearchPort index, Optional<Embeddings> embeddings) {
         Optional<DocumentVectors> vectors = embeddings.map(made -> new DocumentVectors(database,
                 new DatabaseJobs(database, new PgJobs(database)), made, new PgVectors(database)));
         List<JobHandler> handlers = new ArrayList<>(List.of(
-                new DocumentIngestion(database, new PgSearch(database), TokenCount::of, vectors)));
+                new DocumentIngestion(database, index, TokenCount::of, vectors)));
         vectors.ifPresent(handlers::add);
         return handlers;
     }
@@ -203,6 +208,12 @@ class WorkerRole {
     private static void documentsDeleted(int documents) {
         if (documents > 0) {
             LOG.info("Deleted {} documents of removed knowledge bases", documents);
+        }
+    }
+
+    private static void wordsCounted(int applications) {
+        if (applications > 0) {
+            LOG.info("Counted the words in the documents of {} applications", applications);
         }
     }
 

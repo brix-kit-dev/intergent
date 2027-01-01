@@ -41,6 +41,7 @@ import aie.modules.knowledge.internal.DocumentIngestion;
 import aie.modules.knowledge.internal.DocumentVectors;
 import aie.modules.knowledge.internal.IndexRetrieval;
 import aie.ports.DatabaseBusyException;
+import aie.ports.DatabaseException;
 import aie.ports.DocumentFilter;
 import aie.ports.SearchPort;
 import aie.ports.SearchPort.Hit;
@@ -62,6 +63,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -163,6 +167,8 @@ class RetrievalTest {
                 -- Row by row, as to TRUNCATE the 64 parts of the index takes a tenth of a second.
                 DELETE FROM engine.knowledge_documents;
                 DELETE FROM engine.knowledge_bases;
+                DELETE FROM engine.knowledge_word_totals;
+                DELETE FROM engine.knowledge_word_counts;
                 TRUNCATE engine.tenancy_tenants, engine.jobs_jobs CASCADE;
                 INSERT INTO engine.tenancy_tenants (tenant_id, cell_id) VALUES ('ten_a', 'jp1'), ('ten_b', 'jp1');
                 INSERT INTO engine.tenancy_applications (application_id, tenant_id, environment, api_version, default_data_class)
@@ -264,6 +270,131 @@ class RetrievalTest {
 
         assertThat(find(retrieval, CALLER, "opening hours", 10)).extracting(Passage::externalId).containsExactly("hours", "parking");
         assertThat(find(retrieval, CALLER, "opening hours", 1)).extracting(Passage::externalId).containsExactly("hours");
+    }
+
+    /** Point 186: what the pieces have in common says little of which is meant. Until the words are counted, they all say as much. */
+    @Test
+    void aRareWordSaysMoreThanManyCommonOnes() {
+        for (int i = 0; i < 20; i++) {
+            add(CALLER, "costs-" + i, "Costs", "What shipping costs is said here.");
+        }
+        add(CALLER, "alpha", "Model", "The alpha is made of steel.");
+        // Where alpha is common, which is nobody else's business.
+        for (Owner other : List.of(SAME_TENANT, OTHER_TENANT)) {
+            for (int i = 0; i < 20; i++) {
+                add(other, "alpha-" + i, "Alpha", "All about the alpha.");
+            }
+            add(other, "costs", "Model", "What shipping costs is said here.");
+        }
+
+        String question = "What does shipping of an alpha costs?";
+        assertThat(ids(retrieval, CALLER, question, 50)).hasSize(21).last().isEqualTo("alpha");
+        assertThat(index.count("ten_b")).isEqualTo(1);
+        assertThat(ids(retrieval, CALLER, question, 50)).as("another tenant's count").hasSize(21).last().isEqualTo("alpha");
+
+        assertThat(index.count("ten_a")).as("of its two applications").isEqualTo(2);
+        assertThat(ids(retrieval, CALLER, question, 50)).hasSize(21).first().isEqualTo("alpha");
+        assertThat(ids(retrieval, SAME_TENANT, question, 50)).hasSize(21).first().isEqualTo("costs");
+        assertThat(ids(retrieval, OTHER_TENANT, question, 50)).hasSize(21).first().isEqualTo("costs");
+        assertThat(ids(retrieval, CALLER, "said", 50)).as("a word of nearly all is found").hasSize(20).doesNotContain("alpha");
+
+        // What came since is found too, by words that nobody has counted.
+        add(CALLER, "bravo", "Model", "The bravo is made of copper.");
+        assertThat(ids(retrieval, CALLER, "bravo costs", 50)).hasSize(21).first().isEqualTo("bravo");
+    }
+
+    /** Point 186: of two pieces that say a word as often, the one that says less else is more about it. */
+    @Test
+    void aLongPieceCountsForLess() {
+        add(CALLER, "long", "Notes", "The alpha is steel. " + IntStream.range(0, 100).mapToObj(i -> "word" + i).collect(Collectors.joining(" "))
+                + " And alpha and alpha.");
+        add(CALLER, "short", "Notes", "The alpha is steel.");
+
+        for (int counted = 0; counted < 2; counted++) {
+            assertThat(ids(retrieval, CALLER, "alpha", 10)).containsExactly("short", "long");
+            index.count("ten_a");
+        }
+    }
+
+    /** Point 186: each count reads all the pieces, so it is done where it may change the order, and where something was deleted. */
+    @Test
+    void theWordsAreCountedOnceTheDocumentsHaveChanged() throws SQLException {
+        String words = "SELECT term || ' ' || pieces FROM engine.knowledge_word_counts ORDER BY 1";
+        assertThat(index.count("ten_a")).as("nothing there").isZero();
+        for (int i = 0; i < 10; i++) {
+            add(CALLER, "faq-" + i, "Hours", i < 3 ? "early" : "late" + i);
+        }
+        assertThat(index.count("ten_a")).isEqualTo(1);
+        assertThat(TestDatabase.firstColumn(DATABASE, words)).as("rare ones are not kept").containsExactly("early 3", "hours 10");
+        assertThat(index.count("ten_a")).as("nothing has changed").isZero();
+
+        add(CALLER, "faq-10", "Hours", "early");
+        push(CALLER, "much", content("Hours", "early ".repeat(5_000), DataClass.PUBLIC));
+        assertThat(index.count("ten_a")).as("one more, and one that is still to come").isZero();
+        String aDayLater = "UPDATE engine.knowledge_word_totals SET counted_at = counted_at - interval '25 hours'";
+        TestDatabase.asAdmin(DATABASE, aDayLater);
+        assertThat(index.count("ten_a")).isEqualTo(1);
+        assertThat(TestDatabase.firstColumn(DATABASE, words)).containsExactly("early 4", "hours 11");
+        TestDatabase.asAdmin(DATABASE, aDayLater);
+        assertThat(index.count("ten_a")).as("each day, as what came and went during a count would stay in it").isEqualTo(1);
+
+        add(CALLER, "faq-10", "Hours", "late");
+        add(CALLER, "faq-9", "Hours", "late");
+        assertThat(index.count("ten_a")).as("other texts of as many pieces").isZero();
+        TestDatabase.asAdmin(DATABASE, aDayLater);
+        assertThat(index.count("ten_a")).isEqualTo(1);
+        assertThat(TestDatabase.firstColumn(DATABASE, words)).containsExactly("early 3", "hours 11", "late 2");
+
+        for (int i = 11; i < 14; i++) {
+            add(CALLER, "faq-" + i, "Hours", "late");
+        }
+        assertThat(index.count("ten_a")).as("a fifth more").isEqualTo(1);
+        for (int i = 0; i < 14; i++) {
+            documents.remove(CALLER, DEFAULT, "faq-" + i);
+        }
+        assertThat(index.count("ten_a")).as("none left").isEqualTo(1);
+        assertThat(TestDatabase.firstColumn(DATABASE, words)).isEmpty();
+        assertThat(index.count("ten_a")).isZero();
+        add(CALLER, "faq", "Hours", "early");
+        assertThat(ids(retrieval, CALLER, "early", 10)).as("what comes after all was deleted").containsExactly("faq");
+    }
+
+    /** Point 186: what keeps one from being counted, here somebody who holds its row, is no matter to the others. */
+    @Test
+    void anApplicationThatCannotBeCountedHoldsUpNoOther() throws SQLException {
+        add(CALLER, ID, "Hours", "early");
+        add(SAME_TENANT, ID, "Hours", "late");
+        assertThat(index.count("ten_a")).isEqualTo(2);
+        TestDatabase.asAdmin(DATABASE, "UPDATE engine.knowledge_word_totals SET counted_at = counted_at - interval '25 hours'");
+        String today = "SELECT application_id FROM engine.knowledge_word_totals WHERE counted_at > now() - interval '1 hour' ORDER BY 1";
+        try (Connection other = TestDatabase.admin(DATABASE); Statement statement = other.createStatement()) {
+            other.setAutoCommit(false);
+            statement.execute("SELECT FROM engine.knowledge_word_totals WHERE application_id = 'app_a' FOR UPDATE");
+
+            assertThatThrownBy(() -> index.count("ten_a")).isInstanceOf(DatabaseException.class).hasMessageContaining("app_a");
+            assertThat(TestDatabase.firstColumn(DATABASE, today)).containsExactly("app_a2");
+        }
+        assertThat(index.count("ten_a")).isEqualTo(1);
+        assertThat(TestDatabase.firstColumn(DATABASE, today)).containsExactly("app_a", "app_a2");
+    }
+
+    /** As when a worker went silent, and another took its tasks. */
+    @Test
+    void twoWorkersCountTheSame() throws Exception {
+        for (int i = 0; i < 3; i++) {
+            add(CALLER, "faq-" + i, "Hours", "We are here early.");
+        }
+        try (ExecutorService workers = Executors.newFixedThreadPool(4)) {
+            List<Future<Integer>> counts = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                counts.add(workers.submit(() -> new PgSearch(database).count("ten_a")));
+            }
+            for (Future<Integer> count : counts) {
+                assertThat(count.get()).isBetween(0, 1);
+            }
+        }
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT term || ' ' || pieces FROM engine.knowledge_word_counts ORDER BY 1"))
+                .containsExactly("early 3", "here 3", "hours 3", "we 3");
     }
 
     /**
@@ -912,6 +1043,8 @@ class RetrievalTest {
                 FROM knowledge_vectors, generate_series(1, 9999) n;
                 """);
         assertSearchedInTime();
+        assertThat(index.count("ten_a")).isEqualTo(1);
+        assertSearchedInTime();
 
         TestDatabase.asAdmin(DATABASE, """
                 SET search_path = engine, extensions;
@@ -1318,6 +1451,8 @@ class RetrievalTest {
             add(CALLER, document[0], document[1], document[2]);
         }
 
+        assertThat(index.count("ten_a")).isEqualTo(1);
+
         assertThat(missed(retrieval)).hasSizeLessThanOrEqualTo(18);
     }
 
@@ -1332,6 +1467,7 @@ class RetrievalTest {
         for (String[] document : shop()) {
             addWithVectors(CALLER, document[0], content(document[1], document[2], DataClass.PUBLIC), model);
         }
+        index.count("ten_a");
 
         assertThat(missed(new IndexRetrieval(database, applications, endUsers, index, vectors, Optional.of(model), DataClass.INTERNAL)))
                 .hasSizeLessThanOrEqualTo(4);
@@ -1348,6 +1484,7 @@ class RetrievalTest {
         for (String[] document : shop()) {
             addWithVectors(CALLER, document[0], content(document[1], document[2], DataClass.PUBLIC), model);
         }
+        index.count("ten_a");
         Retrieval shop = new IndexRetrieval(database, applications, endUsers, index, vectors,
                 Optional.of(ExamRoom.unchecked(model)), DataClass.INTERNAL);
         List<String[]> questions = Files.readAllLines(SHOP.resolve("follow-ups.tsv")).stream().map(line -> line.split("\t")).toList();
@@ -1409,6 +1546,11 @@ class RetrievalTest {
             List<Hit> hits = index.find(tenantId, question);
             afterFind.run();
             return hits;
+        }
+
+        @Override
+        public int count(String tenantId) {
+            return index.count(tenantId);
         }
     }
 }

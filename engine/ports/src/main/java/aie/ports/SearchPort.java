@@ -28,6 +28,15 @@ public interface SearchPort {
     List<Hit> find(String tenantId, Question question);
 
     /**
+     * Counts in how many pieces each word is, for each application of the tenant that has changed enough since that was last
+     * done: the rarer a word, the more a piece says that has it. Until then a search finds the same pieces, in an order that is
+     * not as good. It is to be called now and then. An index that counts by itself has nothing to do.
+     *
+     * @return of how many applications it counted
+     */
+    int count(String tenantId);
+
+    /**
      * A version of a document.
      *
      * @param title of the document, whose words count for each of its pieces, and for more than the piece's own

@@ -11,13 +11,13 @@ class SearchTermsTest {
 
     @Test
     void japaneseAndChineseAreCutIntoTwoCharactersEach() {
-        assertThat(SearchTerms.query("営業時間は？")).isEqualTo("'営業' | '業時' | '時間' | '間は'");
-        assertThat(SearchTerms.query("退货政策")).isEqualTo("'退货' | '货政' | '政策'");
+        assertThat(SearchTerms.asked("営業時間は？")).containsExactly("営業", "業時", "時間", "間は");
+        assertThat(SearchTerms.asked("退货政策")).containsExactly("退货", "货政", "政策");
     }
 
     @Test
     void otherWordsStayWholeInSmallLetters() {
-        assertThat(SearchTerms.query("Is the Shipping FREE to Osaka 24h？ ＡＢＣ")).isEqualTo("'shipping' | 'free' | 'osaka' | '24h' | 'abc'");
+        assertThat(SearchTerms.asked("Is the Shipping FREE to Osaka 24h？ ＡＢＣ")).containsExactly("shipping", "free", "osaka", "24h", "abc");
     }
 
     @Test
@@ -30,8 +30,10 @@ class SearchTermsTest {
     /** Signs that mean something to PostgreSQL are part of a term, or gone. */
     @Test
     void noSignOfAQuestionIsAnOperator() {
-        assertThat(SearchTerms.query("it's a & b | !c:* <-> (d) \\ 'e'")).isEqualTo("'it''s' | 'b' | 'c' | 'd' | 'e'");
-        assertThat(SearchTerms.query(" ?!…")).isEmpty();
+        assertThat(SearchTerms.asked("it's a & b | !c:* <-> (d) \\ 'e'")).containsExactly("it's", "b", "c", "d", "e");
+        assertThat(SearchTerms.quoted("it's")).isEqualTo("'it''s'");
+        assertThat(SearchTerms.quoted("\\")).isEqualTo("'\\\\'");
+        assertThat(SearchTerms.asked(" ?!…")).isEmpty();
     }
 
     /** What is asked for may come after many polite words. */
@@ -39,14 +41,14 @@ class SearchTermsTest {
     void ofALongQuestionHiraganaGoesFirst() {
         String polite = "いつもたいへんおせわになっておりますところまことにおそれいりますがひとつおたずねしたいことがございましてごれんらくさせていただきましたどうぞよろしくおねがいいたします";
 
-        assertThat(SearchTerms.query(polite + "。ギフト包装はSサイズ")).contains("'ギフ'", "'包装'", "'いつ'").doesNotContain("'たし'");
-        assertThat(SearchTerms.query("包装はいくら")).as("a short one is searched whole").isEqualTo("'包装' | '装は' | 'はい' | 'いく' | 'くら'");
+        assertThat(SearchTerms.asked(polite + "。ギフト包装はSサイズ")).contains("ギフ", "包装", "いつ").doesNotContain("たし");
+        assertThat(SearchTerms.asked("包装はいくら")).as("a short one is searched whole").containsExactly("包装", "装は", "はい", "いく", "くら");
     }
 
     @Test
     void aLongQuestionIsCutShort() {
         String question = IntStream.range(0, 1_000).mapToObj(i -> "w" + i % 200).collect(Collectors.joining(" "));
 
-        assertThat(SearchTerms.query(question).split(" \\| ")).hasSize(SearchTerms.ASKED).startsWith("'w0'", "'w1'").doesNotHaveDuplicates();
+        assertThat(SearchTerms.asked(question)).hasSize(SearchTerms.ASKED).startsWith("w0", "w1").doesNotHaveDuplicates();
     }
 }

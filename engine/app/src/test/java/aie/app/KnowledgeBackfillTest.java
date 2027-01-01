@@ -107,7 +107,8 @@ class KnowledgeBackfillTest {
                 WHERE relnamespace = 'engine'::regnamespace AND relkind IN ('r', 'p') AND relname LIKE 'knowledge\\_%' AND NOT relispartition
                 ORDER BY relname
                 """)).containsExactly("knowledge_bases true 0", "knowledge_chunks true 0", "knowledge_document_versions true 0", "knowledge_documents true 0",
-                "knowledge_readers true 0", "knowledge_search_terms true 32", "knowledge_vector_jobs true 0", "knowledge_vectors true 32");
+                "knowledge_readers true 0", "knowledge_search_terms true 32", "knowledge_vector_jobs true 0", "knowledge_vectors true 32",
+                "knowledge_word_counts true 0", "knowledge_word_totals true 0");
         PgDatabase database = new PgDatabase(new DriverManagerDataSource(DATABASE.getJdbcUrl(), "engine_app", TestDatabase.APP_PASSWORD),
                 Duration.ofSeconds(30));
         KnowledgeBases bases = new DatabaseKnowledgeBases(database);

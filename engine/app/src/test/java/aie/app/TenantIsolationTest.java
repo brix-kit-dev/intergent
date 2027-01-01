@@ -140,6 +140,14 @@ class TenantIsolationTest {
                     INSERT INTO knowledge_search_terms (tenant_id, document_id, version, position, application_id, tokenizer, terms)
                     VALUES ('{tenant}', 'doc_{tenant}', 1, 1, 'app_{tenant}', 'cjk-bigrams-1', 'open:1')
                     """),
+            Sample.keptAndChanged("knowledge_word_totals", """
+                    INSERT INTO knowledge_word_totals (tenant_id, application_id, tokenizer, pieces, size, contents)
+                    VALUES ('{tenant}', 'app_{tenant}', 'cjk-bigrams-1', 2, 1, 7)
+                    """),
+            Sample.removable("knowledge_word_counts", """
+                    INSERT INTO knowledge_word_counts (tenant_id, application_id, tokenizer, term, pieces)
+                    VALUES ('{tenant}', 'app_{tenant}', 'cjk-bigrams-1', 'open', 2)
+                    """),
             Sample.appendOnly("knowledge_vectors", """
                     INSERT INTO knowledge_vectors (tenant_id, document_id, version, space, position, application_id, embedding)
                     VALUES ('{tenant}', 'doc_{tenant}', 1, 'fake/embedding/2', 1, 'app_{tenant}', '[1,0]')

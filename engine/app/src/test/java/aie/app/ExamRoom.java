@@ -87,6 +87,7 @@ final class ExamRoom {
             done(ingestion, caller, taken.document().jobId());
             done(making, caller, next.getFirst());
         }
+        words.count(caller.tenantId());
         return new ExamRoom(caller, endUsers, embeddings,
                 new IndexRetrieval(database, applications, endUsers, words, meanings, Optional.empty(), DataClass.INTERNAL),
                 new IndexRetrieval(database, applications, endUsers, words, meanings, Optional.of(unchecked(embeddings)), DataClass.INTERNAL));

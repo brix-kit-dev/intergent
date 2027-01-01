@@ -8,7 +8,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.analysis.TokenStream;
 import org.apache.lucene.analysis.cjk.CJKAnalyzer;
@@ -56,12 +55,11 @@ final class SearchTerms {
                 .collect(Collectors.joining(" "));
     }
 
-    /** The question as a tsquery is written, for texts with any of its terms, or empty when it has none. */
-    static String query(String question) {
+    /** The terms of a question that are searched for, each once. A text with any of them is found. */
+    static List<String> asked(String question) {
         List<String> terms = of(question).stream().distinct().toList();
-        Stream<String> asked = terms.size() <= ASKED ? terms.stream()
-                : terms.stream().sorted(Comparator.comparing(SearchTerms::isHiragana)).limit(ASKED);
-        return asked.map(SearchTerms::quoted).collect(Collectors.joining(" | "));
+        return terms.size() <= ASKED ? terms
+                : terms.stream().sorted(Comparator.comparing(SearchTerms::isHiragana)).limit(ASKED).toList();
     }
 
     private static boolean isHiragana(String term) {
@@ -83,8 +81,8 @@ final class SearchTerms {
         return terms;
     }
 
-    /** A term as it is, whatever signs it holds. */
-    private static String quoted(String term) {
+    /** A term as a tsvector and a tsquery are written, as it is, whatever signs it holds. */
+    static String quoted(String term) {
         return "'" + term.replace("\\", "\\\\").replace("'", "''") + "'";
     }
 }
