@@ -9,8 +9,8 @@ import java.util.List;
  * <p>It takes part in no transaction, as what is behind it may one day be no database. So the pieces of a version come into
  * the index before the version is published, and nobody may see it until then. What a search finds may be gone a moment later,
  * or no longer for whoever asked: the caller looks before it shows any. The index has the pieces of a version for as long as
- * the version is kept, and looks up who may see it: which knowledge base it is in, its class and whom its acl names. One
- * outside the database would have to be told of all that.
+ * the version is kept, and looks up who may see it: which knowledge base it is in, its class and whom its acl names, and what
+ * its attributes are. One outside the database would have to be told of all that.
  */
 public interface SearchPort {
 
@@ -36,21 +36,11 @@ public interface SearchPort {
     }
 
     /**
-     * What is asked. All of it narrows the search itself, so that what the asker may not see takes no place among the hits.
+     * What is asked.
      *
-     * @param knowledgeBases the engine's IDs of those whose documents are searched
-     * @param readers who asks: every entry of an acl that lets them in
-     * @param dataClasses the names of the data classes to search
      * @param limit how many hits at most
      */
-    record Question(String applicationId, List<String> knowledgeBases, String text, List<String> readers, List<String> dataClasses,
-            int limit) {
-
-        public Question {
-            knowledgeBases = List.copyOf(knowledgeBases);
-            readers = List.copyOf(readers);
-            dataClasses = List.copyOf(dataClasses);
-        }
+    record Question(SearchScope scope, String text, int limit) {
     }
 
     /** @param position which piece of the version it is, from 1 */

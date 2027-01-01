@@ -11,6 +11,7 @@ import aie.modules.knowledge.api.KnowledgeBases;
 import aie.modules.knowledge.internal.DatabaseKnowledgeBases;
 import aie.ports.SearchPort;
 import aie.ports.SearchPort.Hit;
+import aie.ports.SearchScope;
 import aie.ports.VectorStorePort;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -112,11 +113,13 @@ class KnowledgeBackfillTest {
         KnowledgeBases bases = new DatabaseKnowledgeBases(database);
         assertThat(bases.list(new Owner("key_1", "ten_1", "app_1"), "", 10)).extracting(KnowledgeBases.KnowledgeBase::externalId)
                 .containsExactly("default");
-        List<String> base = TestDatabase.firstColumn(DATABASE, "SELECT knowledge_base_id FROM engine.knowledge_bases WHERE tenant_id = 'ten_1'");
+        SearchScope scope = new SearchScope("app_1",
+                TestDatabase.firstColumn(DATABASE, "SELECT knowledge_base_id FROM engine.knowledge_bases WHERE tenant_id = 'ten_1'"),
+                List.of("public"), List.of("public"), null);
         assertThat(new PgSearch(database).find("ten_1",
-                new SearchPort.Question("app_1", base, "seven", List.of("public"), List.of("public"), 10))).containsExactly(new Hit("doc_1", 1, 2));
-        assertThat(new PgVectors(database).find("ten_1", new VectorStorePort.Question("app_1", base, "test/vectors/2", new float[] {1, 0},
-                List.of("public"), List.of("public"), 1))).containsExactly(new Hit("doc_1", 1, 1));
+                new SearchPort.Question(scope, "seven", 10))).containsExactly(new Hit("doc_1", 1, 2));
+        assertThat(new PgVectors(database).find("ten_1", new VectorStorePort.Question(scope, "test/vectors/2", new float[] {1, 0}, 1)))
+                .containsExactly(new Hit("doc_1", 1, 1));
 
         database.inTenantTx("ten_1", tx -> tx.update("DELETE FROM knowledge_documents WHERE document_id = 'doc_1'"));
         assertThat(TestDatabase.firstColumn(DATABASE, INDEX)).hasSize(2).allMatch(row -> row.startsWith("ten_2 app_2 doc_2 1 "));

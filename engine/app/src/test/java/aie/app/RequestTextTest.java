@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -76,11 +77,18 @@ class RequestTextTest {
             Map.entry("putModelChoice", "{\"models\":[\"anthropic/claude-haiku-5-5\"]}"),
             Map.entry("putKnowledgeBase", "{\"name\":\"Staff\"}"),
             Map.entry("putDocument", "{\"title\":\"FAQ\",\"content\":\"Open\",\"url\":\"https://shop.example/faq\",\"locale\":\"ja-JP\","
-                    + "\"data_class\":\"internal\",\"format\":\"text\",\"acl\":[\"public\"]}"),
+                    + "\"data_class\":\"internal\",\"format\":\"text\",\"acl\":[\"public\"],\"attributes\":{\"region\":\"jp\"}}"),
             Map.entry("patchDocument", "{\"url\":\"https://shop.example/faq\",\"locale\":\"ja-JP\",\"data_class\":\"internal\","
-                    + "\"acl\":[\"public\"]}"),
+                    + "\"acl\":[\"public\"],\"attributes\":{\"region\":\"jp\"}}"),
             Map.entry("retrieve", "{\"query\":\"When do you open?\",\"knowledge_bases\":[\"default\"],\"external_user_id\":\"user-1\","
-                    + "\"groups\":[\"staff\"],\"limit\":5}"));
+                    + "\"groups\":[\"staff\"],\"limit\":5,"
+                    + "\"filter\":{\"type\":\"and\",\"filters\":[{\"type\":\"eq\",\"key\":\"region\",\"value\":\"jp\"}]}}"));
+    /** The entries of a list where a single value may be too, which is read as one, so a refusal names the list. */
+    private static final Set<List<Object>> READ_WHOLE = Set.of(List.of("filter", "value", 0));
+    /** More bodies of an operation, for the values that do not go together with others in one. */
+    private static final Map<String, List<String>> OTHER_BODIES = Map.of("retrieve", List.of(
+            "{\"query\":\"When?\",\"filter\":{\"type\":\"eq\",\"key\":\"region\",\"value\":\"jp\"}}",
+            "{\"query\":\"When?\",\"filter\":{\"type\":\"in\",\"key\":\"region\",\"value\":[\"jp\"]}}"));
     /** The strings that are credentials, as operation and path. Wrong in any way, a credential reads as unknown. */
     private static final Set<String> CREDENTIALS = Set.of("createAnonymousSession: site_key");
     /** Stands in a path for every value of a map, such as each value of a session's context. */
@@ -103,7 +111,7 @@ class RequestTextTest {
     record Operation(String method, String path, String operationId, boolean credential, List<Value> values) {
 
         List<List<Object>> strings() {
-            return values.stream().filter(value -> value.type().equals("string")).map(Value::path).toList();
+            return values.stream().filter(value -> value.types().contains("string")).map(Value::path).toList();
         }
 
         @Override
@@ -112,13 +120,13 @@ class RequestTextTest {
         }
     }
 
-    /** One value of a body, the body itself too: its path, as a Text has it, and the type its schema names. */
-    record Value(List<Object> path, String type) {
+    /** One value of a body, the body itself too: its path, as a Text has it, and the types its schema names. */
+    record Value(List<Object> path, Set<String> types) {
 
         /** A JSON value of each other type. An integer is a number too. */
         List<Object> ofOtherTypes() {
-            return SAMPLES.stream().filter(sample -> !sample.getKey().equals(type)
-                    && !(type.equals("number") && sample.getKey().equals("integer"))).map(Map.Entry::getValue).toList();
+            return SAMPLES.stream().filter(sample -> !types.contains(sample.getKey())
+                    && !(types.contains("number") && sample.getKey().equals("integer"))).map(Map.Entry::getValue).toList();
         }
     }
 
@@ -221,7 +229,7 @@ class RequestTextTest {
                 Object schema = map(map(map(operation.get("requestBody")).get("content")).get("application/json")).get("schema");
                 if (schema != null) {
                     List<Value> values = new ArrayList<>();
-                    collect(contract, schema, List.of(), values);
+                    collect(contract, schema, List.of(), Set.of(), values);
                     boolean credential = operation.containsKey("security") ? !list(operation.get("security")).isEmpty() : anyCredential;
                     operations.add(new Operation(method.toUpperCase(Locale.ROOT), path, (String) operation.get("operationId"),
                             credential, values));
@@ -234,31 +242,53 @@ class RequestTextTest {
     /**
      * The values in this schema. A schema this test does not know how to walk fails here, so that a new kind of body is
      * looked at before it is trusted.
+     *
+     * @param within the schemas that it is in. What has one of them in itself, such as a filter that joins others, is not gone
+     *     into again
      */
-    private static void collect(Map<String, Object> contract, Object node, List<Object> path, List<Value> found) {
+    private static void collect(Map<String, Object> contract, Object node, List<Object> path, Set<Object> within, List<Value> found) {
         Map<String, Object> schema = resolved(contract, node);
-        if (schema.containsKey("oneOf") || schema.containsKey("anyOf") || schema.containsKey("not")) {
+        if (schema.containsKey("anyOf") || schema.containsKey("not")) {
             throw new IllegalStateException("This test cannot walk " + schema.keySet() + " at " + path + " yet");
         }
         for (Object part : list(schema.get("allOf"))) {
-            collect(contract, part, path, found);
+            collect(contract, part, path, within, found);
         }
-        Object type = schema.get("type");
-        if (type == null) {
+        Set<String> types = types(contract, schema, path);
+        if (types.isEmpty()) {
             return;
         }
-        if (!(type instanceof String name && SAMPLES.stream().anyMatch(sample -> sample.getKey().equals(name)))) {
-            throw new IllegalStateException("This test cannot walk the type " + type + " at " + path + " yet");
+        found.add(new Value(path, types));
+        if (within.contains(schema)) {
+            return;
         }
-        found.add(new Value(path, name));
-        if (name.equals("array")) {
-            collect(contract, schema.get("items"), append(path, 0), found);
-        } else if (name.equals("object")) {
-            map(schema.get("properties")).forEach((field, property) -> collect(contract, property, append(path, field), found));
-            if (schema.get("additionalProperties") instanceof Map<?, ?> values) {
-                collect(contract, values, append(path, EACH), found);
+        Set<Object> inside = Stream.concat(within.stream(), Stream.of(schema)).collect(Collectors.toSet());
+        for (Map<String, Object> each : schema.containsKey("oneOf") ? list(schema.get("oneOf")).stream().map(one -> resolved(contract, one))
+                .toList() : List.of(schema)) {
+            if (each.containsKey("items")) {
+                collect(contract, each.get("items"), append(path, 0), inside, found);
+            }
+            map(each.get("properties")).forEach((field, property) -> collect(contract, property, append(path, field), inside, found));
+            if (each.get("additionalProperties") instanceof Map<?, ?> values) {
+                collect(contract, values, append(path, EACH), inside, found);
             }
         }
+    }
+
+    /** Those that the schema names, and with oneOf those of each of its parts. */
+    private static Set<String> types(Map<String, Object> contract, Map<String, Object> schema, List<Object> path) {
+        Set<String> types = new LinkedHashSet<>();
+        for (Object part : list(schema.get("oneOf"))) {
+            types.addAll(types(contract, resolved(contract, part), path));
+        }
+        Object named = schema.get("type");
+        for (Object type : named instanceof List<?> several ? several : named == null ? List.of() : List.of(named)) {
+            if (SAMPLES.stream().noneMatch(sample -> sample.getKey().equals(type))) {
+                throw new IllegalStateException("This test cannot walk the type " + type + " at " + path + " yet");
+            }
+            types.add((String) type);
+        }
+        return types;
     }
 
     private static List<Object> append(List<Object> path, Object step) {
@@ -303,23 +333,45 @@ class RequestTextTest {
 
     /** Every object of every request body whose fields the contract lists. A map takes any key, so it is none of them. */
     static Stream<Typed> objects() throws IOException {
-        return values().filter(typed -> typed.value().type().equals("object") && typed.operation().values().stream()
+        return values().filter(typed -> typed.value().types().contains("object") && typed.operation().values().stream()
                 .noneMatch(value -> value.path().equals(append(typed.value().path(), EACH))));
     }
 
-    /** The operation's body here; an operation without one fails the test, which names it. */
-    private static String body(Operation operation) {
+    /** The operation's bodies here; an operation without one fails the test, which names it. */
+    private static List<String> bodies(Operation operation) {
         String body = BODIES.get(operation.operationId());
         if (body == null) {
             throw new IllegalStateException("Give " + operation.operationId()
                     + " a body in RequestTextTest.BODIES that passes every check and holds every value of its schema");
         }
-        return body;
+        return Stream.concat(Stream.of(body), OTHER_BODIES.getOrDefault(operation.operationId(), List.of()).stream()).toList();
+    }
+
+    /** The first of the operation's bodies that has something at this path, or a string there. */
+    private static Object body(Operation operation, List<Object> path, boolean string) {
+        return bodies(operation).stream().map(body -> JSON.readValue(body, Object.class))
+                .filter(body -> string ? at(body, path) instanceof String : at(body, path) != null).findFirst()
+                .orElseThrow(() -> new IllegalStateException("The body for " + operation.operationId() + " leaves out " + field(path)
+                        + "; give it a value there, so that this test can change it"));
+    }
+
+    /** What the body has at this path, or null. Of a map it is the first value. */
+    private static Object at(Object body, List<Object> path) {
+        Object node = body;
+        for (Object step : path) {
+            node = switch (node) {
+                case Map<?, ?> values when EACH.equals(step) -> values.isEmpty() ? null : values.values().iterator().next();
+                case Map<?, ?> fields -> fields.get(step);
+                case List<?> items when step instanceof Integer index && index < items.size() -> items.get(index);
+                case null, default -> null;
+            };
+        }
+        return node;
     }
 
     /** The operation's body with a NUL in the string at this path, or in each value where it says EACH. */
     private static String withNul(Text text) {
-        return with(text.operation(), text.path(), value -> {
+        return with(text.operation(), text.path(), true, value -> {
             if (!(value instanceof String string) || string.length() < 2) {
                 throw new IllegalStateException("The body for " + text.field() + " needs a string of 2 characters or more there");
             }
@@ -328,30 +380,25 @@ class RequestTextTest {
     }
 
     /** The operation's body with a change to the value at this path, or to each value where it says EACH. */
-    private static String with(Operation operation, List<Object> path, UnaryOperator<Object> change) {
-        return JSON.writeValueAsString(with(JSON.readValue(body(operation), Object.class), operation, path, 0, change));
+    private static String with(Operation operation, List<Object> path, boolean string, UnaryOperator<Object> change) {
+        return JSON.writeValueAsString(with(body(operation, path, string), path, 0, change));
     }
 
+    /** {@link #at} has found something at this path. */
     @SuppressWarnings("unchecked")
-    private static Object with(Object node, Operation operation, List<Object> path, int at, UnaryOperator<Object> change) {
+    private static Object with(Object node, List<Object> path, int at, UnaryOperator<Object> change) {
         if (at == path.size()) {
             return change.apply(node);
         }
         Object step = path.get(at);
-        if (EACH.equals(step) && node instanceof Map<?, ?> values && !values.isEmpty()) {
-            ((Map<String, Object>) values).replaceAll((key, value) -> with(value, operation, path, at + 1, change));
-            return values;
+        if (EACH.equals(step)) {
+            ((Map<String, Object>) node).replaceAll((key, value) -> with(value, path, at + 1, change));
+        } else if (step instanceof Integer index) {
+            ((List<Object>) node).set(index, with(((List<Object>) node).get(index), path, at + 1, change));
+        } else {
+            ((Map<String, Object>) node).put((String) step, with(((Map<String, Object>) node).get(step), path, at + 1, change));
         }
-        if (step instanceof Integer index && node instanceof List<?> items && items.size() > index) {
-            ((List<Object>) items).set(index, with(items.get(index), operation, path, at + 1, change));
-            return items;
-        }
-        if (step instanceof String name && node instanceof Map<?, ?> fields && fields.containsKey(name)) {
-            ((Map<String, Object>) fields).put(name, with(fields.get(name), operation, path, at + 1, change));
-            return fields;
-        }
-        throw new IllegalStateException("The body for " + operation.operationId() + " leaves out " + field(path)
-                + "; give it a value there, so that this test can change it");
+        return node;
     }
 
     /** The operation with this body: a server key, or for an operation without a credential the page's origin. */
@@ -394,7 +441,8 @@ class RequestTextTest {
         assertThat(texts().map(Text::field).distinct()).contains("createSession: external_user_id", "createSession: scopes[0]",
                 "createSession: context.*", "createAnonymousSession: site_key", "createApiKey: name", "createApiKey: expires_at",
                 "createConversation: external_user_id", "createMessage: text", "createMessage: locale",
-                "putModelKey: api_key", "putModelKey: attestation_version");
+                "putModelKey: api_key", "putModelKey: attestation_version", "putDocument: attributes.*", "retrieve: filter.key",
+                "retrieve: filter.value", "retrieve: filter.value[0]");
         assertThat(texts().map(Text::field).distinct().filter(CREDENTIALS::contains)).containsExactlyInAnyOrderElementsOf(CREDENTIALS);
     }
 
@@ -410,11 +458,13 @@ class RequestTextTest {
         if (operation.operationId().equals("patchDocument")) {
             // Only a document that is there can be changed.
             Operation push = operations().stream().filter(other -> other.operationId().equals("putDocument")).findFirst().orElseThrow();
-            assertThat(send(push, body(push)).statusCode()).isEqualTo(202);
+            assertThat(send(push, bodies(push).getFirst()).statusCode()).isEqualTo(202);
         }
-        HttpResponse<String> response = send(operation, body(operation));
+        for (String body : bodies(operation)) {
+            HttpResponse<String> response = send(operation, body);
 
-        assertThat(response.statusCode()).as(response.body()).isBetween(200, 299);
+            assertThat(response.statusCode()).as(response.body()).isBetween(200, 299);
+        }
     }
 
     /** Point 124, ADR-0005: a caller learns of a misspelt field at once, and nothing is done without what it asked for. */
@@ -422,7 +472,7 @@ class RequestTextTest {
     @MethodSource("objects")
     void aFieldTheContractDoesNotHaveIsRefusedByItsName(Typed object) throws Exception {
         List<Object> path = object.value().path();
-        HttpResponse<String> response = send(object.operation(), with(object.operation(), path, fields -> {
+        HttpResponse<String> response = send(object.operation(), with(object.operation(), path, false, fields -> {
             Map<String, Object> more = new LinkedHashMap<>(map(fields));
             more.put("made_up", "words");
             return more;
@@ -440,7 +490,7 @@ class RequestTextTest {
     @MethodSource("values")
     void aValueOfAnotherTypeIsRefusedBeforeAnythingIsMade(Typed typed) throws Exception {
         for (Object other : typed.value().ofOtherTypes()) {
-            HttpResponse<String> response = send(typed.operation(), with(typed.operation(), typed.value().path(), value -> other));
+            HttpResponse<String> response = send(typed.operation(), with(typed.operation(), typed.value().path(), false, value -> other));
 
             assertThat(response.statusCode()).as("%s for %s: %s", other, typed, response.body()).isEqualTo(400);
             Problem problem = JSON.readValue(response.body(), Problem.class);
@@ -468,8 +518,10 @@ class RequestTextTest {
             Problem problem = assertRefused(text, send(text.operation(), withNul(text).replace("\\u0000", half)));
 
             if (!CREDENTIALS.contains(text.field())) {
+                List<Object> around = text.path().subList(0, text.path().size() - 1);
                 assertThat(problem.getDetail()).startsWith(
-                        EACH.equals(text.path().getLast()) ? "each value in context" : field(text.path()))
+                        EACH.equals(text.path().getLast()) ? "each value in " + field(around)
+                                : field(READ_WHOLE.contains(text.path()) ? around : text.path()))
                         .containsAnyOf(" cannot hold half of a surrogate pair", " must be one of: ", " must be a date and time ");
             }
         }

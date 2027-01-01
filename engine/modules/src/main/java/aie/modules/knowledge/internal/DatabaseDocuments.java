@@ -15,6 +15,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,12 +33,13 @@ public final class DatabaseDocuments implements Documents {
     private static final String FIND = """
             SELECT d.document_id, d.external_id, d.version, d.searchable_version, d.searchable_version IS NOT NULL AS ever_searchable,
                 d.created_at, d.updated_at,
-                v.job_id, v.title, v.url, v.locale, v.data_class, v.acl, v.content_hash
+                v.job_id, v.title, v.url, v.locale, v.data_class, v.acl, v.content_hash,
+                %s
             FROM knowledge_documents d
             JOIN knowledge_document_versions v
                 ON v.tenant_id = d.tenant_id AND v.document_id = d.document_id AND v.version = d.version
             WHERE d.tenant_id = ? AND d.application_id = ? AND d.knowledge_base_id = ? AND d.external_id = ?
-            """;
+            """.formatted(Attributes.COLUMNS);
     /** How many pieces the application's other documents have, in all of its knowledge bases but the removed ones. */
     private static final String PIECES = """
             SELECT coalesce(sum(d.pieces), 0) AS pieces FROM knowledge_documents d
@@ -83,13 +85,14 @@ public final class DatabaseDocuments implements Documents {
             """;
     private static final String ADD_VERSION = """
             INSERT INTO knowledge_document_versions
-                (tenant_id, application_id, document_id, version, job_id, title, url, locale, data_class, acl, content, content_hash)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """;
+                (tenant_id, application_id, document_id, version, job_id, title, url, locale, data_class, acl, content, content_hash,
+                    attributes)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, %s)
+            """.formatted(Attributes.OBJECT);
     private static final String CHANGE = """
-            UPDATE knowledge_document_versions SET url = ?, locale = ?, data_class = ?, acl = ?
+            UPDATE knowledge_document_versions SET url = ?, locale = ?, data_class = ?, acl = ?, attributes = %s
             WHERE tenant_id = ? AND document_id = ? AND version = ?
-            """;
+            """.formatted(Attributes.OBJECT);
     private static final String CHANGED = """
             UPDATE knowledge_documents SET updated_at = now() WHERE document_id = ?
             """;
@@ -98,6 +101,9 @@ public final class DatabaseDocuments implements Documents {
             UPDATE knowledge_document_versions SET url = coalesce(?, url), locale = coalesce(?, locale)
             WHERE tenant_id = ? AND document_id = ? AND version = ?
             """;
+    private static final String CHANGE_ATTRIBUTES = """
+            UPDATE knowledge_document_versions SET attributes = %s WHERE tenant_id = ? AND document_id = ? AND version = ?
+            """.formatted(Attributes.OBJECT);
 
     private static final Logger LOG = LoggerFactory.getLogger(DatabaseDocuments.class);
 
@@ -121,7 +127,8 @@ public final class DatabaseDocuments implements Documents {
         }
         requireAcl(content.acl());
         Said said = new Said(content.url(), content.locale(),
-                content.dataClass() == null ? applications.defaultDataClass(caller) : content.dataClass(), content.acl());
+                content.dataClass() == null ? applications.defaultDataClass(caller) : content.dataClass(), content.acl(),
+                content.attributes());
         String hash = hash(content);
         Optional<Place> there = database.inTenantTx(caller.tenantId(), tx -> place(tx, caller, knowledgeBase, externalId));
         if (there.isEmpty()) {
@@ -179,8 +186,10 @@ public final class DatabaseDocuments implements Documents {
                 break;
             }
             tx.update(REMOVE_OVERTAKEN, documentId);
+            Attributes.Columns attributes = Attributes.columns(said.attributes());
             tx.update(ADD_VERSION, caller.tenantId(), caller.applicationId(), documentId, version, jobId, content.title(), said.url(),
-                    said.locale(), said.dataClass().wireName(), said.acl(), content.text(), hash);
+                    said.locale(), said.dataClass().wireName(), said.acl(), content.text(), hash, attributes.names(),
+                    attributes.types(), attributes.values());
             if (overtaken != null && overtaken.searchableVersion() != null) {
                 Readers.narrow(tx, caller.tenantId(), documentId, overtaken.searchableVersion(), said.dataClass(), said.acl());
             }
@@ -214,6 +223,11 @@ public final class DatabaseDocuments implements Documents {
                     if (latest.searchableVersion() != null && !latest.isSearchable()) {
                         // Unlike in a push, these do not come with the newer text, and so do not wait for it.
                         tx.update(CHANGE_ADDRESS, change.url(), change.locale(), caller.tenantId(), now.id(), latest.searchableVersion());
+                        if (change.attributes() != null) {
+                            Attributes.Columns attributes = Attributes.columns(change.attributes());
+                            tx.update(CHANGE_ATTRIBUTES, attributes.names(), attributes.types(), attributes.values(), caller.tenantId(),
+                                    now.id(), latest.searchableVersion());
+                        }
                     }
                     return say(tx, place, now, Said.of(latest).with(change));
                 }))).map(changed -> logged(caller, changed));
@@ -229,10 +243,15 @@ public final class DatabaseDocuments implements Documents {
             return new Changed(latest, latest);
         }
         String tenantId = place.caller().tenantId();
-        tx.update(CHANGE, said.url(), said.locale(), said.dataClass().wireName(), said.acl(), tenantId, now.id(), latest.version());
+        Attributes.Columns attributes = Attributes.columns(said.attributes());
+        tx.update(CHANGE, said.url(), said.locale(), said.dataClass().wireName(), said.acl(), attributes.names(), attributes.types(),
+                attributes.values(), tenantId, now.id(), latest.version());
         tx.update(CHANGED, now.id());
         if (latest.isSearchable()) {
-            Readers.set(tx, tenantId, now.id(), latest.version());
+            // Searches go by these rows, and are slower while many of them are new, as after a change of all documents.
+            if (!said.isForThoseOf(latest)) {
+                Readers.set(tx, tenantId, now.id(), latest.version());
+            }
         } else if (latest.searchableVersion() != null) {
             Readers.narrow(tx, tenantId, now.id(), latest.searchableVersion(), said.dataClass(), said.acl());
         }
@@ -242,7 +261,7 @@ public final class DatabaseDocuments implements Documents {
     /** Nothing else tells afterwards whose key let others see it. */
     private static Document logged(Owner caller, Changed changed) {
         Document now = changed.now();
-        if (!changed.before().acl().equals(now.acl()) || changed.before().dataClass() != now.dataClass()) {
+        if (!Said.of(now).isForThoseOf(changed.before())) {
             LOG.info("The acl or the data class of the document {} in {} of the application {} was changed with the key {}",
                     now.externalId(), now.knowledgeBase(), caller.applicationId(), caller.keyId());
         }
@@ -362,15 +381,21 @@ public final class DatabaseDocuments implements Documents {
     }
 
     /** What a host says of a document beside its text. It takes effect without a job. */
-    private record Said(String url, String locale, DataClass dataClass, List<String> acl) {
+    private record Said(String url, String locale, DataClass dataClass, List<String> acl, Map<String, Object> attributes) {
 
         static Said of(Document document) {
-            return new Said(document.url(), document.locale(), document.dataClass(), document.acl());
+            return new Said(document.url(), document.locale(), document.dataClass(), document.acl(), document.attributes());
+        }
+
+        /** Whether it names the same readers and the same class. */
+        boolean isForThoseOf(Document document) {
+            return acl.equals(document.acl()) && dataClass == document.dataClass();
         }
 
         Said with(Change change) {
             return new Said(change.url() == null ? url : change.url(), change.locale() == null ? locale : change.locale(),
-                    change.dataClass() == null ? dataClass : change.dataClass(), change.acl() == null ? acl : change.acl());
+                    change.dataClass() == null ? dataClass : change.dataClass(), change.acl() == null ? acl : change.acl(),
+                    change.attributes() == null ? attributes : change.attributes());
         }
     }
 
@@ -385,7 +410,7 @@ public final class DatabaseDocuments implements Documents {
         static Found of(String knowledgeBase, Row row) {
             return new Found(row.string("document_id"), new Document(knowledgeBase, row.string("external_id"), row.string("title"), row.string("url"),
                     row.string("locale"), DataClass.fromWireName(row.string("data_class")).orElseThrow(),
-                    row.strings("acl"), Math.toIntExact(row.number("version")), searchable(row),
+                    row.strings("acl"), Attributes.of(row), Math.toIntExact(row.number("version")), searchable(row),
                     row.string("job_id"), row.time("created_at"), row.time("updated_at")), row.string("content_hash"));
         }
 

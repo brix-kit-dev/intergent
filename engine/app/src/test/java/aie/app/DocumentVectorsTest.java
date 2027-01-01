@@ -32,6 +32,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.Function;
 import org.junit.jupiter.api.BeforeAll;
@@ -125,7 +126,7 @@ class DocumentVectorsTest {
     }
 
     private void push(String text, DataClass dataClass) {
-        assertThat(documents.push(CALLER, DEFAULT, ID, new Content("Hours", text, null, "en", dataClass, List.of("public"))))
+        assertThat(documents.push(CALLER, DEFAULT, ID, new Content("Hours", text, null, "en", dataClass, List.of("public"), Map.of())))
                 .isInstanceOf(Pushed.Taken.class);
     }
 
@@ -269,7 +270,7 @@ class DocumentVectorsTest {
         assertThat(runNext()).contains(Duration.ofMinutes(1));
         assertThat(asked).isEmpty();
 
-        documents.change(CALLER, DEFAULT, ID, new Change(null, null, DataClass.PUBLIC, null));
+        documents.change(CALLER, DEFAULT, ID, new Change(null, null, DataClass.PUBLIC, null, null));
 
         assertThat(runNext()).isEmpty();
         assertThat(stored()).containsExactly("faq:opening-hours v1 #1 " + SPACE + " app_a [21,1]");
@@ -281,12 +282,12 @@ class DocumentVectorsTest {
     void aDocumentWhoseClassIsRaisedIsShownToTheModelNoMore() throws SQLException {
         push("Open from nine.", DataClass.PUBLIC);
         runNext();
-        documents.change(CALLER, DEFAULT, ID, new Change(null, null, DataClass.PERSONAL, null));
+        documents.change(CALLER, DEFAULT, ID, new Change(null, null, DataClass.PERSONAL, null, null));
 
         assertThat(runNext()).isPresent();
         assertThat(asked).isEmpty();
 
-        documents.change(CALLER, DEFAULT, ID, new Change(null, null, DataClass.PUBLIC, null));
+        documents.change(CALLER, DEFAULT, ID, new Change(null, null, DataClass.PUBLIC, null, null));
         runNext();
         assertThat(stored()).hasSize(1);
     }
@@ -325,7 +326,7 @@ class DocumentVectorsTest {
     void aDocumentInARemovedKnowledgeBaseGetsNone() throws SQLException {
         KnowledgeBases bases = new DatabaseKnowledgeBases(database);
         bases.put(CALLER, "staff", "For staff");
-        documents.push(CALLER, "staff", ID, new Content("Hours", "Open from nine.", null, "en", DataClass.PUBLIC, List.of("public")));
+        documents.push(CALLER, "staff", ID, new Content("Hours", "Open from nine.", null, "en", DataClass.PUBLIC, List.of("public"), Map.of()));
         runNext();
         bases.remove(CALLER, "staff");
 

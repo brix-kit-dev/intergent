@@ -35,22 +35,12 @@ public interface VectorStorePort {
     List<Hit> find(String tenantId, Question question);
 
     /**
-     * What is asked. All of it narrows the search itself, so that what the asker may not see takes no place among the hits.
+     * What is asked.
      *
-     * @param knowledgeBases the engine's IDs of those whose documents are searched
      * @param space the space of the question's vector, the only one that is searched
-     * @param readers who asks: every entry of an acl that lets them in
-     * @param dataClasses the names of the data classes to search
      * @param limit how many hits at most
      */
-    record Question(String applicationId, List<String> knowledgeBases, String space, float[] vector, List<String> readers,
-            List<String> dataClasses, int limit) {
-
-        public Question {
-            knowledgeBases = List.copyOf(knowledgeBases);
-            readers = List.copyOf(readers);
-            dataClasses = List.copyOf(dataClasses);
-        }
+    record Question(SearchScope scope, String space, float[] vector, int limit) {
     }
 
     /** A version of a document. */

@@ -40,6 +40,7 @@ import aie.modules.conversation.api.Conversations;
 import aie.modules.conversation.api.EventSignals;
 import aie.modules.conversation.api.Messages;
 import aie.modules.knowledge.api.Documents;
+import aie.modules.knowledge.api.Filter;
 import aie.modules.knowledge.api.KnowledgeBases;
 import aie.modules.knowledge.api.PageReader;
 import aie.modules.knowledge.api.Retrieval;
@@ -355,10 +356,14 @@ final class TestApi {
 
         final List<String> calls = new CopyOnWriteArrayList<>();
         volatile List<Passage> passages = List.of();
+        /** That of the last search, or null. */
+        volatile Filter filter;
 
         /** Every application has each, but for one whose ID begins with no. */
         @Override
-        public Result find(Owner caller, List<String> knowledgeBases, String externalUserId, List<String> groups, String question, int limit) {
+        public Result find(Owner caller, List<String> knowledgeBases, String externalUserId, List<String> groups, Filter filter,
+                String question, int limit) {
+            this.filter = filter;
             calls.add(caller.tenantId() + "/" + caller.applicationId() + " " + knowledgeBases
                     + (externalUserId == null ? "" : " for " + externalUserId) + (groups.isEmpty() ? "" : " in " + groups)
                     + " " + limit + " " + question);
@@ -369,13 +374,14 @@ final class TestApi {
         @Override
         public List<Passage> find(Owner caller, List<String> knowledgeBases, String endUserId, List<String> groups,
                 Gateway.Checked question, String before, DataClass dataClass, int limit) {
-            find(caller, knowledgeBases, null, groups, question.text() + " (" + dataClass.wireName() + ")", limit);
+            find(caller, knowledgeBases, null, groups, null, question.text() + " (" + dataClass.wireName() + ")", limit);
             return passages;
         }
 
         void reset() {
             calls.clear();
             passages = List.of();
+            filter = null;
         }
     }
 
@@ -476,8 +482,8 @@ final class TestApi {
             }
             Document before = kept.get(at);
             Document next = new Document(knowledgeBase, externalId, content.title(), content.url(), content.locale(), dataClass,
-                    content.acl(), before == null ? 1 : before.version() + 1, before == null ? null : before.searchableVersion(),
-                    "job_1", PUSHED_AT, PUSHED_AT);
+                    content.acl(), content.attributes(), before == null ? 1 : before.version() + 1,
+                    before == null ? null : before.searchableVersion(), "job_1", PUSHED_AT, PUSHED_AT);
             kept.put(at, next);
             return new Pushed.Taken(next);
         }
@@ -490,8 +496,9 @@ final class TestApi {
                     knowledgeBase, externalId, before.title(), change.url() == null ? before.url() : change.url(),
                     change.locale() == null ? before.locale() : change.locale(),
                     change.dataClass() == null ? before.dataClass() : change.dataClass(),
-                    change.acl() == null ? before.acl() : change.acl(), before.version(), before.searchableVersion(),
-                    before.jobId(), PUSHED_AT, PUSHED_AT.plusSeconds(60))));
+                    change.acl() == null ? before.acl() : change.acl(),
+                    change.attributes() == null ? before.attributes() : change.attributes(), before.version(),
+                    before.searchableVersion(), before.jobId(), PUSHED_AT, PUSHED_AT.plusSeconds(60))));
         }
 
         @Override

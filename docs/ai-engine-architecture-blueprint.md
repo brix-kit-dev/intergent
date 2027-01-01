@@ -1403,7 +1403,7 @@ S-8 来自两类教训。一是 LiteLLM：2026 年 3 月攻击者经 CI 里被�
 
 | # | 验证项 | 不通过怎么办 |
 | --- | --- | --- |
-| V-1 | 金仓 JDBC：Java 21、Spring Boot 4.1、连接池、事务内 `set_config`、`FORCE` 行级安全、按角色的策略、列权限、`SECURITY DEFINER` 函数、`row_security`、备份恢复后行级安全仍生效、`ON CONFLICT`、部分唯一索引、`SKIP LOCKED`、Flyway、`scram-sm3` 认证 | 换名单内其他 PostgreSQL 系产品，如瀚高 |
+| V-1 | 金仓 JDBC：Java 21、Spring Boot 4.1、连接池、事务内 `set_config`、`FORCE` 行级安全、按角色的策略、列权限、`SECURITY DEFINER` 函数、`row_security`、备份恢复后行级安全仍生效、`ON CONFLICT`、部分唯一索引、`SKIP LOCKED`、JSONB 的 `jsonpath`（第 162 点）、Flyway、`scram-sm3` 认证 | 换名单内其他 PostgreSQL 系产品，如瀚高 |
 | V-2 | 金仓：向量语法、全文索引 | 用 Milvus 或 OpenSearch |
 | V-3 | db-scheduler 在金仓上运行，能否做到按租户限并发 | 换 Redis 队列 |
 | V-4 | Spring AI 对 Bedrock 日本配置、Vertex 东京、国产模型的流式和工具调用 | 该厂商改用官方 SDK 写适配器。结果：OpenAI 兼容、Anthropic 两路都不通过，都改用官方 SDK（2026-12-03、2026-12-07，[记录](verification/V-4.md)）；Bedrock、Vertex 不接（2026-12-07） |

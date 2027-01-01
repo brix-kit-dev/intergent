@@ -13,6 +13,7 @@ import aie.http.api.model.MessageList;
 import aie.http.api.model.Problem;
 import aie.modules.conversation.api.Answers;
 import aie.modules.conversation.api.Messages;
+import aie.modules.knowledge.api.Documents;
 import aie.modules.knowledge.api.Retrieval;
 import java.io.IOException;
 import java.net.InetAddress;
@@ -26,6 +27,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -34,6 +36,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.apache.coyote.AbstractProtocol;
 import org.junit.jupiter.api.AfterAll;
@@ -73,6 +76,7 @@ class UnreadMessagesTest {
     private static final String BUSY = "This instance has no room for so much of the tenant's messages and documents now, so try again after Retry-After,"
             + " or ask for fewer at once";
     private static final String PAGE = "https://shop.example.com";
+    private static final String FAQ = "/v1/knowledge-bases/default/documents/faq";
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final TestApi.StandInConversations CONVERSATIONS = new TestApi.StandInConversations();
     private static final TestApi.StandInAnswers ANSWERS = new TestApi.StandInAnswers();
@@ -274,10 +278,11 @@ class UnreadMessagesTest {
 
     /**
      * Point 160: the groups of a user may take more than any question, so they take room as well, whether a server names them
-     * or a browser's session has them. Without room, the request is refused before anything is asked or kept.
+     * or a browser's session has them. Without room, the request is refused before anything is asked or kept. And so does the
+     * filter of a search, and what is said of a document beside its text (point 162).
      */
     @Test
-    void theGroupsOfAUserTakeRoomToo() throws Exception {
+    void whatComesWithAQuestionOrATextTakesRoomToo() throws Exception {
         List<String> groups = IntStream.range(0, 200).mapToObj(number -> String.format("%0255d", number)).toList();
         Owner owner = new Owner("key_a", "ten_a", "app_a");
         String user = context.getBean(EndUsers.class).resolve(owner, "user-1");
@@ -297,6 +302,7 @@ class UnreadMessagesTest {
         awaitHeld(() -> SentRoom.visitors(context, "ten_a"), VISITORS);
         ANSWERS.calls.clear();
         TestApi.RETRIEVAL.calls.clear();
+        TestApi.DOCUMENTS.calls.clear();
         Map<String, String> bodies = Map.of(questions, "{\"text\":\"Hi\",\"groups\":%s}",
                 "/v1/retrieve", "{\"query\":\"Hi\",\"external_user_id\":\"user-1\",\"groups\":%s}",
                 "/v1/sessions", "{\"external_user_id\":\"user-1\",\"identity_level\":\"verified\",\"groups\":%s}");
@@ -305,19 +311,42 @@ class UnreadMessagesTest {
             assertBusy(post(server.headers(), body.getKey(), body.getValue().formatted(JSON.writeValueAsString(groups))));
         }
         assertBusy(post(browser, questions, "{\"text\":\"Hi\"}"));
+        String filtered = "{\"query\":\"Hi\",\"filter\":{\"type\":\"in\",\"key\":\"region\",\"value\":%s}}";
+        List<String> values = IntStream.range(0, 100).mapToObj(number -> String.format("%0512d", number)).toList();
+        assertBusy(post(server.headers(), "/v1/retrieve", filtered.formatted(JSON.writeValueAsString(values))));
+        String acl = "\"acl\":" + JSON.writeValueAsString(groups.subList(0, 100).stream().map(group -> "group:" + group).toList());
+        String attributes = "\"attributes\":" + JSON.writeValueAsString(IntStream.range(0, 16).boxed()
+                .collect(Collectors.toMap(number -> "name " + number, values::get)));
+        String text = "\"title\":\"t\",\"content\":\"c\",";
+        for (String said : List.of(acl, attributes)) {
+            assertBusy(send(server.headers(), "PATCH", FAQ, "{" + said + "}"));
+        }
+        assertBusy(send(server.headers(), "PUT", FAQ, "{" + text + acl + "}"));
+        assertBusy(send(server.headers(), "PUT", FAQ, "{" + text + "\"acl\":[\"public\"]," + attributes + "}"));
         assertThat(ANSWERS.calls).isEmpty();
         assertThat(TestApi.RETRIEVAL.calls).isEmpty();
+        assertThat(TestApi.DOCUMENTS.calls).isEmpty();
+        TestApi.DOCUMENTS.push(owner, "default", "faq", new Documents.Content("t", "c", null, null, DataClass.PUBLIC, List.of("public"),
+                Map.of("note", "n".repeat(4 * KIB))));
+        assertBusy(get(server, FAQ));
 
         for (Map.Entry<String, String> body : bodies.entrySet()) {
             assertThat(post(server.headers(), body.getKey(), body.getValue().formatted("[\"staff\"]")).statusCode()).as(body.getKey())
                     .isBetween(200, 201);
         }
+        assertThat(post(server.headers(), "/v1/retrieve", filtered.formatted("[\"jp\"]")).statusCode()).isEqualTo(200);
+        assertThat(send(server.headers(), "PUT", FAQ, "{" + text + "\"acl\":[\"public\"]}").statusCode()).isBetween(200, 202);
+        assertThat(send(server.headers(), "PATCH", FAQ, "{\"acl\":[\"group:staff\"]}").statusCode()).isEqualTo(200);
     }
 
     private static HttpResponse<String> post(List<String> headers, String path, String body) throws Exception {
+        return send(headers, "POST", path, body);
+    }
+
+    private static HttpResponse<String> send(List<String> headers, String method, String path, String body) throws Exception {
         return HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + TestApi.port(context) + path))
                 .headers(headers.toArray(String[]::new)).header("Content-Type", "application/json").timeout(Duration.ofSeconds(20))
-                .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+                .method(method, HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
     }
 
     /** A question in the reader's conversation, whose answer comes as a stream. */
@@ -349,16 +378,22 @@ class UnreadMessagesTest {
         }
     }
 
-    /** The passages of a search take room with their titles and addresses, which may be longer than their texts (point 146). */
+    /**
+     * The passages of a search take room with their titles and addresses, which may be longer than their texts (point 146), and
+     * with the attributes of their documents, which may be much longer (point 162).
+     */
     @Test
     void thePassagesOfASearchTakeRoomToo() throws Exception {
         Reader server = server("a");
         String title = "t".repeat(300);
         String url = "https://shop.example/" + "p".repeat(2_000);
+        Map<String, Object> attributes = new HashMap<>(Map.of("year", 2026, "open", true));
+        IntStream.range(0, 14).forEach(number -> attributes.put(String.format("%064d", number), "v".repeat(512)));
         TestApi.RETRIEVAL.passages = Collections.nCopies(50,
-                new Retrieval.Passage("default", "faq", title, url, null, 1, "short", DataClass.PUBLIC));
+                new Retrieval.Passage("default", "faq", title, url, null, attributes, 1, "short", DataClass.PUBLIC));
         try {
-            long held = 50 * (MESSAGE + 2 * (title.length() + "short".length()) + 4 * url.length()) - FREE;
+            long said = 16 * 2 * 64 + 2 * ("year2026".length() + "opentrue".length() + 14 * (64 + 512));
+            long held = 50 * (MESSAGE + 2 * (title.length() + "short".length()) + 4 * url.length() + said) - FREE;
             for (int i = 0; i < 3; i++) {
                 sendAndReadNothing(context, server, "POST /v1/retrieve", "{\"query\":\"q\",\"limit\":50}");
             }

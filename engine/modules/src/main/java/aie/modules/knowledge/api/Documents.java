@@ -2,9 +2,13 @@ package aie.modules.knowledge.api;
 
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.trust.api.DataClass;
+import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.regex.Pattern;
 
 /**
@@ -29,6 +33,10 @@ public interface Documents {
     /** What an acl may hold (ADR-0007, rule 1). IDs are compared as they are, so they may hold anything, spaces too. */
     Pattern READER = Pattern.compile("public|(user|group):[\\s\\S]{1,255}");
     int MAX_READERS = 100;
+    /** How many attributes a document has at most, and how many characters a name and a string among them (ADR-0007, rule 6). */
+    int MAX_ATTRIBUTES = 16;
+    int MAX_ATTRIBUTE_NAME = 64;
+    int MAX_ATTRIBUTE_TEXT = 512;
 
     /** How many pieces the documents of one application have at most (ADR-0006), as a search looks at every one of them. */
     int MAX_PIECES = 10_000;
@@ -68,11 +76,15 @@ public interface Documents {
      * @param dataClass which models may read it (blueprint 7.3), or null for the application's default
      * @param acl who may see it: 1 to {@link #MAX_READERS} of what {@link #READER} allows, any of whom is let in. It is kept
      *     in one order and without repeats, so that the same list in another order is the same push.
+     * @param attributes what the host says of it in its own terms, by which a {@link Filter} finds it: at most
+     *     {@link #MAX_ATTRIBUTES}, each a String, a BigDecimal or a Boolean
      */
-    record Content(String title, String text, String url, String locale, DataClass dataClass, List<String> acl) {
+    record Content(String title, String text, String url, String locale, DataClass dataClass, List<String> acl,
+            Map<String, Object> attributes) {
 
         public Content {
             acl = inOneOrder(acl);
+            attributes = inOneForm(attributes);
         }
     }
 
@@ -80,16 +92,30 @@ public interface Documents {
      * What a host changes of a document. What is null stays as it is.
      *
      * @param acl as in {@link Content}
+     * @param attributes as in {@link Content}, in place of all that were there
      */
-    record Change(String url, String locale, DataClass dataClass, List<String> acl) {
+    record Change(String url, String locale, DataClass dataClass, List<String> acl, Map<String, Object> attributes) {
 
         public Change {
             acl = acl == null ? null : inOneOrder(acl);
+            attributes = attributes == null ? null : inOneForm(attributes);
         }
     }
 
     private static List<String> inOneOrder(List<String> acl) {
         return acl.stream().distinct().sorted().toList();
+    }
+
+    /** Sorted by name, and with every number written one way, so that attributes that say the same are equal. */
+    private static Map<String, Object> inOneForm(Map<String, Object> attributes) {
+        Map<String, Object> sorted = new TreeMap<>(attributes);
+        sorted.replaceAll((name, value) -> value instanceof BigDecimal number ? inOneForm(number) : value);
+        return Collections.unmodifiableMap(sorted);
+    }
+
+    private static BigDecimal inOneForm(BigDecimal number) {
+        BigDecimal shortest = number.stripTrailingZeros();
+        return shortest.scale() < 0 ? shortest.setScale(0) : shortest;
     }
 
     sealed interface Pushed {
@@ -124,7 +150,12 @@ public interface Documents {
      * @param updatedAt when the latest version was pushed, or what the host says of it was changed after that
      */
     record Document(String knowledgeBase, String externalId, String title, String url, String locale, DataClass dataClass,
-            List<String> acl, int version, Integer searchableVersion, String jobId, Instant createdAt, Instant updatedAt) {
+            List<String> acl, Map<String, Object> attributes, int version, Integer searchableVersion, String jobId, Instant createdAt,
+            Instant updatedAt) {
+
+        public Document {
+            attributes = inOneForm(attributes);
+        }
 
         /** Whether searches find what was pushed last. */
         public boolean isSearchable() {

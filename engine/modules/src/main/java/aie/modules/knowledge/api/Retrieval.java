@@ -4,6 +4,7 @@ import aie.core.gateway.api.Gateway;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.trust.api.DataClass;
 import java.util.List;
+import java.util.Map;
 
 /** Finds what the documents of an application say on a question (blueprint 11.2). */
 public interface Retrieval {
@@ -24,14 +25,16 @@ public interface Retrieval {
      * @param externalUserId the host's ID of the user it asks for, who it says is that user, or null for nobody it knows, who
      *     sees what is for everyone
      * @param groups the host's IDs of the groups that this user is in now
+     * @param filter which documents by their attributes, or null for all
      * @param limit how many at most, 1 to {@link #MAX_PASSAGES}
      */
-    Result find(Owner caller, List<String> knowledgeBases, String externalUserId, List<String> groups, String question, int limit);
+    Result find(Owner caller, List<String> knowledgeBases, String externalUserId, List<String> groups, Filter filter, String question,
+            int limit);
 
     /**
-     * As {@link #find(Owner, List, String, List, String, int)}, for a question that a model is to answer. The gateway's input check
-     * has let it through, so it is not checked again (blueprint 9.1). Nobody is there to be told of a knowledge base that is
-     * gone, so it counts as one without documents (ADR-0007).
+     * As {@link #find(Owner, List, String, List, Filter, String, int)}, for a question that a model is to answer. The gateway's
+     * input check has let it through, so it is not checked again (blueprint 9.1). Nobody is there to be told of a knowledge
+     * base that is gone, so it counts as one without documents (ADR-0007).
      *
      * <p>A question such as "how much is the large one?" says little without what was said before it (point 153). So it is
      * searched for twice, by itself and behind that, and what either finds counts the same. By itself it still finds what it
@@ -70,10 +73,12 @@ public interface Retrieval {
      * @param knowledgeBase the host's ID of the one that the document is in
      * @param url where people read the document, or null
      * @param locale the document's language, or null
+     * @param attributes the document's, as in {@link Documents.Document}, or none where a model is to answer, as it is not
+     *     told them
      * @param version the document's version that it is from
      * @param dataClass the class the host gave the document
      */
-    record Passage(String knowledgeBase, String externalId, String title, String url, String locale, int version, String text,
-            DataClass dataClass) {
+    record Passage(String knowledgeBase, String externalId, String title, String url, String locale, Map<String, Object> attributes,
+            int version, String text, DataClass dataClass) {
     }
 }

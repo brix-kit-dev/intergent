@@ -8,13 +8,16 @@ import aie.core.tenancy.api.Applications;
 import aie.core.tenancy.api.EndUsers;
 import aie.core.trust.api.DataClass;
 import aie.modules.knowledge.api.Documents;
+import aie.modules.knowledge.api.Filter;
 import aie.modules.knowledge.api.KnowledgeBases;
 import aie.modules.knowledge.api.Retrieval;
 import aie.ports.DatabaseException;
 import aie.ports.DatabasePort;
+import aie.ports.DocumentFilter;
 import aie.ports.Row;
 import aie.ports.SearchPort;
 import aie.ports.SearchPort.Hit;
+import aie.ports.SearchScope;
 import aie.ports.VectorStorePort;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -53,7 +56,8 @@ public final class IndexRetrieval implements Retrieval {
             FROM (VALUES %s) AS hit (place, document_id, version, position)
             CROSS JOIN LATERAL (
                 SELECT d.application_id, d.knowledge_base_id, b.external_id AS knowledge_base, d.external_id, v.title, v.url, v.locale,
-                    v.version, v.data_class, c.content
+                    v.version, v.data_class, c.content,
+                    %s
                 FROM knowledge_documents d
                 JOIN knowledge_bases b
                     ON b.tenant_id = d.tenant_id AND b.knowledge_base_id = d.knowledge_base_id AND b.removed_at IS NULL
@@ -123,21 +127,28 @@ public final class IndexRetrieval implements Retrieval {
     }
 
     @Override
-    public Result find(Owner caller, List<String> knowledgeBases, String externalUserId, List<String> groups, String question, int limit) {
+    public Result find(Owner caller, List<String> knowledgeBases, String externalUserId, List<String> groups, Filter filter,
+            String question, int limit) {
         List<String> readers = readers(Optional.ofNullable(externalUserId), groups);
         List<Base> there = bases(caller, knowledgeBases, readers);
         // An application has the default one from the start, even while it has no row.
         Optional<String> missing = knowledgeBases.stream().filter(named -> !named.equals(KnowledgeBases.DEFAULT)
                 && there.stream().noneMatch(base -> base.externalId().equals(named))).findFirst();
         return missing.isPresent() ? new Result.NoKnowledgeBase(missing.get())
-                : new Result.Found(find(caller, there, readers, question, "", null, null, limit));
+                : new Result.Found(find(caller, there, readers, filter == null ? null : filter(filter), question, "", null, null, limit));
     }
 
     @Override
     public List<Passage> find(Owner caller, List<String> knowledgeBases, String endUserId, List<String> groups, Gateway.Checked question,
             String before, DataClass dataClass, int limit) {
         List<String> readers = readers(endUsers.externalId(caller, endUserId), groups);
-        return find(caller, bases(caller, knowledgeBases, readers), readers, question.text(), before, question, dataClass, limit);
+        return find(caller, bases(caller, knowledgeBases, readers), readers, null, question.text(), before, question, dataClass, limit)
+                .stream().map(IndexRetrieval::withoutAttributes).toList();
+    }
+
+    private static Passage withoutAttributes(Passage passage) {
+        return new Passage(passage.knowledgeBase(), passage.externalId(), passage.title(), passage.url(), passage.locale(), Map.of(),
+                passage.version(), passage.text(), passage.dataClass());
     }
 
     /**
@@ -155,6 +166,26 @@ public final class IndexRetrieval implements Retrieval {
         return readers;
     }
 
+    /** As the indexes take it. */
+    private static DocumentFilter filter(Filter filter) {
+        return switch (filter) {
+            case Filter.All all -> new DocumentFilter.All(all.filters().stream().map(IndexRetrieval::filter).toList());
+            case Filter.Any any -> new DocumentFilter.Any(any.filters().stream().map(IndexRetrieval::filter).toList());
+            case Filter.Compared compared -> switch (compared.comparison()) {
+                case EQ, IN -> new DocumentFilter.In(compared.attribute(), compared.values());
+                case NE, NIN -> new DocumentFilter.NotIn(compared.attribute(), compared.values());
+                case GT -> ordered(compared, DocumentFilter.Order.AFTER);
+                case GTE -> ordered(compared, DocumentFilter.Order.AFTER_OR_SAME);
+                case LT -> ordered(compared, DocumentFilter.Order.BEFORE);
+                case LTE -> ordered(compared, DocumentFilter.Order.BEFORE_OR_SAME);
+            };
+        };
+    }
+
+    private static DocumentFilter ordered(Filter.Compared compared, DocumentFilter.Order order) {
+        return new DocumentFilter.Ordered(compared.attribute(), order, compared.values().getFirst());
+    }
+
     private List<Base> bases(Owner caller, List<String> named, List<String> readers) {
         return database.inTenantTx(caller.tenantId(), tx -> tx.query(BASES, row -> new Base(row.string("external_id"),
                 row.string("knowledge_base_id"), row.flag("has_any")), readers, dataClasses, caller.tenantId(),
@@ -165,8 +196,8 @@ public final class IndexRetrieval implements Retrieval {
      * @param checked the gateway's receipt for the question, or null for one that nobody has checked
      * @param asked the class of the question, or null for the application's default
      */
-    private List<Passage> find(Owner caller, List<Base> bases, List<String> readers, String text, String before,
-            Gateway.Checked checked, DataClass asked, int limit) {
+    private List<Passage> find(Owner caller, List<Base> bases, List<String> readers, DocumentFilter filter, String text,
+            String before, Gateway.Checked checked, DataClass asked, int limit) {
         // Many have nothing to see, as in an application without documents, and their questions need no model.
         if (bases.stream().noneMatch(Base::hasAny)) {
             return List.of();
@@ -180,13 +211,13 @@ public final class IndexRetrieval implements Retrieval {
         List<Base> there = bases;
         for (int tries = 1; ; tries++) {
             List<String> searched = there.stream().filter(Base::hasAny).map(Base::id).toList();
-            List<List<Hit>> byWords = question.texts().stream().map(words -> index.find(caller.tenantId(), new SearchPort.Question(
-                    caller.applicationId(), searched, words, readers, dataClasses, Math.max(limit, CANDIDATES)))).toList();
+            SearchScope scope = new SearchScope(caller.applicationId(), searched, readers, dataClasses, filter);
+            List<List<Hit>> byWords = question.texts().stream().map(words -> index.find(caller.tenantId(),
+                    new SearchPort.Question(scope, words, Math.max(limit, CANDIDATES)))).toList();
             List<List<Hit>> byMeaning = List.of();
             try {
-                byMeaning = meanings.stream().map(meaning -> vectors.find(caller.tenantId(), new VectorStorePort.Question(
-                        caller.applicationId(), searched, embeddings.orElseThrow().space(), meaning, readers, dataClasses,
-                        Math.max(limit, CANDIDATES)))).toList();
+                byMeaning = meanings.stream().map(meaning -> vectors.find(caller.tenantId(), new VectorStorePort.Question(scope,
+                        embeddings.orElseThrow().space(), meaning, Math.max(limit, CANDIDATES)))).toList();
             } catch (DatabaseException e) {
                 LOG.warn("The vectors of {} could not be searched, so the words count alone: {}", caller.applicationId(), e.toString());
                 meanings = List.of();
@@ -233,7 +264,8 @@ public final class IndexRetrieval implements Retrieval {
         }
         values.addAll(List.of(caller.tenantId(), caller.applicationId(), bases, caller.tenantId(), readers, dataClasses));
         return database.inTenantTx(caller.tenantId(), tx -> tx.query(
-                READ.formatted(String.join(", ", Collections.nCopies(hits.size(), HIT))), IndexRetrieval::passage, values.toArray()));
+                READ.formatted(String.join(", ", Collections.nCopies(hits.size(), HIT)), Attributes.COLUMNS), IndexRetrieval::passage,
+                values.toArray()));
     }
 
     /**
@@ -247,7 +279,7 @@ public final class IndexRetrieval implements Retrieval {
 
     private static Passage passage(Row row) {
         return new Passage(row.string("knowledge_base"), row.string("external_id"), row.string("title"), row.string("url"),
-                row.string("locale"), Math.toIntExact(row.number("version")), row.string("content"),
+                row.string("locale"), Attributes.of(row), Math.toIntExact(row.number("version")), row.string("content"),
                 DataClass.fromWireName(row.string("data_class")).orElseThrow());
     }
 }

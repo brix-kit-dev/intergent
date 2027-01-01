@@ -36,6 +36,7 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
@@ -101,7 +102,7 @@ class KnowledgeBasesTest {
     }
 
     private static Content content(String text) {
-        return new Content("Title", text, null, null, null, List.of(Documents.PUBLIC));
+        return new Content("Title", text, null, null, null, List.of(Documents.PUBLIC), Map.of());
     }
 
     /** Pushes a document and takes it in. */

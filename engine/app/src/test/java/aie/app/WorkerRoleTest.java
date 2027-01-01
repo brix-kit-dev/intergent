@@ -27,6 +27,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -207,7 +208,7 @@ class WorkerRoleTest {
             assertThat(pieces).isGreaterThan(1);
             for (int i = 0; i < 20; i++) {
                 documents.push(caller, KnowledgeBases.DEFAULT, "faq-" + i, new Documents.Content("営業時間", text, null, "ja", null,
-                        List.of(Documents.PUBLIC)));
+                        List.of(Documents.PUBLIC), Map.of()));
             }
 
             await().atMost(SOON).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE, """

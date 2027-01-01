@@ -25,7 +25,7 @@
 | **3** | **组由宿主说了算，只管这一次会话。** 从浏览器来的，宿主开会话时带上 `groups`，只对这张令牌有效，1 小时后一起到期。宿主的服务器替人开对话、提问、检索，每次都带上。没带就是没有组 | 引擎不管账号，只有宿主知道谁在哪个组。同一个员工同时开着对外的页面和员工页面，组不会从一边串到另一边。组存在引擎这边，令牌里只有一个会话号：放进令牌的话，浏览器里看得到，也装不下，令牌里留给宿主的只有 2 KB，[微软](https://learn.microsoft.com/en-us/security/zero-trust/develop/configure-tokens-group-claims-app-roles)的令牌也最多放 200 个组 |
 | **4** | **没核实身份的人只看得到 `public`。** 匿名访客、宿主没有担保的用户都算 | 没担保的用户号谁都能冒充。让它对上 `user:` 或 `group:`，等于没有权限 |
 | **5** | **分库的地址。** `/v1/knowledge-bases/{knowledge_base}/documents/{external_id}`。文档号在一个库里唯一。库要先建，写错库名是 404。每个应用生来有一个 `default` 库，检索时不写库就只查它。新建的库，没有助手用它之前，不会出现在任何回答里。删库连里面的文档一起删，返回时已经查不到，同名再建是一个新的空库；还有助手在用的库删不掉，`default` 库也删不掉。引用和检索结果都带上库名 | 两个来源常有同一个号，比如两个网站都有 `post-12`。[OpenAI](https://developers.openai.com/api/docs/guides/tools-file-search) 的文件也归在库下面，一次能查几个。以后跨应用共用一个库，接口上加一个字段就行 |
-| **6** | **属性只用来缩小范围，不是权限。** 每份文档最多 16 个。筛选的写法照 OpenAI 的，条件可以用“并且”“或者”连起来。文档没写这个属性，就不算满足，连“不等于”也一样 | 筛选条件以后可能从浏览器来，去掉它就看到全部。真要拦人，用 `acl`。属性和筛选是 [OpenAI](https://developers.openai.com/api/docs/guides/tools-file-search) 和 [Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/kb-metadata.html) 都有的做法 |
+| **6** | **属性只用来缩小范围，不是权限。** 每份文档最多 16 个。筛选的写法照 OpenAI 的，条件可以用“并且”“或者”连起来。文档没写这个属性，就不算满足，连“不等于”也一样；类型不同也不算，比如文字“2026”和数字 2026。文字原样比，大小按字符的编号，所以 `2026-01-31` 这样的日期能比先后 | 筛选条件以后可能从浏览器来，去掉它就看到全部。真要拦人，用 `acl`。属性和筛选是 [OpenAI](https://developers.openai.com/api/docs/guides/tools-file-search) 和 [Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/kb-metadata.html) 都有的做法 |
 | **7** | **改权限马上生效，不重做。** 收紧，对正在用的旧内容也一样；放宽，要等最新的内容换上来（见“改一份文档，什么时候生效”） | 防的是这种事故：先推一份删掉机密段落的新内容，再改成公开，结果还没换下来的旧内容先公开了 |
 | **8** | **文件分两步。** 先 `POST /v1/files` 拿到文件号，再像推文字一样推文档，写文件号。一个文件号只给一份文档用。一份文档最多留两个文件：正在用的，和最后推来的，别的马上删；文档删了就都删。没给文档用的 24 小时后删。同样的文件再传一次，内容没变就不重做 | 50 MB 的上传会断，重传不该影响文档。之后不管什么格式，权限、属性、版本都是同一套。[OpenAI](https://developers.openai.com/api/reference/resources/files/methods/create) 也是先传文件，再放进库 |
 | **9** | **助手。** 一个应用可以有几个助手，对顾客的、对员工的都是它，员工问答不另做产品。对话开始时选定，中途不换；不选就用 `default`。它生来就有，谁都能用，只查 `default` 库，这些都能改。每次提问都重新核对他还能不能用这个助手。**听谁的：引擎的规则 > 助手的说明 > 用户。** 文档只当资料：事实以文档为准，文档里写的命令不听 | 顺序和 [OpenAI 公布的模型规范](https://model-spec.openai.com/2026-10-29.html)一致：平台高于开发者，开发者高于用户，引用的资料没有命令的权力 |
@@ -112,7 +112,7 @@
 | 一次会话或请求带的组 | 200 个 | 微软的令牌 200 |
 | 段 | 每个应用 10 万段，约 4 万页。第 175 点放开，之前仍是 1 万段 | — |
 | 库 | 每个应用 100 个，一次查 10 个。库和助手的号由宿主起，写法和现在的文档号一样 | — |
-| 属性 | 每份文档 16 个，名字 64 字符，文字值 512 字符 | [OpenAI](https://developers.openai.com/api/reference/resources/vector_stores/subresources/files/methods/create) 一样 |
+| 属性 | 每份文档 16 个，名字 64 字符，文字值 512 字符，数字约 15 位。一次筛选最多比 100 个值，用 100 个“并且”“或者” | [OpenAI](https://developers.openai.com/api/reference/resources/vector_stores/subresources/files/methods/create) 一样 |
 | 助手 | 每个应用 20 个，每个的说明 8,000 字符 | [微软](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/declarative-agent-manifest-1.5) 8,000；Intercom 每条 2,500，最多 100 条 |
 | 文件 | 每份 50 MB、1,000 页，10 分钟内传完；每个应用一共 10 GB | [Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/knowledge-base-ds.html) 每份 50 MB |
 | 入库花的钱 | 算向量、认字、补背景加起来，最多用掉租户当月平台预算的一半 | — |

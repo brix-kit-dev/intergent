@@ -2,6 +2,7 @@ package aie.adapters.storepg;
 
 import aie.ports.DatabasePort;
 import aie.ports.SearchPort.Hit;
+import aie.ports.SearchScope;
 import aie.ports.VectorStorePort;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -33,7 +34,7 @@ public final class PgVectors implements VectorStorePort {
             WHERE tenant_id = ? AND application_id = ? AND space = ?
                 AND %s
             ORDER BY embedding OPERATOR(extensions.<=>) (SELECT ?::extensions.halfvec), document_id, version, position LIMIT ?
-            """.formatted(PgSearch.SEEN);
+            """;
 
     private final PgDatabase database;
 
@@ -65,10 +66,12 @@ public final class PgVectors implements VectorStorePort {
 
     @Override
     public List<Hit> find(String tenantId, Question question) {
-        return database.inSearchTx(tenantId, tx -> tx.query(FIND,
-                row -> new Hit(row.string("document_id"), row.number("version"), row.number("position")), tenantId,
-                question.applicationId(), question.space(), tenantId, question.applicationId(), question.knowledgeBases(),
-                question.readers(), question.dataClasses(), text(question.vector()), question.limit()));
+        SearchScope scope = question.scope();
+        List<Object> arguments = new ArrayList<>(List.of(tenantId, scope.applicationId(), question.space()));
+        arguments.addAll(Narrowing.arguments(tenantId, scope));
+        arguments.addAll(List.of(text(question.vector()), question.limit()));
+        return database.inSearchTx(tenantId, tx -> tx.query(FIND.formatted(Narrowing.condition(scope)),
+                row -> new Hit(row.string("document_id"), row.number("version"), row.number("position")), arguments.toArray()));
     }
 
     /** As pgvector reads it. */

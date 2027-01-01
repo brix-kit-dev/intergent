@@ -984,11 +984,12 @@ paths:
 
         Send the whole document each time, as a push replaces all that was said of it: one without `data_class` is of the
         application's default again. The engine numbers its versions and takes each in with a job: until that has
-        `succeeded`, searches find the version before, for those whom its own `acl` lets in and each that was sent since.
-        When `title` and `content` are the same as before, nothing is taken in again, unless the last job did not succeed,
-        and the rest takes effect at once; only `url` and `locale` wait for a version that is still to come. patchDocument
-        sends the rest alone. When a newer version arrives before a job is done, that job ends as `canceled`. The push that
-        reaches the engine last wins, so wait for the answer to one before you push the same document again.
+        `succeeded`, searches find the version before, for those whom its own `acl` lets in and each that was sent since, and
+        by the `attributes` that it had. When `title` and `content` are the same as before, nothing is taken in again, unless
+        the last job did not succeed, and the rest takes effect at once; only `attributes`, `url` and `locale` wait for a
+        version that is still to come. patchDocument sends the rest alone. When a newer version arrives before a job is done,
+        that job ends as `canceled`. The push that reaches the engine last wins, so wait for the answer to one before you push
+        the same document again.
 
         A new document of a class above what the models that answer may read is `no_eligible_model`, and nothing is kept. One
         that is there already is kept, and is in no answer from then on. A document that is too much for the application is
@@ -1041,8 +1042,9 @@ paths:
       description: |
         What the body holds takes effect at once, for each answer that starts after this one. No job takes the document in
         again, so `version` and `job_id` stay the same. What the body leaves out stays as it was, and a field that is `null`
-        counts as left out. To take `url` or `locale` away, push the document again without it. The next push of the whole
-        document replaces what you change here, so change it in your own system as well.
+        counts as left out; `acl` and `attributes` take the place of all that they had. To take `url` or `locale` away, push
+        the document again without it. The next push of the whole document replaces what you change here, so change it in your
+        own system as well.
 
         While the version that was pushed last is still to come, searches find the one before, and of that one a change only
         ever takes away: whoever is to see it must be let in by its own `acl`, by the newer version's, and by each that was
@@ -1148,7 +1150,7 @@ paths:
         Returns the passages that fit the question best, as an answer to the user whom `external_user_id` names would draw on
         them: of documents whose `acl` lets this user in, or everyone when it names nobody, and of data that a model which
         answers may read. It goes through the documents of the knowledge bases that it names, or of `default` alone. One that
-        is not there is `not_found`, and `detail` names it.
+        is not there is `not_found`, and `detail` names it. With a `filter`, it goes through those alone whose attributes fit.
 
         It searches by what the question means and by its words. What comes closest in meaning is among the passages, however
         little it has to do with the question, so a passage is no sign that the documents hold an answer. When the meaning cannot
@@ -2320,6 +2322,8 @@ components:
           allOf:
             - $ref: "#/components/schemas/Acl"
           description: Who may see the document. There is no default, so that nothing becomes public because somebody forgot this field.
+        attributes:
+          $ref: "#/components/schemas/Attributes"
 
     PatchDocumentRequest:
       type: object
@@ -2336,6 +2340,8 @@ components:
           enum: [public, internal, personal, sensitive]
         acl:
           $ref: "#/components/schemas/Acl"
+        attributes:
+          $ref: "#/components/schemas/Attributes"
 
     DocumentUrl:
       type: string
@@ -2357,10 +2363,78 @@ components:
         maxLength: 261
         pattern: "^(public|(user|group):[\\s\\S]{1,255})$"
 
+    Attributes:
+      type: object
+      description: |
+        What you say of a document in your own terms, such as its year or its region, each a string, a number, or true or
+        false. A search can be narrowed by them: see Filter. They keep nobody from seeing a document, as only its `acl` does.
+
+        Those that are sent take the place of all that were there, so an empty object takes them all away.
+      maxProperties: 16
+      propertyNames:
+        minLength: 1
+        maxLength: 64
+      additionalProperties:
+        $ref: "#/components/schemas/AttributeValue"
+    AttributeValue:
+      type: [string, number, boolean]
+      description: |
+        A number has the precision of a double, which is some 15 digits, so send a longer identifier as a string.
+      maxLength: 512
+    KeptAttributes:
+      type: object
+      description: |
+        What you say of the document, as in Attributes. A later version of the engine may take values of other types too, such as
+        lists, and return them here, so pass over a value of a type that you do not know.
+      additionalProperties: true
+    Filter:
+      type: object
+      description: |
+        Which documents a search goes through, by their attributes.
+
+        - `eq`, `ne`, `gt`, `gte`, `lt` and `lte` compare the attribute that `key` names with `value`.
+        - `in` is for one that is among the values that `value` lists, and `nin` for one that is not.
+        - `and` is for documents that fit all of `filters`, and `or` for those that fit one of them. These may be `and` and
+          `or` themselves.
+
+        A document without the attribute does not fit, and nor does one where it is of another type than what it is compared
+        with. That is so for `ne` and `nin` too. Strings are compared exactly, and by the code points of their characters, so
+        that dates such as `2026-01-31` come in their order. True and false are only the same or not.
+
+        All of a filter compares with at most 100 values, each of a list counted, and has at most 100 `and` and `or`.
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [eq, ne, gt, gte, lt, lte, in, nin, and, or]
+        key:
+          type: string
+          description: The name of an attribute. All types but `and` and `or` need it, and these do not take it.
+          minLength: 1
+          maxLength: 64
+        value:
+          $ref: "#/components/schemas/FilterValue"
+        filters:
+          type: array
+          description: What `and` and `or` join. They need it, and no other type takes it.
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/Filter"
+    FilterValue:
+      description: |
+        For `in` and `nin` a list of strings or a list of numbers, and for every other type a single value. `and` and `or` do not
+        take it, and all others need it.
+      oneOf:
+        - $ref: "#/components/schemas/AttributeValue"
+        - type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/AttributeValue"
+
     Document:
       type: object
       description: A document as it was pushed last, with what was changed of it since.
-      required: [knowledge_base, external_id, title, data_class, acl, version, searchable_version, job_id, created_at, updated_at]
+      required: [knowledge_base, external_id, title, data_class, acl, attributes, version, searchable_version, job_id, created_at, updated_at]
       properties:
         knowledge_base:
           $ref: "#/components/schemas/ExternalKnowledgeBaseId"
@@ -2380,6 +2454,8 @@ components:
           type: array
           items:
             type: string
+        attributes:
+          $ref: "#/components/schemas/KeptAttributes"
         version:
           type: integer
           description: Counts what was pushed under this identifier, from 1, and from 1 again once the document was removed.
@@ -2427,6 +2503,8 @@ components:
           description: |
             The host's groups that this user is in now, for the documents whose `acl` names one of them. They need
             `external_user_id`, and are for this search alone.
+        filter:
+          $ref: "#/components/schemas/Filter"
         limit:
           type: integer
           description: How many passages to return at most.
@@ -2446,7 +2524,7 @@ components:
     Passage:
       type: object
       description: A piece of a document, and where it is from.
-      required: [knowledge_base, external_id, title, version, content]
+      required: [knowledge_base, external_id, title, attributes, version, content]
       properties:
         knowledge_base:
           $ref: "#/components/schemas/ExternalKnowledgeBaseId"
@@ -2459,6 +2537,8 @@ components:
           format: uri
         locale:
           $ref: "#/components/schemas/Locale"
+        attributes:
+          $ref: "#/components/schemas/KeptAttributes"
         version:
           type: integer
           description: The version of the document that it is from.

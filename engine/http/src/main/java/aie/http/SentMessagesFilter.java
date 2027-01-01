@@ -9,6 +9,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
+import java.util.stream.Stream;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpHeaders;
@@ -25,13 +26,14 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * fill the memory, and an instance whose memory is full answers no one.
  *
  * <p>A request takes room for the messages it has read, one or a page, as soon as it has read them, before it waits for
- * anything else; one that asks a question for the question and the user's groups, which it holds while its answer is written
- * and sent; one that pushes a document for its text, which it holds while the database, slow as it may be, takes it (point
- * 144); one that starts a session for the user's groups; and one that searches for the question and the groups, and then for
- * the passages it found (point 146). It holds the room until it ends, however it ends. What it takes is what the messages take
- * in memory, past the first {@link #FREE} bytes: their texts, and {@link #MESSAGE} for each message read. One that finds no
- * room is refused at once, with 429 and Retry-After, before anything is asked, kept or sent. {@link Room} says whose room it
- * takes: half is for servers and half for visitors, with a share for each tenant's.
+ * anything else; one that asks a question for the question and the user's groups, which it holds while its answer is
+ * written and sent; one that pushes, changes or reads a document for its text and what is said of it, which it holds while
+ * the database, slow as it may be, takes it (point 144); one that starts a session for the user's groups; and one that
+ * searches for the question, the groups and the filter, and then for the passages it found (point 146). It holds the room
+ * until it ends, however it ends. What it takes is what the messages take in memory, past the first {@link #FREE} bytes:
+ * their texts, and {@link #MESSAGE} for each message read. One that finds no room is refused at once, with 429 and
+ * Retry-After, before anything is asked, kept or sent. {@link Room} says whose room it takes: half is for servers and half
+ * for visitors, with a share for each tenant's.
  *
  * <p>What else a request sends is small, and bounded by the connections ({@link TomcatConnections}): one answer of a model,
  * whose length its route limits ({@code max_tokens}), for a question, a cancel or a retry, or a batch of an answer's events
@@ -61,6 +63,8 @@ class SentMessagesFilter extends OncePerRequestFilter {
     static final int MESSAGE = 1536;
     /** What a citation takes besides its texts, measured at some 500 bytes (point 152). */
     private static final int CITATION = 512;
+    /** What each of many texts takes besides its characters: the objects that Java keeps it in, and its place among the others. */
+    private static final int TEXT = 64;
     /** A client that reads has its page within a second or so. */
     static final Duration RETRY_AFTER = Duration.ofSeconds(1);
 
@@ -113,13 +117,14 @@ class SentMessagesFilter extends OncePerRequestFilter {
     }
 
     /**
-     * Takes room for the question the request asks and the groups of whoever asks it, until it ends. These may take more: 200
-     * of them, each of 255 characters, take 200 KiB (point 160).
+     * Takes room for the question that the request asks, or the document that it pushes, and for the texts that come with it,
+     * until it ends. These may take more: 200 groups, each of 255 characters, take up to 200 KiB (point 160), and so do the
+     * 100 values of a filter (point 162). A part of it that is no text, such as a number, counts as a short one.
      *
      * @throws ErrorResponseException with 429 and Retry-After, when its share has none
      */
-    void hold(HttpServletRequest request, String question, List<String> groups) {
-        hold(request, bytes(question) + groups.stream().mapToLong(SentMessagesFilter::bytes).sum());
+    void hold(HttpServletRequest request, String text, List<String> others) {
+        hold(request, bytes(text) + bytes(others.stream()));
     }
 
     /**
@@ -131,10 +136,18 @@ class SentMessagesFilter extends OncePerRequestFilter {
         hold(request, passages.stream().mapToLong(SentMessagesFilter::bytes).sum());
     }
 
-    /** A passage takes as much as a message besides its text, its two IDs included, and its title and address may be longer than that. */
+    /**
+     * A passage takes as much as a message besides its text, its two IDs included. Its title and address may be longer than
+     * that, and its document's attributes much longer, as each passage has them of its own.
+     */
     private static long bytes(Retrieval.Passage passage) {
         // The address is there twice: as it was read, and in the parts of a URI.
-        return MESSAGE + bytes(passage.text()) + bytes(passage.title()) + (passage.url() == null ? 0 : 2 * bytes(passage.url()));
+        return MESSAGE + bytes(passage.text()) + bytes(passage.title()) + (passage.url() == null ? 0 : 2 * bytes(passage.url()))
+                + bytes(AttributeRequests.texts(passage.attributes()));
+    }
+
+    private static long bytes(Stream<String> texts) {
+        return texts.mapToLong(text -> TEXT + bytes(text)).sum();
     }
 
     private static long bytes(Messages.Citation citation) {

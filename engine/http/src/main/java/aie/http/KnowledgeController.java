@@ -12,6 +12,7 @@ import aie.modules.knowledge.api.Documents.Change;
 import aie.modules.knowledge.api.Documents.Content;
 import aie.modules.knowledge.api.Documents.Document;
 import aie.modules.knowledge.api.Documents.Pushed;
+import aie.modules.knowledge.api.Filter;
 import aie.modules.knowledge.api.KnowledgeBases;
 import aie.modules.knowledge.api.PageReader;
 import aie.modules.knowledge.api.Retrieval;
@@ -21,7 +22,9 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -46,7 +49,7 @@ class KnowledgeController implements KnowledgeApi {
     private static final String READER_RULE = "each entry of acl must be public, or user: or group: followed by an ID of 1 to "
             + SessionRequests.MAX_EXTERNAL_ID + " characters";
 
-    private static final Change NOTHING = new Change(null, null, null, null);
+    private static final Change NOTHING = new Change(null, null, null, null, null);
 
     /** How many passages a search returns when it does not say. */
     private static final int PASSAGES = 10;
@@ -77,8 +80,9 @@ class KnowledgeController implements KnowledgeApi {
         String base = knowledgeBase(knowledgeBase);
         String id = externalId(externalId);
         Content content = new Content(title(body.getTitle()), text(body.getContent(), body.getFormat()), url(body.getUrl()),
-                SessionRequests.locale(body.getLocale()), dataClass(body.getDataClass()), acl(body.getAcl()));
-        sent.hold(request, content.text());
+                SessionRequests.locale(body.getLocale()), dataClass(body.getDataClass()), acl(body.getAcl()),
+                AttributeRequests.attributes(body.getAttributes()));
+        sent.hold(request, content.text(), texts(content.acl(), content.attributes()));
         return switch (documents.push(caller(), base, id, content)) {
             case Pushed.Taken taken -> ResponseEntity.status(taken.document().isSearchable() ? HttpStatus.OK : HttpStatus.ACCEPTED)
                     .body(shown(taken.document()));
@@ -100,10 +104,12 @@ class KnowledgeController implements KnowledgeApi {
         String base = knowledgeBase(knowledgeBase);
         String id = externalId(externalId);
         Change change = new Change(url(body.getUrl()), SessionRequests.locale(body.getLocale()), dataClass(body.getDataClass()),
-                body.getAcl() == null ? null : acl(body.getAcl()));
+                body.getAcl() == null ? null : acl(body.getAcl()),
+                body.getAttributes() == null ? null : AttributeRequests.attributes(body.getAttributes()));
         if (change.equals(NOTHING)) {
-            throw refused("the body must have at least one of acl, data_class, url and locale");
+            throw refused("the body must have at least one of acl, attributes, data_class, url and locale");
         }
+        sent.hold(request, "", texts(change.acl(), change.attributes()));
         return documents.change(caller(), base, id, change).map(document -> ResponseEntity.ok(shown(document)))
                 .orElseThrow(() -> notIn(base));
     }
@@ -112,8 +118,9 @@ class KnowledgeController implements KnowledgeApi {
     public ResponseEntity<aie.http.api.model.Document> getDocument(String knowledgeBase, String externalId,
             @Nullable String engineVersion, @Nullable String traceparent, @Nullable String onBehalfOf) {
         String base = knowledgeBase(knowledgeBase);
-        return documents.find(caller(), base, externalId(externalId)).map(document -> ResponseEntity.ok(shown(document)))
-                .orElseThrow(() -> notIn(base));
+        Document found = documents.find(caller(), base, externalId(externalId)).orElseThrow(() -> notIn(base));
+        sent.hold(request, "", texts(found.acl(), found.attributes()));
+        return ResponseEntity.ok(shown(found));
     }
 
     @Override
@@ -148,8 +155,10 @@ class KnowledgeController implements KnowledgeApi {
         if (user == null && !groups.isEmpty()) {
             throw refused("groups needs external_user_id, the user who is in them");
         }
-        sent.hold(request, query, groups);
-        return switch (retrieval.find(caller(), searched(body.getKnowledgeBases()), user, groups, withoutNul("query", query), limit)) {
+        Filter filter = AttributeRequests.filter(body.getFilter());
+        sent.hold(request, query, Stream.concat(groups.stream(), AttributeRequests.texts(filter)).toList());
+        return switch (retrieval.find(caller(), searched(body.getKnowledgeBases()), user, groups, filter, withoutNul("query", query),
+                limit)) {
             case Retrieval.Result.NoKnowledgeBase none -> throw new ResponseStatusException(HttpStatus.NOT_FOUND,
                     noKnowledgeBase(none.externalId()));
             case Retrieval.Result.Found found -> {
@@ -176,8 +185,8 @@ class KnowledgeController implements KnowledgeApi {
     }
 
     private static aie.http.api.model.Passage shown(Passage passage) {
-        return new aie.http.api.model.Passage(passage.knowledgeBase(), passage.externalId(), passage.title(), passage.version(),
-                passage.text())
+        return new aie.http.api.model.Passage(passage.knowledgeBase(), passage.externalId(), passage.title(), passage.attributes(),
+                passage.version(), passage.text())
                 .url(passage.url() == null ? null : URI.create(passage.url()))
                 .locale(passage.locale());
     }
@@ -188,9 +197,16 @@ class KnowledgeController implements KnowledgeApi {
                 HttpHeaders.EMPTY);
     }
 
+    /** What is said of a document beside its text, which may take some 80 KB. */
+    private static List<String> texts(@Nullable List<String> acl, @Nullable Map<String, Object> attributes) {
+        return Stream.concat(acl == null ? Stream.empty() : acl.stream(),
+                attributes == null ? Stream.empty() : AttributeRequests.texts(attributes)).toList();
+    }
+
     private static aie.http.api.model.Document shown(Document document) {
         return new aie.http.api.model.Document(document.knowledgeBase(), document.externalId(), document.title(),
-                document.dataClass().wireName(), document.acl(), document.version(), document.searchableVersion(), document.jobId(),
+                document.dataClass().wireName(), document.acl(), document.attributes(), document.version(), document.searchableVersion(),
+                document.jobId(),
                 document.createdAt().atOffset(ZoneOffset.UTC), document.updatedAt().atOffset(ZoneOffset.UTC))
                 .url(document.url() == null ? null : URI.create(document.url()))
                 .locale(document.locale());

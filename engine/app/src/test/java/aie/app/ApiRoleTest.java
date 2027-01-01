@@ -1920,6 +1920,36 @@ class ApiRoleTest {
         assertThat(shownToTheModel(unchecked, "{}")).as("the text of before is taken back at once").doesNotContain("hours for");
     }
 
+    /** Point 162 on the real api, beside a worker: a search goes through the documents alone whose attributes fit. */
+    @Test
+    void aSearchIsNarrowedByWhatTheHostSaysOfItsDocuments() throws Exception {
+        Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
+        String tenant = provisioning.createTenant("jp1", null);
+        String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "public")).key();
+        for (int year : List.of(2025, 2026)) {
+            HttpResponse<String> pushed = modelKeys("PUT", "/v1/knowledge-bases/default/documents/holidays-" + year, key, """
+                    {"title":"Holidays","content":"Holidays of %1$d.","acl":["public"],"attributes":{"year":%1$d,"region":"jp"}}""".formatted(year));
+            assertThat(pushed.statusCode()).as(pushed.body()).isEqualTo(202);
+            assertThat(pushed.body()).contains("\"attributes\":{\"region\":\"jp\",\"year\":" + year + "}");
+        }
+        try (ConfigurableApplicationContext worker = WorkerRole.start("--role=worker", address(), password(TestDatabase.APP_PASSWORD),
+                TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING)) {
+            await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE,
+                    "SELECT count(*) FROM engine.knowledge_vectors WHERE tenant_id = '" + tenant + "'")).containsExactly("2"));
+        }
+        String search = """
+                {"query":"holidays","filter":{"type":"and","filters":[
+                    {"type":"gte","key":"year","value":2026},{"type":"in","key":"region","value":["jp","global"]}]}}""";
+
+        assertThat(postJson("/v1/retrieve", key, search).body()).contains("Holidays of 2026.", "\"attributes\":{\"region\":\"jp\",\"year\":2026}")
+                .doesNotContain("Holidays of 2025.");
+        HttpResponse<String> changed = modelKeys("PATCH", "/v1/knowledge-bases/default/documents/holidays-2025", key,
+                "{\"attributes\":{\"year\":2027,\"region\":\"global\"}}");
+        assertThat(changed.statusCode()).as(changed.body()).isEqualTo(200);
+        assertThat(postJson("/v1/retrieve", key, search).body()).contains("Holidays of 2026.", "Holidays of 2025.");
+        assertThat(postJson("/v1/retrieve", key, search.replace("gte", "equals")).statusCode()).isEqualTo(400);
+    }
+
     private static String shownToTheModel(String credential, String conversation) throws Exception {
         return shownToTheModel(credential, conversation, "");
     }

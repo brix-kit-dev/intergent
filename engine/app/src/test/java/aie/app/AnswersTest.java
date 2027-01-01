@@ -40,6 +40,7 @@ import aie.modules.conversation.api.Messages;
 import aie.modules.conversation.internal.DatabaseConversations;
 import aie.modules.conversation.internal.DatabaseMessages;
 import aie.modules.conversation.internal.GeneratingAnswers;
+import aie.modules.knowledge.api.Filter;
 import aie.modules.knowledge.api.Retrieval;
 import aie.ports.ModelPort;
 import aie.ports.TelemetryPort;
@@ -1492,7 +1493,8 @@ class AnswersTest {
         private Supplier<List<Passage>> found = List::of;
 
         @Override
-        public Result find(Owner caller, List<String> knowledgeBases, String externalUserId, List<String> groups, String question, int limit) {
+        public Result find(Owner caller, List<String> knowledgeBases, String externalUserId, List<String> groups, Filter filter,
+                String question, int limit) {
             throw new UnsupportedOperationException("A question to answer comes with its receipt");
         }
 
@@ -1510,7 +1512,7 @@ class AnswersTest {
         }
 
         private static Passage passage(String knowledgeBase, String title, String text, DataClass dataClass) {
-            return new Passage(knowledgeBase, title, title, null, null, 1, text, dataClass);
+            return new Passage(knowledgeBase, title, title, null, null, Map.of(), 1, text, dataClass);
         }
     }
 

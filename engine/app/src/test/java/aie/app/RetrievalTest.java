@@ -29,6 +29,8 @@ import aie.modules.knowledge.api.Documents.Change;
 import aie.modules.knowledge.api.Documents.Content;
 import aie.modules.knowledge.api.Documents.Document;
 import aie.modules.knowledge.api.Documents.Pushed;
+import aie.modules.knowledge.api.Filter;
+import aie.modules.knowledge.api.Filter.Comparison;
 import aie.modules.knowledge.api.KnowledgeBases;
 import aie.modules.knowledge.api.Retrieval;
 import aie.modules.knowledge.api.Retrieval.Passage;
@@ -38,11 +40,14 @@ import aie.modules.knowledge.internal.DocumentIngestion;
 import aie.modules.knowledge.internal.DocumentVectors;
 import aie.modules.knowledge.internal.IndexRetrieval;
 import aie.ports.DatabaseBusyException;
+import aie.ports.DocumentFilter;
 import aie.ports.SearchPort;
 import aie.ports.SearchPort.Hit;
+import aie.ports.SearchScope;
 import aie.ports.VectorStorePort;
 import java.io.IOException;
 import java.lang.reflect.Proxy;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -51,11 +56,13 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
@@ -169,7 +176,7 @@ class RetrievalTest {
     }
 
     private static Content content(String title, String text, DataClass dataClass, String... acl) {
-        return new Content(title, text, null, null, dataClass, List.of(acl));
+        return new Content(title, text, null, null, dataClass, List.of(acl), Map.of());
     }
 
     private Document push(Owner caller, String id, Content content) {
@@ -223,7 +230,7 @@ class RetrievalTest {
 
     private static List<Passage> findFor(String user, List<String> groups, Retrieval retrieval, Owner caller, List<String> bases,
             String question, int limit) {
-        return ((Retrieval.Result.Found) retrieval.find(caller, bases, user, groups, question, limit)).passages();
+        return ((Retrieval.Result.Found) retrieval.find(caller, bases, user, groups, null, question, limit)).passages();
     }
 
     private static List<String> ids(Retrieval retrieval, Owner caller, String question, int limit) {
@@ -238,11 +245,12 @@ class RetrievalTest {
     void aPassageSaysWhereItIsFrom() {
         push(CALLER, ID, content("返品", "ignored", DataClass.PUBLIC));
         Document pushed = push(CALLER, ID, new Content("返品と交換", "商品の到着から7日以内なら返品できます。", "https://shop.example/returns", "ja",
-                DataClass.INTERNAL, List.of(Documents.PUBLIC)));
+                DataClass.INTERNAL, List.of(Documents.PUBLIC), Map.of("year", new BigDecimal("2026"))));
         ingestion.run("ten_a", pushed.jobId());
 
         assertThat(find(retrieval, CALLER, "返品したい", 10)).containsExactly(
-                new Passage(DEFAULT, ID, "返品と交換", "https://shop.example/returns", "ja", 2, "商品の到着から7日以内なら返品できます。", DataClass.INTERNAL));
+                new Passage(DEFAULT, ID, "返品と交換", "https://shop.example/returns", "ja", Map.of("year", new BigDecimal("2026")), 2,
+                        "商品の到着から7日以内なら返品できます。", DataClass.INTERNAL));
         assertThat(find(retrieval, CALLER, "駐車場", 10)).isEmpty();
     }
 
@@ -392,7 +400,7 @@ class RetrievalTest {
         assertThat(textsFor("jane", "staff")).as("no model that answers may read it").isEmpty();
         change(DataClass.PUBLIC);
         assertThat(textsFor(null)).containsExactly("returns");
-        documents.change(CALLER, DEFAULT, ID, new Change("https://shop.example/returns", "en", null, null));
+        documents.change(CALLER, DEFAULT, ID, new Change("https://shop.example/returns", "en", null, null, null));
         assertThat(find(retrieval, CALLER, "returns", 10)).extracting(Passage::url, Passage::locale)
                 .containsExactly(tuple("https://shop.example/returns", "en"));
         assertThat(find(retrieval, SAME_TENANT, "returns", 10)).as("another application's document of the same ID").isEmpty();
@@ -523,7 +531,7 @@ class RetrievalTest {
 
     /** Changes the document's acl, and nothing else when it names none, and its class unless that is null. */
     private void change(DataClass dataClass, String... acl) {
-        assertThat(documents.change(CALLER, DEFAULT, ID, new Change(null, null, dataClass, acl.length == 0 ? null : List.of(acl)))).isPresent();
+        assertThat(documents.change(CALLER, DEFAULT, ID, new Change(null, null, dataClass, acl.length == 0 ? null : List.of(acl), null))).isPresent();
     }
 
     /** What this user finds who is in these groups, by words. */
@@ -615,6 +623,182 @@ class RetrievalTest {
     }
 
     /**
+     * Point 162, ADR-0007 rule 6: what does not fit the filter takes no place among the hits, by its words or by its meaning. An
+     * attribute that a document does not have, or has in another type, fits nothing, and not even what it is different from.
+     */
+    @Test
+    void aSearchGoesThroughTheDocumentsWhoseAttributesFit() {
+        addWithAttributes("old", Map.of("year", number("2025"), "region", "jp", "draft", false));
+        addWithAttributes("new", Map.of("year", number("2026.50"), "region", "eu", "draft", true));
+        addWithAttributes("text", Map.of("year", "2026", "region", "JP", "draft", "true"));
+        addWithAttributes("below", Map.of("year", number("-3"), "region", "😀", "day", "2026-01-31"));
+        addWithAttributes("none", Map.of());
+
+        Map<Filter, List<String>> fitting = new LinkedHashMap<>();
+        fitting.put(null, List.of("below", "new", "none", "old", "text"));
+        fitting.put(is("region", Comparison.EQ, "jp"), List.of("old"));
+        fitting.put(is("region", Comparison.NE, "jp"), List.of("below", "new", "text"));
+        fitting.put(is("year", Comparison.EQ, number("2026.5")), List.of("new"));
+        fitting.put(is("year", Comparison.EQ, "2026"), List.of("text"));
+        fitting.put(is("year", Comparison.NE, number("2025")), List.of("below", "new"));
+        fitting.put(is("year", Comparison.GT, number("2025")), List.of("new"));
+        fitting.put(is("year", Comparison.GTE, number("2025")), List.of("new", "old"));
+        fitting.put(is("year", Comparison.LT, number("2025")), List.of("below"));
+        fitting.put(is("year", Comparison.LTE, number("-3")), List.of("below"));
+        fitting.put(is("day", Comparison.GTE, "2026-01-30"), List.of("below"));
+        fitting.put(is("day", Comparison.LT, "2026-01-31"), List.of());
+        // By code points, an emoji comes after the last of the characters that take one unit of UTF-16.
+        fitting.put(is("region", Comparison.GT, "\uffe5"), List.of("below"));
+        fitting.put(is("draft", Comparison.EQ, true), List.of("new"));
+        fitting.put(is("draft", Comparison.NE, true), List.of("old"));
+        fitting.put(is("region", Comparison.IN, "jp", "eu", "us"), List.of("new", "old"));
+        fitting.put(is("region", Comparison.NIN, "jp", "eu", "us"), List.of("below", "text"));
+        fitting.put(is("year", Comparison.IN, number("2025"), number("2.0265e3")), List.of("new", "old"));
+        fitting.put(is("nobody", Comparison.NIN, "a"), List.of());
+        Filter japan = is("region", Comparison.EQ, "jp");
+        Filter late = is("year", Comparison.GT, number("2025"));
+        fitting.put(new Filter.All(List.of(japan, late)), List.of());
+        fitting.put(new Filter.Any(List.of(japan, late)), List.of("new", "old"));
+        fitting.put(new Filter.All(List.of(new Filter.Any(List.of(japan, late)), is("draft", Comparison.EQ, false))), List.of("old"));
+        fitting.put(new Filter.Any(List.of(new Filter.All(List.of(japan, late)), is("draft", Comparison.EQ, "true"))), List.of("text"));
+        fitting.put(new Filter.Any(List.of(new Filter.All(List.of(japan)))), List.of("old"));
+
+        fitting.forEach((filter, ids) -> {
+            assertThat(fitting(retrieval, null, filter)).as("by words: %s", filter).containsExactlyElementsOf(ids);
+            assertThat(fitting(byBoth, null, filter)).as("by meaning too: %s", filter).containsExactlyElementsOf(ids);
+        });
+    }
+
+    /** A name or a value may hold what means something in the language that the database is asked in. */
+    @Test
+    void aFilterTakesEveryCharacterAsItIs() {
+        List<String> hostile = List.of("\"", "\\", "\\\"", "'", "a\" == \"a", "\" || 1 == 1 || \"", "x\") || exists($.\"y", "$", "$.*", "@", "%", "%s", "?",
+                "\\u0041", "\n", "\t", "\u0001", "\u007f", "a b", "}", "💡", "é", "e\u0301", "{\"a\":1}", "::text", "--", "/*");
+        for (int i = 0; i < hostile.size(); i += Documents.MAX_ATTRIBUTES) {
+            List<String> some = hostile.subList(i, Math.min(hostile.size(), i + Documents.MAX_ATTRIBUTES));
+            addWithAttributes("doc-" + i, some.stream().collect(Collectors.toMap(each -> each, each -> each)));
+        }
+
+        for (int i = 0; i < hostile.size(); i++) {
+            String each = hostile.get(i);
+            String holder = "doc-" + i / Documents.MAX_ATTRIBUTES * Documents.MAX_ATTRIBUTES;
+            assertThat(fitting(retrieval, null, is(each, Comparison.EQ, each))).as(each).containsExactly(holder);
+            assertThat(fitting(retrieval, null, is(each, Comparison.IN, "else", each))).as(each).containsExactly(holder);
+            assertThat(fitting(retrieval, null, is(each, Comparison.NE, each))).as(each).isEmpty();
+            assertThat(fitting(retrieval, null, is(each + "x", Comparison.NE, each))).as(each).isEmpty();
+        }
+    }
+
+    /** As deep as a filter may be, and with as many values as it may compare with. */
+    @Test
+    void theLargestFilterIsAnswered() {
+        addWithAttributes("old", Map.of("year", number("99")));
+        Filter deep = is("year", Comparison.IN, IntStream.range(0, Filter.MAX_COMPARED).mapToObj(n -> number("" + n)).toArray());
+        for (int level = 0; level < Filter.MAX_JOINED; level++) {
+            deep = level % 2 == 0 ? new Filter.All(List.of(deep)) : new Filter.Any(List.of(deep));
+        }
+
+        assertThat(fitting(retrieval, null, deep)).containsExactly("old");
+        assertThat(fitting(retrieval, null, is("year", Comparison.LT, number("1e308")))).containsExactly("old");
+        assertThat(fitting(retrieval, null, is("year", Comparison.GT, number("1e-300")))).containsExactly("old");
+    }
+
+    /** ADR-0007, rule 6: attributes are no permission, so nobody sees more by any filter, and less is no secret kept. */
+    @Test
+    void aFilterLetsNobodySeeMore() {
+        addWithAttributes("open", Map.of("region", "jp"));
+        Document closed = push(CALLER, "closed", new Content("Hours", "From 10 to 19.", null, null, DataClass.PUBLIC, List.of("user:jane"),
+                Map.of("region", "jp")));
+        ingestion.run("ten_a", closed.jobId());
+        for (Owner other : List.of(SAME_TENANT, OTHER_TENANT)) {
+            Document theirs = push(other, "theirs", new Content("Hours", "From 10 to 19.", null, null, DataClass.PUBLIC, List.of("public"),
+                    Map.of("region", "jp")));
+            ingestion.run(other.tenantId(), theirs.jobId());
+        }
+        Filter any = new Filter.Any(List.of(is("region", Comparison.EQ, "jp"), is("region", Comparison.NE, "jp")));
+
+        assertThat(fitting(retrieval, null, any)).containsExactly("open");
+        assertThat(fitting(retrieval, "jane", any)).containsExactly("closed", "open");
+    }
+
+    /** Each search is narrowed before it ranks: neither what the asker may not see nor what does not fit takes a place among the hits. */
+    @Test
+    void whatDoesNotFitOrMayNotBeSeenTakesNoPlaceAmongTheHits() throws SQLException {
+        meaning = text -> text.startsWith("Shipping") ? new float[] {1, 1} : new float[] {1, 0};
+        Map.of("for-staff", List.of("group:staff", "jp"), "elsewhere", List.of("public", "eu")).forEach((closer, said) ->
+                addWithVectors(CALLER, closer, new Content("Returns", "returns returns", null, null, DataClass.PUBLIC, said.subList(0, 1),
+                        Map.of("region", said.get(1))), embeddings));
+        addWithVectors(CALLER, "fits", new Content("Shipping", "No returns by ship.", null, null, DataClass.PUBLIC, List.of("public"),
+                Map.of("region", "jp")), embeddings);
+        Hit fits = new Hit(TestDatabase.firstColumn(DATABASE, "SELECT document_id FROM engine.knowledge_documents WHERE external_id = 'fits'")
+                .getFirst(), 1, 1);
+        List<String> bases = TestDatabase.firstColumn(DATABASE, "SELECT knowledge_base_id FROM engine.knowledge_bases");
+        SearchScope scope = new SearchScope("app_a", bases, List.of("public"), List.of("public"), new DocumentFilter.In("region", List.of("jp")));
+
+        assertThat(index.find("ten_a", new SearchPort.Question(scope, "returns", 1))).containsExactly(fits);
+        assertThat(vectors.find("ten_a", new VectorStorePort.Question(scope, space, new float[] {1, 0}, 1))).containsExactly(fits);
+    }
+
+    /** An answer holds its passages until it is written, and the model is not told these. */
+    @Test
+    void aQuestionToAnswerIsNotToldTheAttributes() {
+        addWithAttributes("plan", Map.of("note", "n".repeat(Documents.MAX_ATTRIBUTE_TEXT)));
+
+        assertThat(find(retrieval, CALLER, "hours", 10)).singleElement().returns(1, passage -> passage.attributes().size());
+        try {
+            assertThat(retrieval.find(CALLER, List.of(DEFAULT), endUsers.anonymous(CALLER), List.of(), checked("hours"), "", DataClass.PUBLIC, 10))
+                    .singleElement().returns("plan", Passage::externalId).returns(Map.of(), Passage::attributes);
+        } finally {
+            MDC.remove(LogContext.DATA_CLASS);
+        }
+    }
+
+    /**
+     * ADR-0007, rule 7: a change of the attributes counts from the next search on, and does so for the text in use while a newer
+     * one is still to come. Those that are pushed with a newer text come with it, as they may say nothing true of the one before.
+     */
+    @Test
+    void attributesCountFromTheNextSearchOnAndThoseOfANewerTextWithIt() {
+        addWithAttributes("plan", Map.of("year", number("2025")));
+        Filter before = is("year", Comparison.EQ, number("2025"));
+        Filter after = is("year", Comparison.EQ, number("2026"));
+
+        documents.change(CALLER, DEFAULT, "plan", new Change(null, null, null, null, Map.of("year", number("2026"))));
+        assertThat(fitting(retrieval, null, before)).isEmpty();
+        assertThat(fitting(retrieval, null, after)).containsExactly("plan");
+
+        Document newer = push(CALLER, "plan", new Content("Hours", "Newer hours.", null, null, DataClass.PUBLIC, List.of("public"),
+                Map.of("year", number("2025"))));
+        assertThat(fitting(retrieval, null, before)).as("the newer text is still to come").isEmpty();
+        assertThat(fitting(retrieval, null, after)).containsExactly("plan");
+        documents.change(CALLER, DEFAULT, "plan", new Change(null, null, null, null, Map.of("year", number("2027"))));
+        assertThat(fitting(retrieval, null, after)).as("a change waits for no text").isEmpty();
+        assertThat(fitting(retrieval, null, is("year", Comparison.EQ, number("2027")))).containsExactly("plan");
+        ingestion.run("ten_a", newer.jobId());
+        assertThat(fitting(retrieval, null, is("year", Comparison.EQ, number("2027")))).containsExactly("plan");
+    }
+
+    private void addWithAttributes(String id, Map<String, Object> attributes) {
+        meaning = text -> new float[] {1, 0};
+        addWithVectors(CALLER, id, new Content("Hours", "From 10 to 19.", null, null, DataClass.PUBLIC, List.of(Documents.PUBLIC), attributes),
+                embeddings);
+    }
+
+    /** The documents that a search with this filter finds, in the order of their IDs. */
+    private static List<String> fitting(Retrieval retrieval, String user, Filter filter) {
+        return ((Retrieval.Result.Found) retrieval.find(CALLER, List.of(DEFAULT), user, List.of(), filter, "hours", 50)).passages().stream()
+                .map(Passage::externalId).sorted().toList();
+    }
+
+    private static Filter is(String attribute, Comparison comparison, Object... values) {
+        return new Filter.Compared(comparison, attribute, List.of(values));
+    }
+
+    private static BigDecimal number(String number) {
+        return new BigDecimal(number);
+    }
+
+    /**
      * Point 158-2: a search goes through the knowledge bases that it names. What is in another takes no place among the hits,
      * by its words or by its meaning.
      */
@@ -622,7 +806,8 @@ class RetrievalTest {
     void aSearchGoesThroughTheKnowledgeBasesItNames() {
         KnowledgeBases bases = new DatabaseKnowledgeBases(database);
         meaning = text -> new float[] {1, 0};
-        assertThat(byBoth.find(CALLER, List.of(DEFAULT), null, List.of(), "hours", 10)).as("before it has a row").isEqualTo(new Retrieval.Result.Found(List.of()));
+        assertThat(byBoth.find(CALLER, List.of(DEFAULT), null, List.of(), null, "hours", 10)).as("before it has a row")
+                .isEqualTo(new Retrieval.Result.Found(List.of()));
         for (String base : List.of("staff", "blog", DEFAULT)) {
             bases.put(CALLER, base, base);
             for (int i = 0; i < 12; i++) {
@@ -640,9 +825,10 @@ class RetrievalTest {
             assertThat(find(search, CALLER, List.of("staff", "empty", "blog"), "hours", 50)).hasSize(24).extracting(Passage::knowledgeBase)
                     .containsOnly("staff", "blog");
             assertThat(find(search, CALLER, List.of("empty"), "hours", 10)).isEmpty();
-            assertThat(search.find(CALLER, List.of("staff", "stuff", "theirs"), null, List.of(), "hours", 10))
+            assertThat(search.find(CALLER, List.of("staff", "stuff", "theirs"), null, List.of(), null, "hours", 10))
                     .isEqualTo(new Retrieval.Result.NoKnowledgeBase("stuff"));
-            assertThat(search.find(CALLER, List.of("theirs"), null, List.of(), "hours", 10)).isEqualTo(new Retrieval.Result.NoKnowledgeBase("theirs"));
+            assertThat(search.find(CALLER, List.of("theirs"), null, List.of(), null, "hours", 10))
+                    .isEqualTo(new Retrieval.Result.NoKnowledgeBase("theirs"));
         }
     }
 
@@ -679,7 +865,8 @@ class RetrievalTest {
         assertThat(find(byWords(slow, DataClass.INTERNAL), CALLER, List.of("staff", DEFAULT), "returns", 1))
                 .extracting(Passage::knowledgeBase).containsExactly(DEFAULT);
 
-        assertThat(retrieval.find(CALLER, List.of("staff", DEFAULT), null, List.of(), "returns", 1)).isEqualTo(new Retrieval.Result.NoKnowledgeBase("staff"));
+        assertThat(retrieval.find(CALLER, List.of("staff", DEFAULT), null, List.of(), null, "returns", 1))
+                .isEqualTo(new Retrieval.Result.NoKnowledgeBase("staff"));
     }
 
     /**
@@ -693,8 +880,8 @@ class RetrievalTest {
         // Each document lets somebody in by 10 entries, but is once in the list of what they may see.
         List<String> acl = new ArrayList<>(List.of("public"));
         IN_MANY.forEach(group -> acl.add("group:" + group));
-        addWithVectors(CALLER, "hours", content("Hours", "We are here from 10 to 19.", DataClass.PUBLIC, acl.toArray(String[]::new)),
-                embeddings);
+        addWithVectors(CALLER, "hours", new Content("Hours", "We are here from 10 to 19.", null, null, DataClass.PUBLIC, acl,
+                Map.of("year", number("2026"), "region", "jp")), embeddings);
         TestDatabase.asAdmin(DATABASE, """
                 SET search_path = engine, extensions;
                 INSERT INTO knowledge_documents
@@ -702,8 +889,9 @@ class RetrievalTest {
                 SELECT 'doc_' || n, tenant_id, application_id, knowledge_base_id, 'gifts-' || n, 1, 1, 1
                 FROM knowledge_documents, generate_series(1, 9999) n;
                 INSERT INTO knowledge_document_versions
-                    (tenant_id, application_id, document_id, version, job_id, title, data_class, acl, content, content_hash)
-                SELECT tenant_id, application_id, 'doc_' || n, 1, 'job_' || n, 'Gifts', data_class, acl, 'We wrap them.', repeat('a', 64)
+                    (tenant_id, application_id, document_id, version, job_id, title, data_class, acl, attributes, content, content_hash)
+                SELECT tenant_id, application_id, 'doc_' || n, 1, 'job_' || n, 'Gifts', data_class, acl, attributes, 'We wrap them.',
+                    repeat('a', 64)
                 FROM knowledge_document_versions, generate_series(1, 9999) n;
                 INSERT INTO knowledge_chunks (tenant_id, document_id, version, position, content)
                 SELECT tenant_id, 'doc_' || n, 1, 1, 'We wrap them.' FROM knowledge_chunks, generate_series(1, 9999) n;
@@ -754,8 +942,14 @@ class RetrievalTest {
         assertThat(find(search, CALLER, "Hours", 50)).hasSize(50).first().returns("hours", Passage::externalId);
         assertThat(findFor("jane", IN_MANY, search, CALLER, List.of(DEFAULT), "Hours", 50)).as("somebody in many groups").hasSize(50)
                 .first().returns("hours", Passage::externalId);
+        assertThat(((Retrieval.Result.Found) search.find(CALLER, List.of(DEFAULT), "jane", IN_MANY, is("year", Comparison.GTE, number("2026")),
+                "Hours", 50)).passages()).as("with a filter that all fit").hasSize(50).first().returns("hours", Passage::externalId);
         assertThat(recording.plan("ten_a", "AS hit").findValuesAsString("Index Name")).contains("knowledge_documents_pkey",
                 "knowledge_document_versions_pkey", "knowledge_chunks_pkey", "knowledge_readers_pkey");
+    }
+
+    private static SearchScope publicOf(String applicationId, List<String> bases) {
+        return new SearchScope(applicationId, bases, List.of("public"), List.of("public"), null);
     }
 
     /** A job that runs again puts the same into the index, in place of what was there. */
@@ -808,10 +1002,10 @@ class RetrievalTest {
             other.setAutoCommit(false);
             statement.execute("LOCK TABLE " + String.join(", ", parts) + " IN ACCESS EXCLUSIVE MODE");
 
-            assertThat(words.find("ten_a", new SearchPort.Question("app_a", List.of(base), "hours", List.of("public"), List.of("public"), 10)))
+            SearchScope scope = publicOf("app_a", List.of(base));
+            assertThat(words.find("ten_a", new SearchPort.Question(scope, "hours", 10))).containsExactly(new Hit(id, 1, 1));
+            assertThat(store.find("ten_a", new VectorStorePort.Question(scope, space, new float[] {1, 0}, 10)))
                     .containsExactly(new Hit(id, 1, 1));
-            assertThat(store.find("ten_a", new VectorStorePort.Question("app_a", List.of(base), space, new float[] {1, 0},
-                    List.of("public"), List.of("public"), 10))).containsExactly(new Hit(id, 1, 1));
             assertThat(store.last("ten_a", version, space)).isEqualTo(1);
             words.add("ten_a", new SearchPort.Version("app_a", id, 1, "Hours"), List.of("From 9 to 18."));
             store.add("ten_a", version, space, 2, List.of(new float[] {1, 0}));
@@ -1079,10 +1273,9 @@ class RetrievalTest {
         assertThat(find(byBoth, new Owner("key_x", "ten_a", "app_b"), "Send it back", 10)).as("another tenant's application").isEmpty();
         List<String> bases = TestDatabase.firstColumn(DATABASE, "SELECT knowledge_base_id FROM engine.knowledge_bases");
         assertThat(bases).hasSize(3);
-        assertThat(vectors.find("ten_a", new VectorStorePort.Question("app_b", bases, space, new float[] {1, 0}, List.of("public"),
-                List.of("public"), 10))).isEmpty();
-        assertThat(index.find("ten_a", new SearchPort.Question("app_b", bases, "returns", List.of("public"), List.of("public"), 10)))
-                .isEmpty();
+        SearchScope theirs = publicOf("app_b", bases);
+        assertThat(vectors.find("ten_a", new VectorStorePort.Question(theirs, space, new float[] {1, 0}, 10))).isEmpty();
+        assertThat(index.find("ten_a", new SearchPort.Question(theirs, "returns", 10))).isEmpty();
 
         documents.remove(CALLER, DEFAULT, ID);
         assertThat(find(byBoth, CALLER, "Send it back", 10)).isEmpty();

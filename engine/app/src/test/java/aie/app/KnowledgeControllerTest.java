@@ -12,7 +12,9 @@ import aie.http.api.model.KnowledgeBaseList;
 import aie.http.api.model.Problem;
 import aie.modules.knowledge.api.Documents.Change;
 import aie.modules.knowledge.api.Documents.Content;
+import aie.modules.knowledge.api.Filter;
 import aie.modules.knowledge.api.Retrieval.Passage;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -22,12 +24,16 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -81,19 +87,19 @@ class KnowledgeControllerTest {
     private static HttpResponse<String> send(String method, String path, String body, String... headers) throws Exception {
         HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
                 .header("Authorization", TestApi.AUTHORIZATION).timeout(Duration.ofSeconds(20));
-        for (int i = 0; i < headers.length; i += 2) {
-            request.setHeader(headers[i], headers[i + 1]);
-        }
         if (body == null) {
             request.method(method, BodyPublishers.noBody());
         } else {
             request.header("Content-Type", "application/json").method(method, BodyPublishers.ofString(body));
         }
+        for (int i = 0; i < headers.length; i += 2) {
+            request.setHeader(headers[i], headers[i + 1]);
+        }
         return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
-    private static void refused(String body, String detail) throws Exception {
-        HttpResponse<String> response = send("PUT", FAQ, body);
+    private static void refused(String body, String detail, String... headers) throws Exception {
+        HttpResponse<String> response = send("PUT", FAQ, body, headers);
 
         assertThat(response.statusCode()).as(response.body()).isEqualTo(400);
         assertThat(JSON.readValue(response.body(), Problem.class)).returns("invalid_request", Problem::getCode).returns(detail, Problem::getDetail);
@@ -142,7 +148,7 @@ class KnowledgeControllerTest {
 
         assertThat(response.statusCode()).as(response.body()).isEqualTo(202);
         assertThat(TestApi.DOCUMENTS.pushed).isEqualTo(new Content("営業時間", "10時から\n19時です。", "https://shop.example/hours?a=1#top",
-                "ja-JP", DataClass.PUBLIC, List.of("public")));
+                "ja-JP", DataClass.PUBLIC, List.of("public"), Map.of()));
         Document document = JSON.readValue(response.body(), Document.class);
         assertThat(document).returns("default", Document::getKnowledgeBase).returns("faq:1", Document::getExternalId)
                 .returns("営業時間", Document::getTitle)
@@ -164,7 +170,7 @@ class KnowledgeControllerTest {
         HttpResponse<String> response = send("PUT", FAQ, body);
 
         assertThat(response.statusCode()).as(response.body()).isEqualTo(202);
-        assertThat(TestApi.DOCUMENTS.pushed).isEqualTo(new Content("t", "c", null, null, null, List.of("public")));
+        assertThat(TestApi.DOCUMENTS.pushed).isEqualTo(new Content("t", "c", null, null, null, List.of("public"), Map.of()));
         assertThat(response.body()).doesNotContain("\"url\"", "\"locale\"");
     }
 
@@ -262,13 +268,13 @@ class KnowledgeControllerTest {
                 "{\"acl\":[\"user:Jane Doe\",\"group:営業\",\"user:Jane Doe\"],\"data_class\":\"personal\",\"url\":null}");
 
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
-        assertThat(TestApi.DOCUMENTS.changed).isEqualTo(new Change(null, null, DataClass.PERSONAL, List.of("group:営業", "user:Jane Doe")));
+        assertThat(TestApi.DOCUMENTS.changed).isEqualTo(new Change(null, null, DataClass.PERSONAL, List.of("group:営業", "user:Jane Doe"), null));
         assertThat(JSON.readValue(response.body(), Document.class)).returns("t", Document::getTitle)
                 .returns(URI.create("https://a.example/"), Document::getUrl).returns("ja", Document::getLocale)
                 .returns("personal", Document::getDataClass).returns(List.of("group:営業", "user:Jane Doe"), Document::getAcl)
                 .returns(1, Document::getVersion).returns("job_1", Document::getJobId);
         assertThat(send("PATCH", FAQ, "{\"url\":\"https://b.example/\",\"locale\":\"en-us\"}").statusCode()).isEqualTo(200);
-        assertThat(TestApi.DOCUMENTS.changed).isEqualTo(new Change("https://b.example/", "en-US", null, null));
+        assertThat(TestApi.DOCUMENTS.changed).isEqualTo(new Change("https://b.example/", "en-US", null, null, null));
         assertThat(TestApi.DOCUMENTS.calls).containsExactly("push ten_test/app_test default faq:1", "change ten_test/app_test default faq:1",
                 "change ten_test/app_test default faq:1");
     }
@@ -276,7 +282,7 @@ class KnowledgeControllerTest {
     /** A host that means to take everybody's sight of a document sends an empty acl, and is told that it has to say who. */
     @Test
     void aChangeThatSaysNothingOrIsWrongIsRefused() throws Exception {
-        String nothing = "the body must have at least one of acl, data_class, url and locale";
+        String nothing = "the body must have at least one of acl, attributes, data_class, url and locale";
         for (Map.Entry<String, String> wrong : Map.of("{}", nothing, "{\"acl\":null,\"url\":null}", nothing,
                 "{\"acl\":[]}", "acl must say who may see the document, in a list of 1 to 100 entries, such as [\"public\"]",
                 "{\"acl\":[\"staff\"]}", "each entry of acl must be public, or user: or group: followed by an ID of 1 to 255 characters",
@@ -302,6 +308,134 @@ class KnowledgeControllerTest {
         HttpResponse<String> slip = send("PATCH", "/v1/knowledge-bases/no-such/documents/faq:1", "{\"acl\":[\"public\"]}");
         assertThat(slip.statusCode()).isEqualTo(404);
         assertThat(JSON.readValue(slip.body(), Problem.class).getDetail()).contains("no-such");
+    }
+
+    /** Point 162, ADR-0007 rule 6: each value is a string, a number, or true or false, and comes back as one. */
+    @Test
+    void aDocumentHasTheAttributesThatItIsPushedWith() throws Exception {
+        String sent = "{\"地域\":\"日本\",\"year\":2026,\"price\":19.90,\"big\":12345678901234567890,\"many\":1e3,\"open\":false,\"\":\"\"}";
+        refused(pushed(sent), "each name in attributes must have 1 to 64 characters");
+
+        HttpResponse<String> response = send("PUT", FAQ, pushed(sent.replace(",\"\":\"\"", ",\"empty\":\"\"")));
+
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(202);
+        assertThat(TestApi.DOCUMENTS.pushed.attributes()).containsExactlyInAnyOrderEntriesOf(Map.of("地域", "日本", "year", new BigDecimal("2026"),
+                "price", new BigDecimal("19.9"), "big", new BigDecimal("12345678901234567890"), "many", new BigDecimal("1000"), "open", false,
+                "empty", ""));
+        assertThat(response.body()).contains("\"attributes\":{\"big\":12345678901234567890,\"empty\":\"\",\"many\":1000,\"open\":false,"
+                + "\"price\":19.9,\"year\":2026,\"地域\":\"日本\"}");
+        for (String none : List.of("{}", "null")) {
+            assertThat(send("PUT", FAQ, pushed(none)).body()).contains("\"attributes\":{}");
+        }
+    }
+
+    @Test
+    void attributesThatTheContractDoesNotAllowAreRefused() throws Exception {
+        String wrong = "each value in attributes must be a string of at most 512 characters, a number, or true or false";
+        String many = IntStream.range(0, 16).mapToObj(i -> "\"a" + i + "\":1").collect(Collectors.joining(","));
+        for (String value : List.of("null", "[\"a\"]", "{}", "\"" + "a".repeat(513) + "\"")) {
+            refused(pushed("{\"a\":" + value + "}"), wrong);
+        }
+        refused(pushed("{\"a\":1e400}"), "each value in attributes is out of range");
+        refused(pushed("{\"" + "a".repeat(65) + "\":1}"), "each name in attributes must have 1 to 64 characters");
+        refused(pushed("{\"a\\u0000\":1}"), "each name in attributes cannot hold a NUL character");
+        refused(pushed("{\"a\\ud83d\":1}"), "The body is not valid JSON");
+        // The parser lets such a name through when the body is in another encoding than UTF-8.
+        refused(pushed("{\"a\\ud83d\":1}"), "each name in attributes cannot hold half of a surrogate pair", "Content-Type",
+                "application/json;charset=ISO-8859-1");
+        refused(pushed("{" + many + ",\"b\":1}"), "attributes may have at most 16 entries");
+        refused(pushed("[]"), "attributes must be an object");
+
+        assertThat(send("PUT", FAQ, pushed("{" + many + "}")).statusCode()).isEqualTo(202);
+        assertThat(send("PUT", FAQ, pushed("{\"" + "💡".repeat(64) + "\":\"" + "💡".repeat(512) + "\"}")).statusCode()).isEqualTo(202);
+    }
+
+    private static String pushed(String attributes) {
+        return "{\"title\":\"t\",\"content\":\"c\",\"acl\":[\"public\"],\"attributes\":" + attributes + "}";
+    }
+
+    /** All of them are in the body, so that an empty object takes them all away, and a body without them leaves them. */
+    @Test
+    void attributesChangeTogether() throws Exception {
+        send("PUT", FAQ, pushed("{\"year\":2026,\"region\":\"jp\"}"));
+
+        assertThat(send("PATCH", FAQ, "{\"locale\":\"ja\"}").body()).contains("\"attributes\":{\"region\":\"jp\",\"year\":2026}");
+        assertThat(send("PATCH", FAQ, "{\"attributes\":{\"year\":2027}}").body()).contains("\"attributes\":{\"year\":2027}");
+        assertThat(TestApi.DOCUMENTS.changed).isEqualTo(new Change(null, null, null, null, Map.of("year", new BigDecimal("2027"))));
+        assertThat(send("PATCH", FAQ, "{\"attributes\":{}}").body()).contains("\"attributes\":{}");
+    }
+
+    /** Point 162: a filter goes to the search as it is written, whatever it joins. */
+    @Test
+    void aSearchIsNarrowedByAttributes() throws Exception {
+        Filter year = new Filter.Compared(Filter.Comparison.GTE, "year", List.of(new BigDecimal("2026.0")));
+        Filter regions = new Filter.Compared(Filter.Comparison.IN, "地域", List.of("日本", ""));
+        String yearSent = "{\"type\":\"gte\",\"key\":\"year\",\"value\":2026.0}";
+        String regionsSent = "{\"type\":\"in\",\"key\":\"地域\",\"value\":[\"日本\",\"\"]}";
+        Map<String, Filter> filters = Map.of(yearSent, year, regionsSent, regions,
+                "{\"type\":\"ne\",\"key\":\"open\",\"value\":false}", new Filter.Compared(Filter.Comparison.NE, "open", List.of(false)),
+                "{\"type\":\"nin\",\"key\":\"n\",\"value\":[1,2.5],\"filters\":null}",
+                new Filter.Compared(Filter.Comparison.NIN, "n", List.of(new BigDecimal("1"), new BigDecimal("2.5"))),
+                "{\"type\":\"and\",\"filters\":[" + yearSent + ",{\"type\":\"or\",\"filters\":[" + regionsSent + "," + yearSent + "]}]}",
+                new Filter.All(List.of(year, new Filter.Any(List.of(regions, year)))));
+
+        for (Map.Entry<String, Filter> each : filters.entrySet()) {
+            assertThat(send("POST", "/v1/retrieve", "{\"query\":\"q\",\"filter\":" + each.getKey() + "}").statusCode()).isEqualTo(200);
+            assertThat(TestApi.RETRIEVAL.filter).isEqualTo(each.getValue());
+        }
+        assertThat(send("POST", "/v1/retrieve", "{\"query\":\"q\",\"filter\":null}").statusCode()).isEqualTo(200);
+        assertThat(TestApi.RETRIEVAL.filter).isNull();
+    }
+
+    @Test
+    void aFilterThatTheContractDoesNotAllowIsRefused() throws Exception {
+        String text = "a string of at most 512 characters";
+        String hundred = IntStream.range(0, 100).mapToObj(String::valueOf).collect(Collectors.joining(","));
+        Map<String, String> wrong = new LinkedHashMap<>();
+        wrong.put("{}", "filter.type must be one of: eq, ne, gt, gte, lt, lte, in, nin, and, or");
+        wrong.put("{\"type\":\"not\",\"filters\":[]}", "filter.type must be one of: eq, ne, gt, gte, lt, lte, in, nin, and, or");
+        wrong.put("{\"type\":\"and\"}", "filter.filters must have at least 1 entry");
+        wrong.put("{\"type\":\"or\",\"filters\":[]}", "filter.filters must have at least 1 entry");
+        wrong.put("{\"type\":\"or\",\"filters\":[null]}", "filter.filters[0] must be an object");
+        wrong.put("{\"type\":\"and\",\"key\":\"a\",\"filters\":[]}", "filter of the type and takes no key and no value");
+        wrong.put("{\"type\":\"eq\",\"key\":\"a\",\"value\":1,\"filters\":[]}", "filter of the type eq takes no filters");
+        wrong.put("{\"type\":\"eq\",\"value\":1}", "filter.key must have 1 to 64 characters");
+        wrong.put("{\"type\":\"eq\",\"key\":\"\",\"value\":1}", "filter.key must have 1 to 64 characters");
+        wrong.put("{\"type\":\"eq\",\"key\":\"a\"}", "filter.value must be " + text + ", a number, or true or false");
+        wrong.put("{\"type\":\"ne\",\"key\":\"a\",\"value\":[1]}", "filter.value must be " + text + ", a number, or true or false");
+        wrong.put("{\"type\":\"gt\",\"key\":\"a\",\"value\":true}", "filter.value must be " + text + " or a number");
+        wrong.put("{\"type\":\"lte\",\"key\":\"a\",\"value\":1e999}", "filter.value is out of range");
+        wrong.put("{\"type\":\"in\",\"key\":\"a\",\"value\":1}", "filter.value must be a list with at least 1 entry");
+        wrong.put("{\"type\":\"in\",\"key\":\"a\",\"value\":[]}", "filter.value must be a list with at least 1 entry");
+        wrong.put("{\"type\":\"nin\",\"key\":\"a\",\"value\":[1,true]}", "filter.value[1] must be " + text + " or a number");
+        wrong.put("{\"type\":\"nin\",\"key\":\"a\",\"value\":[1,\"1\"]}", "filter.value must be a list of strings alone or of numbers alone");
+        wrong.put("{\"type\":\"or\",\"filters\":[{\"type\":\"eq\",\"key\":\"a\",\"value\":1},{\"type\":\"and\",\"filters\":["
+                + "{\"type\":\"lt\",\"key\":\"a\",\"value\":\"" + "a".repeat(513) + "\"}]}]}",
+                "filter.filters[1].filters[0].value must be " + text + " or a number");
+        wrong.put("{\"type\":\"or\",\"filters\":[{\"type\":\"eq\",\"key\":\"a\",\"value\":1},{\"type\":\"in\",\"key\":\"a\",\"value\":["
+                + hundred + "]}]}", "filter may compare with at most 100 values in all");
+        // It is read no further than to the first value, or the first part, that is too many.
+        wrong.put("{\"type\":\"in\",\"key\":\"a\",\"value\":[" + hundred + ",true]}", "filter may compare with at most 100 values in all");
+        wrong.put(nested(101), "filter may have at most 100 parts of the types and, or in all");
+        wrong.put("{\"type\":\"or\",\"filters\":[" + String.join(",", Collections.nCopies(100, nested(1))) + ",{}]}",
+                "filter may have at most 100 parts of the types and, or in all");
+        for (Map.Entry<String, String> each : wrong.entrySet()) {
+            HttpResponse<String> response = send("POST", "/v1/retrieve", "{\"query\":\"q\",\"filter\":" + each.getKey() + "}");
+
+            assertThat(response.statusCode()).as(each.getKey()).isEqualTo(400);
+            assertThat(JSON.readValue(response.body(), Problem.class).getDetail()).as(each.getKey()).isEqualTo(each.getValue());
+        }
+        assertThat(send("POST", "/v1/retrieve", "{\"query\":\"q\",\"filter\":" + nested(300) + "}").statusCode())
+                .as("deeper than any JSON may be").isEqualTo(400);
+        assertThat(TestApi.RETRIEVAL.calls).isEmpty();
+        assertThat(send("POST", "/v1/retrieve", "{\"query\":\"q\",\"filter\":{\"type\":\"in\",\"key\":\"a\",\"value\":[" + hundred + "]}}")
+                .statusCode()).isEqualTo(200);
+        assertThat(send("POST", "/v1/retrieve", "{\"query\":\"q\",\"filter\":" + nested(100) + "}").statusCode()).isEqualTo(200);
+    }
+
+    /** A filter that compares with one value, this deep in others. */
+    private static String nested(int levels) {
+        return "{\"type\":\"and\",\"filters\":[".repeat(levels) + "{\"type\":\"eq\",\"key\":\"a\",\"value\":1}" + "]}".repeat(levels);
     }
 
     /** Point 159: the host's server says for whom it searches, and is believed. */
@@ -388,8 +522,9 @@ class KnowledgeControllerTest {
     @Test
     void aSearchReturnsPassagesWithTheirSources() throws Exception {
         TestApi.RETRIEVAL.passages = List.of(
-                new Passage("default", "faq:1", "Hours", "https://shop.example/hours", "en", 3, "From 10 to 19.", DataClass.PUBLIC),
-                new Passage("staff", "faq:2", "Parking", null, null, 1, "Free.", DataClass.PUBLIC));
+                new Passage("default", "faq:1", "Hours", "https://shop.example/hours", "en",
+                        Map.of("region", "jp", "since", new BigDecimal("2026"), "open", true), 3, "From 10 to 19.", DataClass.PUBLIC),
+                new Passage("staff", "faq:2", "Parking", null, null, Map.of(), 1, "Free.", DataClass.PUBLIC));
 
         HttpResponse<String> found = send("POST", "/v1/retrieve", "{\"query\":\"When do you open?\"}");
 
@@ -397,8 +532,10 @@ class KnowledgeControllerTest {
         assertThat(JSON.readTree(found.body())).isEqualTo(JSON.readTree("""
                 {"passages": [
                     {"knowledge_base": "default", "external_id": "faq:1", "title": "Hours", "url": "https://shop.example/hours",
-                        "locale": "en", "version": 3, "content": "From 10 to 19."},
-                    {"knowledge_base": "staff", "external_id": "faq:2", "title": "Parking", "version": 1, "content": "Free."}]}
+                        "locale": "en", "attributes": {"open": true, "region": "jp", "since": 2026}, "version": 3,
+                        "content": "From 10 to 19."},
+                    {"knowledge_base": "staff", "external_id": "faq:2", "title": "Parking", "attributes": {}, "version": 1,
+                        "content": "Free."}]}
                 """));
         send("POST", "/v1/retrieve", "{\"query\":\"q\",\"limit\":50,\"knowledge_bases\":null}");
         assertThat(TestApi.RETRIEVAL.calls).containsExactly("ten_test/app_test [default] 10 When do you open?",

@@ -48,6 +48,8 @@
                             <generatorName>spring</generatorName>
                             <!-- Spring 7 deprecates its own Nullable in favour of this one. -->
                             <importMappings>Nullable=org.jspecify.annotations.Nullable</importMappings>
+                            <!-- Values of several types, for which the generator would write an interface that no value has. -->
+                            <schemaMappings>AttributeValue=Object,FilterValue=Object</schemaMappings>
                             <apiPackage>aie.http.api</apiPackage>
                             <modelPackage>aie.http.api.model</modelPackage>
                             <generateSupportingFiles>false</generateSupportingFiles>
