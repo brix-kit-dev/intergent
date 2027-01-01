@@ -16,6 +16,11 @@ fi
 # Wraps each tenant's audit key, which keeps the HMACs of sensitive calls (M3-5-3).
 ENGINE_AUDIT_MASTER_KEY=$(sed -n 's/^ENGINE_AUDIT_MASTER_KEY=//p' .env)
 export ENGINE_AUDIT_MASTER_KEY
+# Only while that master key changes (point 73): the one before it, which opens the keys it wrapped and wraps none.
+ENGINE_AUDIT_PREVIOUS_MASTER_KEY=$(sed -n 's/^ENGINE_AUDIT_PREVIOUS_MASTER_KEY=//p' .env)
+if [ -n "$ENGINE_AUDIT_PREVIOUS_MASTER_KEY" ]; then
+  export ENGINE_AUDIT_PREVIOUS_MASTER_KEY
+fi
 # Seals the applications' own model keys (point 53-2-1). It must differ from the audit's.
 ENGINE_MODEL_KEYS_MASTER_KEY=$(sed -n 's/^ENGINE_MODEL_KEYS_MASTER_KEY=//p' .env)
 export ENGINE_MODEL_KEYS_MASTER_KEY

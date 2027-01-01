@@ -157,9 +157,12 @@ class TenantIsolationTest {
                     INSERT INTO metering_own_key_budgets (tenant_id, application_id, monthly_limit_usd)
                     VALUES ('{tenant}', 'app_{tenant}', 100)
                     """),
-            Sample.appendOnly("trust_tenant_keys", """
+            Sample.wipesOwnRows("trust_tenant_keys", """
                     INSERT INTO trust_tenant_keys (key_id, tenant_id, master_key_id, wrapped)
                     VALUES ('tk_{tenant}', '{tenant}', '0123456789abcdef', repeat('A', 80))
+                    """, """
+                    UPDATE trust_tenant_keys SET master_key_id = 'fedcba9876543210', wrapped = repeat('B', 80)
+                    WHERE master_key_id = '0123456789abcdef'
                     """),
             Sample.appendOnly("trust_audit_records", """
                     INSERT INTO trust_audit_records (record_id, tenant_id, application_id, end_user_id, conv_id, task, event,

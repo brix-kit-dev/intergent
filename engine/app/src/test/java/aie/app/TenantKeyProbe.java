@@ -32,12 +32,17 @@ final class TenantKeyProbe {
 
     /** The tenant's audit key, opened with the tests' master key. */
     static byte[] key(PostgreSQLContainer database, String tenantId) throws SQLException, GeneralSecurityException {
+        return key(database, tenantId, TestApi.AUDIT_MASTER_KEY);
+    }
+
+    /** The tenant's audit key, opened with this master key. */
+    static byte[] key(PostgreSQLContainer database, String tenantId, byte[] masterKey) throws SQLException, GeneralSecurityException {
         List<String> row = TestDatabase.firstColumn(database,
                 "SELECT key_id || ' ' || wrapped FROM engine.trust_tenant_keys WHERE tenant_id = '" + tenantId + "'");
         String[] parts = row.getFirst().split(" ");
         byte[] sealed = Base64.getDecoder().decode(parts[1]);
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(TestApi.AUDIT_MASTER_KEY, "AES"), new GCMParameterSpec(128, sealed, 0, 12));
+        cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(masterKey, "AES"), new GCMParameterSpec(128, sealed, 0, 12));
         cipher.updateAAD((tenantId + "\0" + parts[0]).getBytes(StandardCharsets.UTF_8));
         return cipher.doFinal(sealed, 12, sealed.length - 12);
     }

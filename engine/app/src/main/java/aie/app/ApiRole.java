@@ -147,6 +147,10 @@ class ApiRole {
         byte[] auditMasterKey = AuditKeys.masterKey(secrets);
         byte[] modelKeysMasterKey = ModelKeysMaster.masterKey(secrets, auditMasterKey);
         byte[] previousModelKeysMasterKey = ModelKeysMaster.previousMasterKey(secrets, modelKeysMasterKey, auditMasterKey);
+        byte[] previousAuditMasterKey = AuditKeys.previousMasterKey(secrets, auditMasterKey, modelKeysMasterKey);
+        // For whoever changes it: admin rewrap-audit-keys must tell the same IDs, or it wraps the keys for another master key.
+        LOG.info("The audit's master key is {}{}", DatabaseAudit.masterKeyId(auditMasterKey), previousAuditMasterKey == null ? ""
+                : ", and the one before it " + DatabaseAudit.masterKeyId(previousAuditMasterKey));
         BigDecimal defaultBudget = MonthlyBudgets.defaultLimit(settings);
         StreamLimit streamLimit = streamLimit(settings);
         int tenantCalls = tenantCalls(settings);
@@ -172,7 +176,7 @@ class ApiRole {
             // whose refusals it notes (point 53-5-4-3).
             ModelKeys modelKeys = new DatabaseModelKeys(database, modelKeysMasterKey, previousModelKeysMasterKey);
             ModelChoices modelChoices = new DatabaseModelChoices(database);
-            Audit audit = new DatabaseAudit(database, auditMasterKey);
+            Audit audit = new DatabaseAudit(database, auditMasterKey, previousAuditMasterKey);
             Metering metering = new DatabaseMetering(database);
             Budgets budgets = new DatabaseBudgets(database, pack.policy().timeZone(), defaultBudget, Clock.systemUTC());
             RoutingGateway gateway = Models.gateway(pack, adapters, RoutingGateway.Keys.of(modelKeys, modelChoices), audit, metering,

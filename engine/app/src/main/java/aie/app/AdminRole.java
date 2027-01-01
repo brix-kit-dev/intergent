@@ -5,11 +5,13 @@ import aie.adapters.storepg.PgRuntime;
 import aie.core.metering.api.Budgets;
 import aie.core.metering.internal.DatabaseBudgets;
 import aie.core.tenancy.api.Provisioning;
+import aie.core.tenancy.internal.DatabaseEveryTenant;
 import aie.core.tenancy.internal.DatabaseIdempotencyKeys;
 import aie.core.tenancy.internal.DatabaseModelKeys;
 import aie.core.tenancy.internal.DatabaseProvisioning;
 import aie.core.trust.api.Audit;
 import aie.core.trust.api.AuditTrail;
+import aie.core.trust.internal.AuditKeyRewrap;
 import aie.core.trust.internal.DatabaseAuditTrail;
 import aie.http.RequestDateTimes;
 import aie.modules.conversation.internal.ConversationRetention;
@@ -39,8 +41,9 @@ import tools.jackson.databind.json.JsonMapper;
  * The admin role of blueprint 12.5: opens tenants and applications, issues their first key, revokes all of an
  * application's keys at once when one has leaked (point 89), issues and revokes their site keys, reads a tenant's audit
  * (M3-5-2), sets and reads a tenant's monthly budget (M3-6-2) and its applications' monthly limits for their own keys
- * (point 53-6-1), sets and reads how long a tenant's conversations are kept (point 156), and seals the applications' own model keys again with a new master key (point 53-3), from the command
- * line, with no HTTP entry.
+ * (point 53-6-1), sets and reads how long a tenant's conversations are kept (point 156), and seals the applications' own
+ * model keys (point 53-3) or the tenants' audit keys (point 73) again with a new master key, from the command line, with no
+ * HTTP entry.
  * With the log at INFO, as it is unless set otherwise, and an exit code of 0, standard output holds only what was created,
  * revoked, set, read or sealed again, so a script can take it from there.
  */
@@ -60,17 +63,19 @@ final class AdminRole {
               budget --tenant=<tenant id>
               set-retention --tenant=<tenant id> --conversation-days=<7 to 365>
               retention --tenant=<tenant id>
-              rewrap-model-keys""";
+              rewrap-model-keys
+              rewrap-audit-keys""";
 
     private static final String CELL_CODE = "engine.cell.code";
     /** Blueprint 12.1: the cell code goes into API keys, and anything else would break parsing them. */
     private static final Pattern CELL = Pattern.compile("[a-z0-9]{1,8}");
     /**
-     * The settings a role reads, which no command takes as an option of its own. The model keys' master keys are read only
-     * by rewrap-model-keys; an operator gives them as the api's, in the environment, never on the command line.
+     * The settings a role reads, which no command takes as an option of its own. The master keys are read only by the command
+     * that wraps their keys again; an operator gives them as the api's, in the environment, never on the command line.
      */
     private static final Set<String> SETTINGS = Set.of("role", RoleSettings.DATABASE_URL, RoleSettings.APP_PASSWORD, CELL_CODE,
-            RegionPacks.SETTING, MonthlyBudgets.DEFAULT, ModelKeysMaster.MASTER_KEY, ModelKeysMaster.PREVIOUS_MASTER_KEY);
+            RegionPacks.SETTING, MonthlyBudgets.DEFAULT, ModelKeysMaster.MASTER_KEY, ModelKeysMaster.PREVIOUS_MASTER_KEY,
+            AuditKeys.MASTER_KEY, AuditKeys.PREVIOUS_MASTER_KEY);
     /** The commands of a tenant's budget, which tell its month and its limit as the api does. */
     private static final Set<String> BUDGET_COMMANDS = Set.of("set-budget", "budget");
     private static final Map<String, Options> COMMANDS = Map.ofEntries(
@@ -85,7 +90,8 @@ final class AdminRole {
             Map.entry("budget", new Options(Set.of("tenant"), Set.of())),
             Map.entry("set-retention", new Options(Set.of("tenant", "conversation-days"), Set.of())),
             Map.entry("retention", new Options(Set.of("tenant"), Set.of())),
-            Map.entry("rewrap-model-keys", new Options(Set.of(), Set.of())));
+            Map.entry("rewrap-model-keys", new Options(Set.of(), Set.of())),
+            Map.entry("rewrap-audit-keys", new Options(Set.of(), Set.of())));
     /** One line of the audit, as JSON, which a script can read a line at a time. */
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
@@ -120,14 +126,20 @@ final class AdminRole {
             ZoneId zone = BUDGET_COMMANDS.contains(command.name())
                     ? RegionPacks.read(settings.required(RegionPacks.SETTING)).policy().timeZone() : null;
             BigDecimal defaultBudget = zone == null ? null : MonthlyBudgets.defaultLimit(settings);
-            boolean rewrap = command.name().equals("rewrap-model-keys");
             SecretPort secrets = new EnvironmentSecrets(settings::optional);
+            boolean rewrapAudit = command.name().equals("rewrap-audit-keys");
+            byte[] auditMasterKey = rewrapAudit ? AuditKeys.masterKey(secrets) : null;
+            byte[] previousAuditMasterKey = rewrapAudit ? AuditKeys.previousMasterKey(secrets, auditMasterKey, null) : null;
+            boolean rewrap = command.name().equals("rewrap-model-keys");
             byte[] masterKey = rewrap ? ModelKeysMaster.masterKey(secrets) : null;
             byte[] previousMasterKey = rewrap ? ModelKeysMaster.previousMasterKey(secrets, masterKey, null) : null;
             DatabasePort database = PgRuntime.connect(
                     settings.required(RoleSettings.DATABASE_URL), settings.required(RoleSettings.APP_PASSWORD));
             if (rewrap) {
                 return rewrap(new DatabaseModelKeys(database, masterKey, previousMasterKey));
+            }
+            if (rewrapAudit) {
+                return rewrap(new AuditKeyRewrap(database, new DatabaseEveryTenant(database), auditMasterKey, previousAuditMasterKey));
             }
             if (window != null) {
                 new DatabaseAuditTrail(database).read(command.option("tenant"), window.from(), window.to(),
@@ -231,6 +243,32 @@ final class AdminRole {
         line.put("tenants", rewrapped.tenants());
         line.put("left", rewrapped.leftKeys());
         return JSON.writeValueAsString(line);
+    }
+
+    /**
+     * Wraps every tenant's audit key again with the master key (point 73), and prints what it did as one line of JSON: the IDs
+     * of the master key and the one before it (null without one), how many keys it wrapped again, and how many it left wrapped
+     * by a master key it was not given, which make it a failure as for the model keys. A key that does not open makes it one
+     * too, by the key's ID, after all the others are done.
+     */
+    private static int rewrap(AuditKeyRewrap keys) {
+        AuditKeyRewrap.Rewrapped rewrapped = keys.run();
+        Map<String, Object> line = new LinkedHashMap<>();
+        line.put("master_key_id", rewrapped.masterKeyId());
+        line.put("previous_master_key_id", rewrapped.previousMasterKeyId());
+        line.put("rewrapped", rewrapped.keys());
+        line.put("left", rewrapped.leftKeys());
+        line.put("broken", rewrapped.broken().size());
+        System.out.println(JSON.writeValueAsString(line));
+        rewrapped.broken().forEach(broken -> EngineApplication.failed("Admin failed: " + broken));
+        if (rewrapped.leftKeys() > 0) {
+            return EngineApplication.failed("Admin failed: audit keys are still wrapped by a master key this run was not given: "
+                    + rewrapped.left().entrySet().stream().map(left -> left.getValue() + " by " + left.getKey())
+                            .collect(Collectors.joining(", "))
+                    + ". Give that master key as ENGINE_AUDIT_PREVIOUS_MASTER_KEY, to the api as well, and run rewrap-audit-keys "
+                    + "again.");
+        }
+        return rewrapped.broken().isEmpty() ? 0 : EngineApplication.EXIT_FAILED;
     }
 
     /** One line, the ID and then the key, so a script can read both. This is the only time the key is shown. */

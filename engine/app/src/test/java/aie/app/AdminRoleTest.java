@@ -1065,4 +1065,148 @@ class AdminRoleTest {
         assertThat(output.getErr()).contains("rewrap-model-keys does not take --tenant.", "Usage: --role=admin <command>",
                 "  rewrap-model-keys");
     }
+
+    /** The audit's master key that follows the tests' own (point 73). */
+    private static final byte[] NEW_AUDIT_MASTER_KEY = TestApi.sessionKey(43);
+    private static final String REWRAP_AUDIT = "rewrap-audit-keys";
+    /** Every tenant's audit key as its row keeps it, to show that nothing changed. */
+    private static final String WRAPPED = "SELECT concat_ws(' ', k.*) FROM engine.trust_tenant_keys k ORDER BY key_id";
+
+    private static String auditMasterKey(byte[] key) {
+        return "--engine.audit.master.key=" + base64(key);
+    }
+
+    private static String previousAuditMasterKey(byte[] key) {
+        return "--engine.audit.previous.master.key=" + base64(key);
+    }
+
+    /** A new tenant that said "Hello?" as something sensitive, so that it has an audit key, wrapped by this master key. */
+    private static String tenantWithAnAuditKey(byte[] masterKey) {
+        DatabasePort database = PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD);
+        String tenant = new DatabaseProvisioning(database).createTenant("jp1", null);
+        new DatabaseAudit(database, masterKey).add(new Audit.Entry(null, tenant, "app_a", "eu_a", "conv_a", "msg_a", "customer_chat",
+                Audit.Event.MODEL_CALLED, DataClass.SENSITIVE, "fake", "customer_chat/fake/v1", null, null), new Audit.Content("Hello?", null));
+        return tenant;
+    }
+
+    /**
+     * Point 73: rewrap-audit-keys wraps every tenant's audit key of the previous master key again with the master key, and
+     * prints one line of JSON. The key itself and its ID stay, so the HMACs of the entries before can still be checked. Run
+     * again, it wraps none. Neither master key is shown.
+     */
+    @Test
+    void rewrapAuditKeysWrapsTheKeysAgainAndPrintsOneLineOfJson(CapturedOutput output) throws Exception {
+        TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.trust_tenant_keys");
+        created(output, "create-tenant");
+        String first = tenantWithAnAuditKey(TestApi.AUDIT_MASTER_KEY);
+        String second = tenantWithAnAuditKey(TestApi.AUDIT_MASTER_KEY);
+        String since = tenantWithAnAuditKey(NEW_AUDIT_MASTER_KEY);
+        byte[] key = TenantKeyProbe.key(DATABASE, first);
+        String ofTheSince = "SELECT concat_ws(' ', k.*) FROM engine.trust_tenant_keys k WHERE tenant_id = '" + since + "'";
+        List<String> sinceBefore = rows(ofTheSince);
+        List<String> ids = rows("SELECT concat_ws(' ', key_id, tenant_id, created_at) FROM engine.trust_tenant_keys ORDER BY 1");
+        String newId = TenantKeyProbe.masterKeyId(NEW_AUDIT_MASTER_KEY);
+        String previousId = TenantKeyProbe.masterKeyId(TestApi.AUDIT_MASTER_KEY);
+
+        assertThat(created(output, REWRAP_AUDIT, auditMasterKey(NEW_AUDIT_MASTER_KEY), previousAuditMasterKey(TestApi.AUDIT_MASTER_KEY)))
+                .isEqualTo("{\"master_key_id\":\"" + newId + "\",\"previous_master_key_id\":\"" + previousId + "\",\"rewrapped\":2,\"left\":0,\"broken\":0}");
+
+        assertThat(rows("SELECT DISTINCT master_key_id FROM engine.trust_tenant_keys")).containsExactly(newId);
+        assertThat(TenantKeyProbe.key(DATABASE, first, NEW_AUDIT_MASTER_KEY)).isEqualTo(key);
+        assertThat(TenantKeyProbe.key(DATABASE, second, NEW_AUDIT_MASTER_KEY)).isNotEqualTo(key);
+        assertThat(rows(ofTheSince)).isEqualTo(sinceBefore);
+        assertThat(rows("SELECT concat_ws(' ', key_id, tenant_id, created_at) FROM engine.trust_tenant_keys ORDER BY 1")).isEqualTo(ids);
+        List<String> once = rows(WRAPPED);
+        assertThat(created(output, REWRAP_AUDIT, auditMasterKey(NEW_AUDIT_MASTER_KEY), previousAuditMasterKey(TestApi.AUDIT_MASTER_KEY)))
+                .isEqualTo("{\"master_key_id\":\"" + newId + "\",\"previous_master_key_id\":\"" + previousId + "\",\"rewrapped\":0,\"left\":0,\"broken\":0}");
+        assertThat(rows(WRAPPED)).isEqualTo(once);
+        assertThat(output.toString()).doesNotContain(base64(NEW_AUDIT_MASTER_KEY), base64(TestApi.AUDIT_MASTER_KEY), base64(key));
+    }
+
+    /** Keys that a master key wrapped which the run was not given fail it, by that key's ID, and stay as they were. */
+    @Test
+    void rewrapAuditKeysFailsWhileAMasterKeyItWasNotGivenWrapsKeys(CapturedOutput output) throws Exception {
+        TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.trust_tenant_keys");
+        tenantWithAnAuditKey(TestApi.AUDIT_MASTER_KEY);
+        tenantWithAnAuditKey(TestApi.AUDIT_MASTER_KEY);
+        List<String> before = rows(WRAPPED);
+        int printed = output.getOut().length();
+
+        assertThat(admin(REWRAP_AUDIT, auditMasterKey(NEW_AUDIT_MASTER_KEY))).isEqualTo(EngineApplication.EXIT_FAILED);
+
+        assertThat(output.getOut().substring(printed).strip()).isEqualTo("{\"master_key_id\":\""
+                + TenantKeyProbe.masterKeyId(NEW_AUDIT_MASTER_KEY) + "\",\"previous_master_key_id\":null,\"rewrapped\":0,\"left\":2,\"broken\":0}");
+        assertThat(output.getErr()).contains("Admin failed: audit keys are still wrapped by a master key this run was not given: 2 by "
+                + TenantKeyProbe.masterKeyId(TestApi.AUDIT_MASTER_KEY) + ". Give that master key as ENGINE_AUDIT_PREVIOUS_MASTER_KEY, "
+                + "to the api as well, and run rewrap-audit-keys again.");
+        assertThat(rows(WRAPPED)).isEqualTo(before);
+    }
+
+    /**
+     * Keys that do not open fail the run, each by its ID, and stay as they were. They keep no other tenant's from being wrapped
+     * again, and the line of JSON tells whether they alone are left, as then the previous master key has nothing more to open.
+     */
+    @Test
+    void rewrapAuditKeysGoesOnPastKeysThatDoNotOpen(CapturedOutput output) throws Exception {
+        TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.trust_tenant_keys");
+        List<String> broken = List.of(tenantWithAnAuditKey(TestApi.AUDIT_MASTER_KEY), tenantWithAnAuditKey(TestApi.AUDIT_MASTER_KEY));
+        TestDatabase.asAdmin(DATABASE, "UPDATE engine.trust_tenant_keys SET wrapped = overlay(wrapped PLACING CASE WHEN"
+                + " substr(wrapped, 30, 1) = 'A' THEN 'B' ELSE 'A' END FROM 30 FOR 1)");
+        String ofTheBroken = "SELECT concat_ws(' ', k.*) FROM engine.trust_tenant_keys k WHERE tenant_id IN ('" + String.join("', '", broken)
+                + "') ORDER BY key_id";
+        List<String> before = rows(ofTheBroken);
+        String unknown = tenantWithAnAuditKey(TestApi.sessionKey(45));
+        String other = tenantWithAnAuditKey(TestApi.AUDIT_MASTER_KEY);
+        int printed = output.getOut().length();
+
+        assertThat(admin(REWRAP_AUDIT, auditMasterKey(NEW_AUDIT_MASTER_KEY), previousAuditMasterKey(TestApi.AUDIT_MASTER_KEY)))
+                .isEqualTo(EngineApplication.EXIT_FAILED);
+
+        assertThat(output.getOut().substring(printed).strip()).endsWith("\"rewrapped\":1,\"left\":1,\"broken\":2}");
+        for (String tenant : broken) {
+            assertThat(output.getErr()).contains("Admin failed: The audit key " + rows("SELECT key_id FROM engine.trust_tenant_keys WHERE"
+                    + " tenant_id = '" + tenant + "'").getFirst() + " of tenant " + tenant + " does not open with the master key");
+        }
+        assertThat(output.getErr()).contains("not given: 1 by " + TenantKeyProbe.masterKeyId(TestApi.sessionKey(45)));
+        assertThat(rows(ofTheBroken)).isEqualTo(before);
+        assertThat(TenantKeyProbe.key(DATABASE, other, NEW_AUDIT_MASTER_KEY)).hasSize(32);
+
+        TestDatabase.asAdmin(DATABASE, "DELETE FROM engine.trust_tenant_keys WHERE tenant_id = '" + unknown + "'");
+        assertThat(admin(REWRAP_AUDIT, auditMasterKey(NEW_AUDIT_MASTER_KEY), previousAuditMasterKey(TestApi.AUDIT_MASTER_KEY)))
+                .as("with the broken ones alone left").isEqualTo(EngineApplication.EXIT_FAILED);
+        assertThat(output.getOut().strip()).endsWith("\"rewrapped\":0,\"left\":0,\"broken\":2}");
+    }
+
+    /** The audit's master keys are refused as the api refuses them, by their variables, before the database, and never shown. */
+    @Test
+    void rewrapAuditKeysRefusesItsMasterKeysBeforeTheDatabase(CapturedOutput output) {
+        String shortKey = base64(TestApi.sessionKey(44, 16));
+        String longKey = base64(TestApi.sessionKey(44, 33));
+
+        for (List<String> keys : List.of(List.<String>of(), List.of("--engine.audit.master.key=" + shortKey),
+                List.of(auditMasterKey(NEW_AUDIT_MASTER_KEY), "--engine.audit.previous.master.key=not*base64*previous"),
+                List.of(auditMasterKey(NEW_AUDIT_MASTER_KEY), "--engine.audit.previous.master.key=" + longKey),
+                List.of(auditMasterKey(NEW_AUDIT_MASTER_KEY), previousAuditMasterKey(NEW_AUDIT_MASTER_KEY)))) {
+            List<String> args = new ArrayList<>(List.of(REWRAP_AUDIT, "--engine.app.password=wrong-secret-value"));
+            args.addAll(keys);
+            assertThat(admin(args.toArray(String[]::new))).as(keys.toString()).isEqualTo(EngineApplication.EXIT_FAILED);
+        }
+
+        assertThat(output.getErr()).contains(
+                "Admin failed: ENGINE_AUDIT_MASTER_KEY is required. Make one with: openssl rand -base64 32",
+                "Admin failed: ENGINE_AUDIT_MASTER_KEY must hold 32 bytes, and this one holds 16.",
+                "Admin failed: ENGINE_AUDIT_PREVIOUS_MASTER_KEY is not base64",
+                "Admin failed: ENGINE_AUDIT_PREVIOUS_MASTER_KEY must hold 32 bytes, and this one holds 33.",
+                "Admin failed: ENGINE_AUDIT_PREVIOUS_MASTER_KEY is the same as ENGINE_AUDIT_MASTER_KEY. It holds the master key before "
+                        + "that one, and only while admin rewrap-audit-keys wraps the keys it wrapped again.")
+                .doesNotContain("password authentication failed");
+        assertThat(output.toString()).doesNotContain("not*base64*previous", shortKey, longKey, base64(NEW_AUDIT_MASTER_KEY));
+    }
+
+    @Test
+    void rewrapAuditKeysTakesNoOption(CapturedOutput output) {
+        assertThat(admin(REWRAP_AUDIT, "--tenant=ten_x", auditMasterKey(NEW_AUDIT_MASTER_KEY))).isEqualTo(EngineApplication.EXIT_USAGE);
+
+        assertThat(output.getErr()).contains("rewrap-audit-keys does not take --tenant.", "  rewrap-audit-keys");
+    }
 }

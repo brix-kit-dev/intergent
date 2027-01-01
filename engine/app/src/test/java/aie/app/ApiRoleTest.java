@@ -3176,6 +3176,66 @@ class ApiRoleTest {
     }
 
     /**
+     * Point 73: while the audit's master key changes, the role opens the tenants' keys that the previous one wrapped, so a
+     * sensitive message is still answered. With the new one alone, no model is asked, as its entry cannot be kept. The log
+     * names both by their IDs, for whoever compares them with those of the command that wraps the keys again.
+     */
+    @Test
+    void whileTheAuditsMasterKeyChangesSensitiveMessagesAreAnswered(CapturedOutput output) throws Exception {
+        Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
+        String tenant = provisioning.createTenant("jp1", null);
+        String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "public")).key();
+        String id = JSON.readValue(startConversation(key, "rotating-1", "{\"external_user_id\":\"host-user-1\"}").body(),
+                Conversation.class).getId();
+        String sensitive = "{\"text\":\"[fake pieces=1 delay=1ms] My diagnosis, please\",\"data_class\":\"sensitive\"}";
+        assertThat(JSON.readValue(sendMessage(key, "rotating-2", id, sensitive).body(), Message.class).getStatus())
+                .hasToString("completed");
+        String next = "--engine.audit.master.key=" + base64(TestApi.sessionKey(43));
+
+        try (ConfigurableApplicationContext changing = ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD),
+                TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.ANTHROPIC_ADDRESS_SETTING, TestApi.MODEL_KEYS_KEY_SETTING,
+                TestApi.BUDGET_SETTING, next, "--engine.audit.previous.master.key=" + base64(TestApi.AUDIT_MASTER_KEY))) {
+            assertThat(JSON.readValue(sendMessage(((ServletWebServerApplicationContext) changing).getWebServer().getPort(), key,
+                    "rotating-3", id, sensitive).body(), Message.class).getStatus()).hasToString("completed");
+        }
+        String nextId = TenantKeyProbe.masterKeyId(TestApi.sessionKey(43));
+        assertThat(output.getAll()).contains("The audit's master key is " + nextId + ", and the one before it "
+                + TenantKeyProbe.masterKeyId(TestApi.AUDIT_MASTER_KEY)).doesNotContain(base64(TestApi.sessionKey(43)));
+        try (ConfigurableApplicationContext tooSoon = ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD),
+                TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.ANTHROPIC_ADDRESS_SETTING, TestApi.MODEL_KEYS_KEY_SETTING,
+                TestApi.BUDGET_SETTING, next)) {
+            Message answer = JSON.readValue(sendMessage(((ServletWebServerApplicationContext) tooSoon).getWebServer().getPort(), key,
+                    "rotating-4", id, sensitive).body(), Message.class);
+            assertThat(answer.getStatus() + " " + answer.getCode()).isEqualTo("failed stream_interrupted");
+        }
+        assertThat(output.getAll().lines()).anyMatch(line -> line.endsWith("The audit's master key is " + nextId));
+    }
+
+    /** Point 73: the audit's previous master key is refused as the model keys' is, before the database, and never shown. */
+    @Test
+    void aPreviousAuditMasterKeyThatIsNoOtherKeyOf32BytesIsRefusedWithoutPrintingIt(CapturedOutput output) {
+        String shortKey = base64(TestApi.sessionKey(44, 16));
+        String masterKey = base64(TestApi.AUDIT_MASTER_KEY);
+        String modelKeysKey = base64(TestApi.MODEL_KEYS_MASTER_KEY);
+
+        for (String key : List.of("not*base64*previous", shortKey, masterKey, modelKeysKey)) {
+            assertThat(ApiRole.run(address(), password("wrong-secret-value"), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.ANTHROPIC_ADDRESS_SETTING,
+                    TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, "--engine.audit.previous.master.key=" + key))
+                    .isEqualTo(EngineApplication.EXIT_FAILED);
+        }
+
+        assertThat(output.getErr()).contains("Startup refused: ENGINE_AUDIT_PREVIOUS_MASTER_KEY is not base64",
+                "Startup refused: ENGINE_AUDIT_PREVIOUS_MASTER_KEY must hold 32 bytes, and this one holds 16. Make one with: "
+                        + "openssl rand -base64 32",
+                "Startup refused: ENGINE_AUDIT_PREVIOUS_MASTER_KEY is the same as ENGINE_AUDIT_MASTER_KEY. It holds the master key before "
+                        + "that one, and only while admin rewrap-audit-keys wraps the keys it wrapped again.",
+                "Startup refused: ENGINE_AUDIT_PREVIOUS_MASTER_KEY must differ from ENGINE_MODEL_KEYS_MASTER_KEY, so that one key that "
+                        + "leaks does not open what the other keeps. Make one with: openssl rand -base64 32")
+                .doesNotContain("password authentication failed");
+        assertThat(output.toString()).doesNotContain("not*base64*previous", shortKey, masterKey, modelKeysKey);
+    }
+
+    /**
      * Point 53-2-1 on the real database: the role seals the applications' own model keys by their own master key, not by
      * the audit's, and opens them again.
      */

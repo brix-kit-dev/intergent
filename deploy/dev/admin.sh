@@ -19,5 +19,13 @@ ENGINE_MODEL_KEYS_PREVIOUS_MASTER_KEY=$(sed -n 's/^ENGINE_MODEL_KEYS_PREVIOUS_MA
 if [ -n "$ENGINE_MODEL_KEYS_PREVIOUS_MASTER_KEY" ]; then
   export ENGINE_MODEL_KEYS_PREVIOUS_MASTER_KEY
 fi
+# rewrap-audit-keys wraps the tenants' audit keys again with the audit's master key (point 73), and reads both of its master
+# keys as api.sh gives them. No other command reads them.
+ENGINE_AUDIT_MASTER_KEY=$(sed -n 's/^ENGINE_AUDIT_MASTER_KEY=//p' .env)
+export ENGINE_AUDIT_MASTER_KEY
+ENGINE_AUDIT_PREVIOUS_MASTER_KEY=$(sed -n 's/^ENGINE_AUDIT_PREVIOUS_MASTER_KEY=//p' .env)
+if [ -n "$ENGINE_AUDIT_PREVIOUS_MASTER_KEY" ]; then
+  export ENGINE_AUDIT_PREVIOUS_MASTER_KEY
+fi
 
 exec java -jar ../../engine/app/target/engine.jar --role=admin "$@"

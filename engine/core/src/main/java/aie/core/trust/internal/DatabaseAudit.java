@@ -31,8 +31,24 @@ public final class DatabaseAudit implements Audit {
      * @throws IllegalArgumentException for a master key that is not 32 bytes
      */
     public DatabaseAudit(DatabasePort database, byte[] masterKey) {
+        this(database, masterKey, null);
+    }
+
+    /**
+     * With the master key before this one, which opens the keys it wrapped until {@link AuditKeyRewrap} has wrapped them
+     * again (point 73). The first key of a tenant is wrapped by the master key.
+     *
+     * @param previousMasterKey the master key before this one, or null without one
+     * @throws IllegalArgumentException for a master key that is not 32 bytes, or a previous one that is not or is the same
+     */
+    public DatabaseAudit(DatabasePort database, byte[] masterKey, byte[] previousMasterKey) {
         this.database = Objects.requireNonNull(database, "The audit is kept in the database");
-        this.keys = new TenantKeys(masterKey);
+        this.keys = new TenantKeys(masterKey, previousMasterKey);
+    }
+
+    /** A master key's ID, which a row names the master key by that wrapped its key, and which may be shown. */
+    public static String masterKeyId(byte[] masterKey) {
+        return TenantKeys.idOf(masterKey);
     }
 
     /** For a role whose calls hold nothing sensitive, so that it is not given the master key (point 148). */

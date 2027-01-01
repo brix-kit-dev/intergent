@@ -6,12 +6,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import aie.adapters.storepg.PgPool;
 import aie.adapters.storepg.PgRuntime;
 import aie.adapters.storepg.TestDatabase;
-import aie.core.trust.api.Audit;
+import aie.core.tenancy.api.EveryTenant;
 import aie.core.trust.api.Audit.Content;
 import aie.core.trust.api.Audit.Entry;
 import aie.core.trust.api.Audit.Event;
+import aie.core.trust.api.Audit;
 import aie.core.trust.api.AuditTrail.Recorded;
 import aie.core.trust.api.DataClass;
+import aie.core.trust.internal.AuditKeyRewrap;
 import aie.core.trust.internal.DatabaseAudit;
 import aie.core.trust.internal.DatabaseAuditTrail;
 import aie.ports.DatabaseException;
@@ -19,6 +21,7 @@ import aie.ports.DatabasePort;
 import aie.ports.Row;
 import aie.ports.Tx;
 import java.io.IOException;
+import java.lang.reflect.Proxy;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
@@ -594,11 +597,11 @@ class DatabaseAuditTest {
 
     /**
      * M3-5-3: the database keeps a tenant's key wrapped, 80 characters of base64, and never in the clear, and the master
-     * key it names is 16 hex digits; engine_app may read and add tenant keys and nothing more, so it can neither change
-     * one nor destroy one.
+     * key it names is 16 hex digits; engine_app may read and add tenant keys, and wrap one again (point 73), and nothing
+     * more, so it can neither move one nor delete one.
      */
     @Test
-    void aTenantKeyIsKeptWrappedAndCannotBeChangedOrDeleted() throws Exception {
+    void aTenantKeyIsKeptWrappedAndCannotBeMovedOrDeleted() throws Exception {
         audit.add(sensitive(TENANT, Event.MODEL_CALLED), new Content("Hi", null));
         byte[] key = TenantKeyProbe.key(DATABASE, TENANT);
         String hex = HexFormat.of().formatHex(key);
@@ -608,10 +611,9 @@ class DatabaseAuditTest {
         assertThat(key).hasSize(32);
         assertThat(before).singleElement().asString().doesNotContain(hex, base64.substring(0, 40));
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT length(wrapped) FROM engine.trust_tenant_keys")).containsExactly("80");
-        for (String sql : List.of("UPDATE trust_tenant_keys SET wrapped = wrapped", "DELETE FROM trust_tenant_keys",
-                "TRUNCATE trust_tenant_keys", "SELECT key_id FROM trust_tenant_keys FOR UPDATE")) {
-            assertThatThrownBy(() -> pool.inTenantTx(TENANT, tx -> sql.startsWith("SELECT")
-                    ? tx.query(sql, row -> row.string("key_id")).size() : tx.update(sql)))
+        for (String sql : List.of("UPDATE trust_tenant_keys SET key_id = 'tk_x'", "UPDATE trust_tenant_keys SET tenant_id = 'ten_b'",
+                "UPDATE trust_tenant_keys SET created_at = now()", "DELETE FROM trust_tenant_keys", "TRUNCATE trust_tenant_keys")) {
+            assertThatThrownBy(() -> pool.inTenantTx(TENANT, tx -> tx.update(sql)))
                     .as(sql).isInstanceOf(DatabaseException.class).hasStackTraceContaining("permission denied");
         }
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT concat_ws(' ', k.*) FROM engine.trust_tenant_keys k")).isEqualTo(before);
@@ -623,6 +625,71 @@ class DatabaseAuditTest {
                 add.formatted("0123456789abcde", "A".repeat(80)), "trust_tenant_keys_master_key_id_check");
         unfit.forEach((sql, check) -> assertThatThrownBy(() -> pool.inTenantTx("ten_unfit", tx -> tx.update(sql.replace("'ten_a'", "'ten_unfit'"))))
                 .as(sql).isInstanceOf(DatabaseException.class).hasStackTraceContaining("violates check constraint \"" + check + "\""));
+    }
+
+    /**
+     * Point 73: while the master key changes, the audit opens a key that the one before it wrapped, and wraps the first key
+     * of a tenant with the new one. What it opened stays wrapped as it was.
+     */
+    @Test
+    void whileTheMasterKeyChangesTheKeysOfThePreviousOneOpen() throws Exception {
+        byte[] next = TestApi.sessionKey(12);
+        audit.add(sensitive(TENANT, Event.MODEL_CALLED), new Content("Same words", null));
+        DatabaseAudit changing = new DatabaseAudit(pool, next, TestApi.AUDIT_MASTER_KEY);
+
+        changing.add(sensitive(TENANT, Event.MODEL_CALLED), new Content("Same words", null));
+        changing.add(sensitive("ten_b", Event.MODEL_CALLED), new Content("Same words", null));
+
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT tenant_id || ' ' || master_key_id FROM engine.trust_tenant_keys ORDER BY 1"))
+                .containsExactly("ten_a " + TenantKeyProbe.masterKeyId(TestApi.AUDIT_MASTER_KEY), "ten_b " + TenantKeyProbe.masterKeyId(next));
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(DISTINCT question_hmac) FROM engine.trust_audit_records"
+                + " WHERE tenant_id = 'ten_a'")).containsExactly("1");
+        assertThatThrownBy(() -> new DatabaseAudit(pool, TestApi.sessionKey(13), next).add(sensitive(TENANT, Event.MODEL_CALLED),
+                        new Content("Hi", null))).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("was wrapped by the master key " + TenantKeyProbe.masterKeyId(TestApi.AUDIT_MASTER_KEY))
+                .hasMessageEndingWith(", nor by the previous one, " + TenantKeyProbe.masterKeyId(next));
+    }
+
+    /** Point 73: a tenant whose transaction the database asks to redo is counted once. */
+    @Test
+    void aRewrapThatIsRedoneCountsEachKeyOnce() throws SQLException {
+        byte[] next = TestApi.sessionKey(12);
+        audit.add(sensitive(TENANT, Event.MODEL_CALLED), new Content("Hi", null));
+        new DatabaseAudit(pool, TestApi.sessionKey(13)).add(sensitive("ten_b", Event.MODEL_CALLED), new Content("Hi", null));
+        DatabasePort redoing = (DatabasePort) Proxy.newProxyInstance(DatabaseAuditTest.class.getClassLoader(), new Class<?>[] {DatabasePort.class},
+                (proxy, method, arguments) -> {
+                    @SuppressWarnings("unchecked")
+                    Function<Tx, Object> work = (Function<Tx, Object>) arguments[1];
+                    return pool.inTenantTx((String) arguments[0], tx -> {
+                        work.apply(new Tx() {
+                            @Override
+                            public int update(String sql, Object... values) {
+                                return 1;
+                            }
+
+                            @Override
+                            public <R> List<R> query(String sql, Function<Row, R> mapper, Object... values) {
+                                return tx.query(sql, mapper, values);
+                            }
+                        });
+                        return work.apply(tx);
+                    });
+                });
+        EveryTenant both = (what, work) -> work.applyAsInt(TENANT) + work.applyAsInt("ten_b");
+
+        AuditKeyRewrap.Rewrapped rewrapped = new AuditKeyRewrap(redoing, both, next, TestApi.AUDIT_MASTER_KEY).run();
+
+        assertThat(rewrapped.keys()).isEqualTo(1);
+        assertThat(rewrapped.left()).hasSize(1).containsValue(1);
+    }
+
+    /** Point 73: the previous master key is 32 bytes too, and another one than the master key. */
+    @Test
+    void thePreviousMasterKeyIsAnotherOfThirtyTwoBytes() {
+        for (byte[] wrong : List.of(new byte[31], new byte[33], TestApi.AUDIT_MASTER_KEY)) {
+            assertThatThrownBy(() -> new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY, wrong)).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageStartingWith("The audit's previous master key ");
+        }
     }
 
     /** Point 148: a role whose calls hold nothing sensitive has no master key, and cannot keep an entry that needs one. */
