@@ -107,6 +107,18 @@ public final class DatabaseMessages implements Messages {
             FOR UPDATE OF l, m SKIP LOCKED
             """;
     /**
+     * A tenant's answers whose writers have let their leases run out, the longest ago first. Nobody waits for these, so a
+     * writer that was held up, as while the database was down, first gets the time of two renewals to go on.
+     */
+    private static final String UNATTENDED = """
+            SELECT c.application_id, m.conversation_id, m.message_id
+            FROM conversation_messages m
+            JOIN conversation_answer_leases l ON l.tenant_id = m.tenant_id AND l.message_id = m.message_id
+            JOIN conversation_conversations c ON c.tenant_id = m.tenant_id AND c.conversation_id = m.conversation_id
+            WHERE m.tenant_id = ? AND m.status = 'in_progress' AND l.expires_at <= now() - interval '10 seconds'
+            ORDER BY l.expires_at
+            """;
+    /**
      * An answer that has ended is left out here, and so is one with a cancel request, for any event but
      * message.cancelled. The database would refuse their event anyway.
      */
@@ -537,6 +549,35 @@ public final class DatabaseMessages implements Messages {
         }
     }
 
+    /**
+     * Ends a tenant's answers whose writers have gone away and that nobody reads, each as {@link #endIfExpired} does, and
+     * returns how many (point 154). An answer that cannot be ended stops no other.
+     *
+     * @throws DatabaseException after all the others are done, if some could not be ended
+     */
+    public int endUnattended(String tenantId) {
+        int ended = 0;
+        DatabaseException first = null;
+        for (Unattended answer : database.inTenantTx(tenantId, tx -> tx.query(UNATTENDED, Unattended::of, tenantId))) {
+            if (Thread.currentThread().isInterrupted()) {
+                break;
+            }
+            try {
+                Owner application = new Owner(null, tenantId, answer.applicationId());
+                if (endIfExpired(application, answer.conversationId(), answer.messageId()) instanceof Expiry.Ended) {
+                    ended++;
+                }
+            } catch (DatabaseException e) {
+                LOG.warn("Answer {} has no writer any more and could not be ended: {}", answer.messageId(), e.toString());
+                first = first == null ? e : first;
+            }
+        }
+        if (first != null) {
+            throw first;
+        }
+        return ended;
+    }
+
     private Expiry lookAtTheLease(Owner caller, String conversationId, String messageId) {
         Optional<Expiry> outcome;
         try {
@@ -601,6 +642,14 @@ public final class DatabaseMessages implements Messages {
         return !tx.query(ADD_EVENT, row -> row.number("seq"), ending.wireName(), null, cancelled ? 0L : null,
                 cancelled ? 0L : null, cancelled ? null : ErrorCode.STREAM_INTERRUPTED.wireName(),
                 caller.applicationId(), conversationId, messageId, ending.wireName()).isEmpty();
+    }
+
+    /** An answer whose writer has gone away. */
+    private record Unattended(String applicationId, String conversationId, String messageId) {
+
+        static Unattended of(Row row) {
+            return new Unattended(row.string("application_id"), row.string("conversation_id"), row.string("message_id"));
+        }
     }
 
     /** An answer's lease as a reader holds it. */

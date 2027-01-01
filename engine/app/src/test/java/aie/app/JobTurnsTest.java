@@ -38,10 +38,8 @@ class JobTurnsTest {
 
     private static final Owner BUSY = new Owner("key_a", "ten_a", "app_a");
     private static final Owner OTHER = new Owner("key_b", "ten_b", "app_b");
-    /** How many jobs a worker has at once here. */
-    private static final int AT_ONCE = 2;
-    /** One is for its recurring task, and runs jobs besides. */
-    private static final int THREADS = AT_ONCE + 1;
+    /** How many jobs a worker has at once here, its recurring task among them. */
+    private static final int THREADS = 3;
 
     @Container
     private static final PostgreSQLContainer DATABASE = TestDatabase.container();
@@ -75,7 +73,7 @@ class JobTurnsTest {
 
     private PgScheduler worker(JobPort.Runner runner) {
         PgScheduler worker = PgScheduler.of(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD,
-                List.of(new Recurring("tidy", Duration.ofHours(1), () -> runs.add("tidy"))), AT_ONCE, runner);
+                List.of(new Recurring("tidy", Duration.ofHours(1), () -> runs.add("tidy"))), THREADS, runner);
         worker.start();
         return worker;
     }

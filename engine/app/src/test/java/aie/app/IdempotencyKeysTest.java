@@ -11,6 +11,7 @@ import aie.adapters.storepg.TestDatabase;
 import aie.core.tenancy.api.IdempotencyKeys;
 import aie.core.tenancy.api.IdempotencyKeys.Claim;
 import aie.core.tenancy.api.IdempotencyKeys.Key;
+import aie.core.tenancy.internal.DatabaseEveryTenant;
 import aie.core.tenancy.internal.DatabaseIdempotencyKeys;
 import aie.ports.DatabaseBusyException;
 import aie.ports.DatabaseException;
@@ -55,6 +56,7 @@ class IdempotencyKeysTest {
     @Container
     private static final PostgreSQLContainer DATABASE = TestDatabase.container();
 
+    private static PgDatabase database;
     private static DatabaseIdempotencyKeys keys;
 
     @BeforeAll
@@ -65,8 +67,9 @@ class IdempotencyKeysTest {
         assertThat(MigrateRole.run(
                         "--engine.database.url=" + DATABASE.getJdbcUrl(), "--engine.owner.password=" + TestDatabase.OWNER_PASSWORD))
                 .isZero();
-        keys = new DatabaseIdempotencyKeys(new PgDatabase(
-                new DriverManagerDataSource(DATABASE.getJdbcUrl(), "engine_app", TestDatabase.APP_PASSWORD), Duration.ofSeconds(30)));
+        database = new PgDatabase(
+                new DriverManagerDataSource(DATABASE.getJdbcUrl(), "engine_app", TestDatabase.APP_PASSWORD), Duration.ofSeconds(30));
+        keys = new DatabaseIdempotencyKeys(database);
     }
 
     @BeforeEach
@@ -160,6 +163,19 @@ class IdempotencyKeysTest {
                 SELECT column_name FROM information_schema.column_privileges
                 WHERE table_name = 'tenancy_idempotency_keys' AND grantee = 'engine_system' ORDER BY 1
                 """)).containsExactly("expires_at", "tenant_id");
+    }
+
+    /** Red line T-5, as for the function above: work that is done tenant by tenant learns their IDs, and nothing else (point 154). */
+    @Test
+    void theListOfTenantsTellsTheirIdsOnly() throws SQLException {
+        assertThat(TestDatabase.firstColumn(DATABASE, """
+                SELECT pg_get_function_result(p.oid) || ' ' || (SELECT string_agg(g.grantee::regrole::text, ',' ORDER BY g.grantee::regrole::text)
+                    FROM aclexplode(p.proacl) g)
+                FROM pg_proc p WHERE p.proname = 'tenancy_list_tenants'
+                """)).containsExactly("TABLE(tenant_id text) engine_app,engine_system");
+        List<String> tenants = new ArrayList<>();
+        assertThat(new DatabaseEveryTenant(database).sum("tenants", tenantId -> tenants.add(tenantId) ? 1 : 0)).isEqualTo(2);
+        assertThat(tenants).containsExactly("ten_a", "ten_b");
     }
 
     private static void change(String assignment) throws SQLException {

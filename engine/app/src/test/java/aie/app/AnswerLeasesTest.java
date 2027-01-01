@@ -9,6 +9,7 @@ import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.EndUsers;
 import aie.core.tenancy.api.Provisioning;
 import aie.core.tenancy.internal.DatabaseEndUsers;
+import aie.core.tenancy.internal.DatabaseEveryTenant;
 import aie.core.tenancy.internal.DatabaseProvisioning;
 import aie.core.trust.api.DataClass;
 import aie.modules.conversation.api.Conversations;
@@ -34,6 +35,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -46,8 +48,11 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -545,5 +550,166 @@ class AnswerLeasesTest {
             Thread.sleep(50);
         }
         throw new AssertionError("No writer came to wait on a lock");
+    }
+
+    /** Out for longer than a writer that was held up needs to renew. */
+    private static void longGone(String answer) throws SQLException {
+        leaseEnds(answer, "now() - interval '11 seconds'");
+    }
+
+    private static int endUnattended() {
+        return new DatabaseEveryTenant(database).sum("unattended answers", new DatabaseMessages(database)::endUnattended);
+    }
+
+    /** Point 154: an answer that nobody reads ends too, as a reader would end it, in every tenant. */
+    @Test
+    void theWorkerEndsWhatNobodyReads() throws SQLException {
+        Owner caller = newApplication();
+        String conversation = newConversation(caller);
+        String completed = newAnswer(caller, conversation);
+        longGone(completed);
+        messages.complete(caller, conversation, completed, USAGE);
+        String cancelled = newAnswer(caller, conversation);
+        messages.requestCancel(caller, conversation, cancelled);
+        String running = newAnswer(caller, conversation);
+        Owner other = newApplication();
+        String otherConversation = newConversation(other);
+        String gone = newAnswer(other, otherConversation);
+        longGone(cancelled);
+        longGone(gone);
+
+        assertThat(endUnattended()).isEqualTo(2);
+
+        assertThat(found(caller, conversation, completed)).extracting(Message::status, Message::usage).containsExactly(Status.COMPLETED, USAGE);
+        assertThat(found(caller, conversation, cancelled)).extracting(Message::status, Message::text, Message::usage)
+                .containsExactly(Status.CANCELLED, "Hal", new Usage(0, 0));
+        assertThat(found(caller, conversation, running).status()).isEqualTo(Status.IN_PROGRESS);
+        assertThat(found(other, otherConversation, gone)).extracting(Message::status, Message::code)
+                .containsExactly(Status.FAILED, ErrorCode.STREAM_INTERRUPTED);
+        assertThat(endUnattended()).isZero();
+    }
+
+    /** Point 154: one that cannot be ended stops neither its tenant's others nor another tenant's, and the run still fails. */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void anAnswerThatCannotBeEndedStopsNoOther(CapturedOutput output) throws SQLException {
+        Owner caller = newApplication();
+        String conversation = newConversation(caller);
+        String refused = newAnswer(caller, conversation);
+        String next = newAnswer(caller, conversation);
+        Owner other = newApplication();
+        String otherConversation = newConversation(other);
+        String others = newAnswer(other, otherConversation);
+        leaseEnds(refused, "now() - interval '1 hour'");
+        longGone(next);
+        longGone(others);
+        TestDatabase.asAdmin(DATABASE, """
+                CREATE FUNCTION engine.refuse() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE ''not this one''; END';
+                CREATE TRIGGER refuse BEFORE INSERT ON engine.conversation_events
+                    FOR EACH ROW WHEN (NEW.message_id = '%s') EXECUTE FUNCTION engine.refuse();
+                """.formatted(refused));
+        try {
+            assertThatThrownBy(AnswerLeasesTest::endUnattended).isInstanceOf(DatabaseException.class)
+                    .hasMessageContaining("unattended answers of 1 tenant(s)").hasMessageContaining(caller.tenantId())
+                    .hasStackTraceContaining("not this one");
+            // P0001 is a RAISE of the database's own.
+            assertThat(output).contains("Answer " + refused + " has no writer any more and could not be ended").contains("SQLState P0001");
+        } finally {
+            TestDatabase.asAdmin(DATABASE, "DROP FUNCTION engine.refuse CASCADE");
+        }
+
+        assertThat(found(caller, conversation, refused).status()).isEqualTo(Status.IN_PROGRESS);
+        assertThat(found(caller, conversation, next).status()).isEqualTo(Status.FAILED);
+        assertThat(found(other, otherConversation, others).status()).isEqualTo(Status.FAILED);
+    }
+
+    /** Point 154: an answer that its writer is at again, after a while in which it could not renew, keeps its writer. */
+    @Test
+    @Timeout(60)
+    void anAnswerWhoseWriterIsAtItAgainGoesOn() throws SQLException {
+        Owner caller = newApplication();
+        String conversation = newConversation(caller);
+        String answer = newAnswer(caller, conversation);
+        longGone(answer);
+        try (Connection writer = TestDatabase.admin(DATABASE); Statement renewal = writer.createStatement()) {
+            writer.setAutoCommit(false);
+            renewal.executeUpdate("UPDATE engine.conversation_answer_leases SET expires_at = now() + interval '30 seconds'");
+
+            assertThat(endUnattended()).isZero();
+
+            writer.commit();
+        }
+        assertThat(endUnattended()).isZero();
+        assertThat(messages.addDelta(caller, conversation, answer, "lo")).isInstanceOf(Written.Added.class);
+    }
+
+    /** Point 154: once a database that was down is back, the writers renew first, and nobody reads these answers anyway. */
+    @Test
+    void anAnswerWhoseLeaseHasJustRunOutIsLeftToItsWriter() throws SQLException {
+        Owner caller = newApplication();
+        String conversation = newConversation(caller);
+        String answer = newAnswer(caller, conversation);
+        leaseEnds(answer, "now() - interval '9 seconds'");
+
+        assertThat(endUnattended()).isZero();
+
+        assertThat(messages.renew(caller, conversation, answer)).isInstanceOf(Messages.Renewal.Renewed.class);
+        longGone(answer);
+        assertThat(endUnattended()).isEqualTo(1);
+    }
+
+    /** What fails for a tenant in any way stops no other's work, and the failure names the first tenant and keeps its cause. */
+    @Test
+    void anyFailureOfATenantStopsNoOther() {
+        String one = newApplication().tenantId();
+        String two = newApplication().tenantId();
+        List<String> seen = new ArrayList<>();
+
+        assertThatThrownBy(() -> new DatabaseEveryTenant(database).sum("things", tenant -> {
+            seen.add(tenant);
+            throw new IllegalStateException("of " + tenant);
+        })).isInstanceOf(DatabaseException.class).hasMessageContaining("things of 2 tenant(s)").hasMessageContaining(seen.getFirst())
+                .hasRootCauseMessage("of " + seen.getFirst());
+
+        assertThat(seen).containsExactlyInAnyOrder(one, two);
+    }
+
+    /** Point 154: the look goes by an index of the answers in progress, and not through all that were ever said. */
+    @Test
+    void theLookReadsOnlyAnswersInProgress() throws SQLException {
+        Owner caller = newApplication();
+        String conversation = newConversation(caller);
+        TestDatabase.asAdmin(DATABASE, """
+                INSERT INTO engine.conversation_messages (message_id, tenant_id, conversation_id, role, status, text, completed_at, data_class)
+                SELECT 'msg_' || n, '%s', '%s', 'user', 'completed', 'Hello', now(), 'public' FROM generate_series(1, 5000) n;
+                ANALYZE engine.conversation_messages;
+                """.formatted(caller.tenantId(), conversation));
+
+        List<String> plan = database.inTenantTx(caller.tenantId(), tx -> tx.query(
+                "EXPLAIN SELECT FROM conversation_messages WHERE tenant_id = ? AND status = 'in_progress'", row -> row.string("QUERY PLAN"),
+                caller.tenantId()));
+
+        assertThat(plan).anyMatch(line -> line.contains("conversation_messages_in_progress"));
+    }
+
+    /** Point 154: an answer that has ended, or whose writer is at it, is not looked at one by one, as those would be ever more. */
+    @Test
+    void theLookPassesOverTheOthersAtOnce() throws SQLException {
+        Owner caller = newApplication();
+        String conversation = newConversation(caller);
+        newAnswer(caller, conversation);
+        String completed = newAnswer(caller, conversation);
+        longGone(completed);
+        messages.complete(caller, conversation, completed, USAGE);
+        AtomicInteger transactions = new AtomicInteger();
+        DatabasePort counting = (DatabasePort) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {DatabasePort.class},
+                (proxy, method, arguments) -> {
+                    transactions.incrementAndGet();
+                    return method.invoke(database, arguments);
+                });
+
+        assertThat(new DatabaseMessages(counting).endUnattended(caller.tenantId())).isZero();
+
+        assertThat(transactions).hasValue(1);
     }
 }

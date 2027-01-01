@@ -67,9 +67,9 @@ public final class PgScheduler implements AutoCloseable {
      * For these tasks and the jobs, as engine_app, once it has passed the self-check of blueprint 7.6 and found the
      * scheduler's table.
      *
-     * @param jobsAtOnce how many jobs run at once here
+     * @param atOnce how many of these tasks and of the jobs run at once here, in all
      */
-    public static PgScheduler of(String url, String appPassword, List<Recurring> recurring, int jobsAtOnce, JobPort.Runner jobs) {
+    public static PgScheduler of(String url, String appPassword, List<Recurring> recurring, int atOnce, JobPort.Runner jobs) {
         List<RecurringTask<Void>> tasks = recurring.stream().map(PgScheduler::task).toList();
         HikariDataSource connections = PgRuntime.connections(url, appPassword, CONNECTIONS, "scheduler", PgTimes.RUNTIME);
         try {
@@ -77,7 +77,7 @@ public final class PgScheduler implements AutoCloseable {
             return new PgScheduler(connections, Scheduler.create(connections, job(jobs))
                     .startTasks(tasks)
                     .tableName(TABLE)
-                    .threads(tasks.size() + jobsAtOnce)
+                    .threads(atOnce)
                     .pollingInterval(LOOKING)
                     // It takes no more than it can run at once. By default it would take three times as many, and they would
                     // be before all that comes after, whatever its priority.

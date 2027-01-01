@@ -16,8 +16,11 @@ import aie.core.jobs.internal.DatabaseJobs;
 import aie.core.jobs.internal.JobRunner;
 import aie.core.metering.internal.DatabaseBudgets;
 import aie.core.metering.internal.DatabaseMetering;
+import aie.core.tenancy.api.EveryTenant;
+import aie.core.tenancy.internal.DatabaseEveryTenant;
 import aie.core.tenancy.internal.DatabaseIdempotencyKeys;
 import aie.core.trust.internal.DatabaseAudit;
+import aie.modules.conversation.internal.DatabaseMessages;
 import aie.modules.knowledge.internal.DocumentIngestion;
 import aie.modules.knowledge.internal.DocumentVectors;
 import aie.ports.DatabaseException;
@@ -48,10 +51,12 @@ class WorkerRole {
 
     private static final Logger LOG = LoggerFactory.getLogger(WorkerRole.class);
 
-    /** How many jobs run at once. Each works with one connection at a time, and so do the worker's own tasks. */
-    private static final int JOBS_AT_ONCE = 4;
+    /** How many jobs and tasks of the worker's own run at once, in all. Each works with one connection at a time. */
+    private static final int AT_ONCE = 6;
     /** An expired key counts no longer, so nobody waits for it to go; what is left of an hour is little. */
     private static final Duration KEYS_EVERY = Duration.ofHours(1);
+    /** Whoever reads an answer ends it as soon as its writer has gone, so this is for the others alone. */
+    private static final Duration ANSWERS_EVERY = Duration.ofMinutes(1);
 
     static int run(String... args) {
         try {
@@ -83,16 +88,20 @@ class WorkerRole {
             if (model.orElse(null) instanceof AutoCloseable closeable) {
                 opened.push(closeable);
             }
-            PgPool database = PgRuntime.pool(address, password, JOBS_AT_ONCE + 1);
+            PgPool database = PgRuntime.pool(address, password, AT_ONCE);
             opened.push(database);
             Optional<Embeddings> embeddings = model.map(adapter -> Models.embeddings(pack, adapter,
                     new DatabaseAudit(database), new DatabaseMetering(database),
                     new DatabaseBudgets(database, pack.policy().timeZone(), defaultBudget, Clock.systemUTC()), telemetry,
                     ApiRole.DEFAULT_TENANT_CALLS, database::insideTx));
             DatabaseIdempotencyKeys keys = new DatabaseIdempotencyKeys(database);
+            EveryTenant tenants = new DatabaseEveryTenant(database);
+            DatabaseMessages messages = new DatabaseMessages(database);
             PgScheduler scheduler = PgScheduler.of(address, password, List.of(
-                    new Recurring("remove-expired-idempotency-keys", KEYS_EVERY, () -> removed(keys.removeExpired()))),
-                    JOBS_AT_ONCE, new JobRunner(database, handlers(database, embeddings)));
+                    new Recurring("remove-expired-idempotency-keys", KEYS_EVERY, () -> removed(keys.removeExpired())),
+                    new Recurring("end-unattended-answers", ANSWERS_EVERY,
+                            () -> ended(tenants.sum("unattended answers", messages::endUnattended)))),
+                    AT_ONCE, new JobRunner(database, handlers(database, embeddings)));
             opened.push(scheduler);
             ConfigurableApplicationContext worker = new SpringApplicationBuilder(WorkerRole.class)
                     .web(WebApplicationType.NONE)
@@ -130,6 +139,12 @@ class WorkerRole {
             opened.close();
         } catch (Exception e) {
             why.addSuppressed(e);
+        }
+    }
+
+    private static void ended(int answers) {
+        if (answers > 0) {
+            LOG.info("Ended {} answers whose writers had gone away", answers);
         }
     }
 

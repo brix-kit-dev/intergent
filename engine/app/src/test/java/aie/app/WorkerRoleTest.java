@@ -12,7 +12,11 @@ import aie.core.jobs.api.Jobs;
 import aie.core.jobs.internal.DatabaseJobs;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.internal.DatabaseApplications;
+import aie.core.tenancy.internal.DatabaseEndUsers;
 import aie.core.trust.api.DataClass;
+import aie.modules.conversation.api.Messages;
+import aie.modules.conversation.internal.DatabaseConversations;
+import aie.modules.conversation.internal.DatabaseMessages;
 import aie.modules.knowledge.api.Documents;
 import aie.modules.knowledge.internal.Chunks;
 import aie.modules.knowledge.internal.DatabaseDocuments;
@@ -73,6 +77,35 @@ class WorkerRoleTest {
         try (ConfigurableApplicationContext worker = WorkerRole.start(arguments())) {
             await().atMost(SOON).untilAsserted(() -> assertThat(keys()).containsExactly("new"));
             await().atMost(SOON).untilAsserted(() -> assertThat(output).contains("Removed 1 expired idempotency keys"));
+        }
+    }
+
+    /** Point 154: an answer whose writer has gone away and that nobody reads. */
+    @Test
+    void aWorkerEndsTheAnswersThatNobodyReads(CapturedOutput output) throws SQLException {
+        Owner caller = new Owner("key_a", "ten_a", "app_a");
+        try (PgPool api = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, 2)) {
+            Messages messages = new DatabaseMessages(api);
+            String conversation = new DatabaseConversations(api).start(caller, new DatabaseEndUsers(api).resolve(caller, "user-1"), null)
+                    .conversationId();
+            String answer = messages.startAssistantMessage(caller, conversation).orElseThrow().messageId();
+            TestDatabase.asAdmin(DATABASE, "UPDATE engine.conversation_answer_leases SET expires_at = now() - interval '1 minute'");
+            try (ConfigurableApplicationContext worker = WorkerRole.start(arguments())) {
+                await().atMost(SOON).untilAsserted(() -> assertThat(messages.find(caller, conversation, answer).orElseThrow().status())
+                        .isEqualTo(Messages.Status.FAILED));
+                await().atMost(SOON).untilAsserted(() -> assertThat(output).contains("Ended 1 answers whose writers had gone away"));
+            }
+        }
+    }
+
+    /** Each of the worker's own tasks has run at once, and comes again after its time. */
+    @Test
+    void theWorkersTasksComeAgain() throws SQLException {
+        try (ConfigurableApplicationContext worker = WorkerRole.start(arguments())) {
+            await().atMost(SOON).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE, """
+                    SELECT task_name || ' ' || round(extract(epoch FROM execution_time - last_success) / 60) || ' min'
+                    FROM engine.jobs_scheduled_tasks WHERE last_success IS NOT NULL ORDER BY 1
+                    """)).containsExactly("end-unattended-answers 1 min", "remove-expired-idempotency-keys 60 min"));
         }
     }
 
@@ -208,7 +241,8 @@ class WorkerRoleTest {
     }
 
     private static List<String> column(String name) throws SQLException {
-        return TestDatabase.firstColumn(DATABASE, "SELECT " + name + " FROM engine.jobs_scheduled_tasks");
+        return TestDatabase.firstColumn(DATABASE, "SELECT " + name
+                + " FROM engine.jobs_scheduled_tasks WHERE task_name <> 'end-unattended-answers'");
     }
 
     private static String[] arguments() {

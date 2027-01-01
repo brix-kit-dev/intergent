@@ -196,7 +196,7 @@ public final class PgDatabase implements DatabasePort {
                 throw new DatabaseBusyException(why + ", so nothing of the transaction was done", failure);
             }
             if (failure instanceof DataAccessException || failure instanceof TransactionException) {
-                throw new DatabaseException("The transaction failed", failure);
+                throw new DatabaseException("The transaction failed" + PgTx.state(failure), failure);
             }
             throw failure;
         }

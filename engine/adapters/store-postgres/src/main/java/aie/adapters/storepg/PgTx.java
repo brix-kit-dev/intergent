@@ -40,7 +40,7 @@ final class PgTx implements Tx, AutoCloseable {
         try {
             return jdbc.sql(sql).params(bind(arguments)).update();
         } catch (DataAccessException e) {
-            throw new DatabaseException("The statement failed", e);
+            throw new DatabaseException("The statement failed" + state(e), e);
         }
     }
 
@@ -50,8 +50,18 @@ final class PgTx implements Tx, AutoCloseable {
         try {
             return jdbc.sql(sql).params(bind(arguments)).query((result, number) -> mapper.apply(new ResultRow(result))).list();
         } catch (DataAccessException e) {
-            throw new DatabaseException("The query failed", e);
+            throw new DatabaseException("The query failed" + state(e), e);
         }
+    }
+
+    /** The database's own code for the failure, which says what kind it is and nothing of the data. */
+    static String state(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SQLException sql && sql.getSQLState() != null) {
+                return " (SQLState " + sql.getSQLState() + ")";
+            }
+        }
+        return "";
     }
 
     @Override
