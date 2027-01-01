@@ -337,6 +337,8 @@ paths:
         first request's refusal (400, 404, 406, 415 or 422): to ask again, send another key. A
         refusal that a retry got is not kept. When no answer came, or after 401, 402, 403, 408, 429,
         500 or 503, send the same request with the same key: the question is asked once all the same.
+        A key counts for 24 hours after its last use. If it was used again all along, a retry for a stream fails with
+        `stream_expired` once the answer ended more than 3 days ago: read it among the messages of the conversation.
 
         Input checks, budget and model eligibility fail before the first event, as plain HTTP
         errors. A failure after the first event is an `error` event. A lost connection does not
@@ -382,6 +384,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/Gone"
         "422":
           $ref: "#/components/responses/Unprocessable"
         "429":
@@ -470,6 +474,9 @@ paths:
       summary: Resume a stream after a lost connection.
       description: |
         Sends every event after `Last-Event-ID`, with none repeated or missed.
+
+        The events of an answer are kept for 3 days after it has ended. Then this fails with `stream_expired`, and the
+        answer is still there to be read as a message.
 
         With too many streams open, for the end user of a session token, the tenant or the
         instance, it fails with `rate_limited` and `Retry-After`. The answer goes on all the

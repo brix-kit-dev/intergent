@@ -265,6 +265,9 @@ class ConversationController implements ConversationsApi, StreamsApi {
     private @Nullable ResponseEntity<Message> follow(Owner caller, String conversationId, String answerId, boolean streamed,
             Messages.@Nullable Message found) {
         if (streamed) {
+            if (found != null) {
+                requireLog(caller, conversationId, found);
+            }
             return streams.follow(opener(), () -> {
                 send(caller, conversationId, answerId, 0, eventStream(unbuffered()));
                 return null;
@@ -491,7 +494,8 @@ class ConversationController implements ConversationsApi, StreamsApi {
      * browser, one in another end user's conversation (M2-12-3). Last-Event-ID
      * must be an id the stream sent (M2-8 decision 1), and an empty one is none, as the SSE standard's last event ID is
      * empty until the first event came. A caller that already has the ending gets the headers and nothing else (M2-8
-     * decision 2), and so does HEAD, which has no body to wait for. Only a stream that sends events takes one of the
+     * decision 2), and so does HEAD, which has no body to wait for. An answer whose events are no longer kept is 410
+     * stream_expired (point 155). Only a stream that sends events takes one of the
      * instance's stream slots, before it starts; with none free for the caller it is 429 ({@link StreamSlots}, points 40
      * and 86).
      */
@@ -505,9 +509,11 @@ class ConversationController implements ConversationsApi, StreamsApi {
         long after = lastEventId(lastEventID);
         Owner caller = caller();
         requireReachable(caller, conversation);
-        messages.find(caller, conversation, answer).filter(found -> found.role() == Messages.Role.ASSISTANT)
+        Messages.Message found = messages.find(caller, conversation, answer)
+                .filter(message -> message.role() == Messages.Role.ASSISTANT)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
-        boolean hasEnding = after > 0 && hasEnding(caller, conversation, answer, after);
+        requireLog(caller, conversation, found);
+        boolean hasEnding = after > 0 && hasEnding(caller, conversation, found, after);
         if (hasEnding || HttpMethod.HEAD.matches(request.getMethod())) {
             eventStream(currentResponse());
             return null;
@@ -516,6 +522,23 @@ class ConversationController implements ConversationsApi, StreamsApi {
             send(caller, conversation, answer, after, eventStream(currentResponse()));
             return null;
         });
+    }
+
+    /**
+     * Refuses to send an answer again whose events are gone, as they are some days after its ending (point 155): its log has
+     * at least two events until then. The caller reads the message instead (blueprint 6.10).
+     */
+    private void requireLog(Owner caller, String conversationId, Messages.Message answer) {
+        if (answer.status() != Messages.Status.IN_PROGRESS
+                && messages.eventsAfter(caller, conversationId, answer.messageId(), 0, 1).isEmpty()) {
+            throw new StreamExpired();
+        }
+    }
+
+    /** An answer whose events are no longer kept. */
+    @ExceptionHandler(StreamExpired.class)
+    ResponseEntity<Object> streamExpired(StreamExpired gone) {
+        return Problems.response(HttpStatus.GONE.value(), "stream_expired", gone.getMessage(), HttpHeaders.EMPTY);
     }
 
     private List<MediaType> accepted() {
@@ -625,9 +648,11 @@ class ConversationController implements ConversationsApi, StreamsApi {
      * after it would wait for a number that never comes. When content is withdrawn, its deltas go and the ending stays
      * (blueprint 6.4), so an event the caller got may be gone while a later one is still to come.
      */
-    private boolean hasEnding(Owner caller, String conversationId, String answerId, long received) {
-        List<Messages.Event> next = messages.eventsAfter(caller, conversationId, answerId, received - 1, 1);
+    private boolean hasEnding(Owner caller, String conversationId, Messages.Message answer, long received) {
+        List<Messages.Event> next = messages.eventsAfter(caller, conversationId, answer.messageId(), received - 1, 1);
         if (next.isEmpty()) {
+            // The events may have gone since they were looked for.
+            requireLog(caller, conversationId, answer);
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Last-Event-ID names no event of this answer");
         }
         Messages.Event event = next.getFirst();
@@ -646,6 +671,16 @@ class ConversationController implements ConversationsApi, StreamsApi {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "text cannot hold a NUL character");
         }
         return text;
+    }
+
+    /** An answer that can be read, and no longer streamed. */
+    private static final class StreamExpired extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+
+        StreamExpired() {
+            super("The events of this answer are no longer kept, so read the message instead", null, false, false);
+        }
     }
 
     /** A refused call, before anything was stored or written, so that its handler can still answer with a problem. */

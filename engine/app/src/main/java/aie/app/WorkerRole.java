@@ -55,6 +55,8 @@ class WorkerRole {
     private static final int AT_ONCE = 6;
     /** An expired key counts no longer, so nobody waits for it to go; what is left of an hour is little. */
     private static final Duration KEYS_EVERY = Duration.ofHours(1);
+    /** A log that is due goes within the hour. */
+    private static final Duration EVENTS_EVERY = Duration.ofHours(1);
     /** Whoever reads an answer ends it as soon as its writer has gone, so this is for the others alone. */
     private static final Duration ANSWERS_EVERY = Duration.ofMinutes(1);
 
@@ -100,7 +102,9 @@ class WorkerRole {
             PgScheduler scheduler = PgScheduler.of(address, password, List.of(
                     new Recurring("remove-expired-idempotency-keys", KEYS_EVERY, () -> removed(keys.removeExpired())),
                     new Recurring("end-unattended-answers", ANSWERS_EVERY,
-                            () -> ended(tenants.sum("unattended answers", messages::endUnattended)))),
+                            () -> ended(tenants.sum("unattended answers", messages::endUnattended))),
+                    new Recurring("remove-old-events", EVENTS_EVERY,
+                            () -> eventsRemoved(tenants.sum("old events", messages::removeOldEvents)))),
                     AT_ONCE, new JobRunner(database, handlers(database, embeddings)));
             opened.push(scheduler);
             ConfigurableApplicationContext worker = new SpringApplicationBuilder(WorkerRole.class)
@@ -145,6 +149,12 @@ class WorkerRole {
     private static void ended(int answers) {
         if (answers > 0) {
             LOG.info("Ended {} answers whose writers had gone away", answers);
+        }
+    }
+
+    private static void eventsRemoved(int answers) {
+        if (answers > 0) {
+            LOG.info("Removed the events of {} answers that ended {} days ago or more", answers, DatabaseMessages.EVENTS_KEPT.toDays());
         }
     }
 

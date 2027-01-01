@@ -10,6 +10,7 @@ import aie.ports.DatabaseException;
 import aie.ports.DatabasePort;
 import aie.ports.Row;
 import aie.ports.Tx;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -105,6 +106,33 @@ public final class DatabaseMessages implements Messages {
             JOIN conversation_conversations c ON c.tenant_id = m.tenant_id AND c.conversation_id = m.conversation_id
             WHERE c.application_id = ? AND c.conversation_id = ? AND l.message_id = ? AND m.role = 'assistant'
             FOR UPDATE OF l, m SKIP LOCKED
+            """;
+    /** How long the events of an answer are kept once it has ended (ADR-0006). The database holds the engine to it (V13). */
+    public static final Duration EVENTS_KEPT = Duration.ofDays(3);
+    /**
+     * Of how many answers a transaction removes the events. An answer has some hundreds, or thousands where they go out word by
+     * word, and the database looks at the answer for each of them (V13), so more could take longer than a statement may.
+     */
+    private static final int LOGS_AT_ONCE = 10;
+    /**
+     * Removes the events of a tenant's answers that ended long enough ago, all of an answer's at once, the oldest first, and
+     * tells of how many answers. An answer that another worker is at is passed over.
+     */
+    private static final String REMOVE_LOGS = """
+            WITH old AS MATERIALIZED (
+                SELECT s.tenant_id, s.message_id
+                FROM conversation_events s
+                JOIN conversation_messages m ON m.tenant_id = s.tenant_id AND m.message_id = s.message_id
+                WHERE s.tenant_id = ? AND s.seq = 1 AND s.created_at <= now() - ?::interval
+                    AND m.completed_at <= now() - ?::interval
+                ORDER BY s.created_at
+                LIMIT ?
+                FOR UPDATE OF m SKIP LOCKED),
+            removed AS (
+                DELETE FROM conversation_events e USING old
+                WHERE e.tenant_id = old.tenant_id AND e.message_id = old.message_id
+                RETURNING e.seq)
+            SELECT count(*) FILTER (WHERE seq = 1) AS logs FROM removed
             """;
     /**
      * A tenant's answers whose writers have let their leases run out, the longest ago first. Nobody waits for these, so a
@@ -576,6 +604,21 @@ public final class DatabaseMessages implements Messages {
             throw first;
         }
         return ended;
+    }
+
+    /**
+     * Removes the events of a tenant's answers that ended {@link #EVENTS_KEPT} ago, and returns of how many answers (point
+     * 155). The messages stay as they are. An interrupted thread stops between two batches.
+     */
+    public int removeOldEvents(String tenantId) {
+        int removed = 0;
+        int batch = LOGS_AT_ONCE;
+        while (batch == LOGS_AT_ONCE && !Thread.currentThread().isInterrupted()) {
+            batch = database.inTenantTx(tenantId, tx -> tx.query(REMOVE_LOGS, row -> Math.toIntExact(row.number("logs")), tenantId,
+                    EVENTS_KEPT.toString(), EVENTS_KEPT.toString(), LOGS_AT_ONCE)).getFirst();
+            removed += batch;
+        }
+        return removed;
     }
 
     private Expiry lookAtTheLease(Owner caller, String conversationId, String messageId) {

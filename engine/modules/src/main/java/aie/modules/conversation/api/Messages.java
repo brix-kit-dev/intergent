@@ -169,7 +169,8 @@ public interface Messages {
 
     /**
      * The events of an answer with a number above {@code after}, in order, at most {@code limit} of them. Empty when the
-     * message is not an answer in this conversation of the caller's application.
+     * message is not an answer in this conversation of the caller's application. An answer that has ended keeps its events for
+     * three days, and then has none at all (point 155).
      *
      * @throws IllegalArgumentException for an {@code after} below 0 or a {@code limit} below 1
      */

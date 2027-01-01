@@ -10,20 +10,23 @@ import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.EndUsers;
 import aie.core.tenancy.api.Provisioning;
 import aie.core.tenancy.internal.DatabaseEndUsers;
+import aie.core.tenancy.internal.DatabaseEveryTenant;
 import aie.core.tenancy.internal.DatabaseProvisioning;
 import aie.modules.conversation.api.Conversations;
-import aie.modules.conversation.api.Messages;
 import aie.modules.conversation.api.Messages.Event;
 import aie.modules.conversation.api.Messages.EventType;
 import aie.modules.conversation.api.Messages.Message;
-import aie.modules.conversation.api.Messages.Written;
 import aie.modules.conversation.api.Messages.Written.Added;
 import aie.modules.conversation.api.Messages.Written.NotFound;
+import aie.modules.conversation.api.Messages.Written;
+import aie.modules.conversation.api.Messages;
 import aie.modules.conversation.internal.DatabaseConversations;
 import aie.modules.conversation.internal.DatabaseMessages;
 import aie.ports.DatabaseException;
 import java.io.IOException;
+import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -526,5 +529,141 @@ class EventLogTest {
                 "permission denied");
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT role || ' ' || status FROM engine.conversation_messages ORDER BY ordinal"))
                 .containsExactly("assistant in_progress", "user completed");
+    }
+
+    /** Moves when an answer started and ended into the past, which the engine itself cannot. */
+    private static void ended(String answer, String ago) throws SQLException {
+        TestDatabase.asAdmin(DATABASE, """
+                SET session_replication_role = replica;
+                UPDATE engine.conversation_messages SET completed_at = now() - interval '%1$s' WHERE message_id = '%2$s' AND completed_at IS NOT NULL;
+                UPDATE engine.conversation_events SET created_at = now() - interval '%1$s' WHERE message_id = '%2$s';
+                """.formatted(ago, answer));
+    }
+
+    private static int removeOldEvents() {
+        return new DatabaseEveryTenant(database).sum("old events", new DatabaseMessages(database)::removeOldEvents);
+    }
+
+    /** Point 155: three days after an answer has ended its events go, all of them, and its message stays whole. */
+    @Test
+    void theEventsOfOldAnswersGo() throws SQLException {
+        Owner caller = newApplication();
+        String conversation = newConversation(caller);
+        String old = newAnswer(caller, conversation);
+        messages.addDelta(caller, conversation, old, "Until 19.");
+        messages.complete(caller, conversation, old, new Messages.Usage(3, 4), List.of(new Messages.Citation("hours", "Hours", null)));
+        Messages.Message before = messages.find(caller, conversation, old).orElseThrow();
+        String recent = newAnswer(caller, conversation);
+        messages.fail(caller, conversation, recent, Messages.ErrorCode.MODEL_FAILED);
+        String goingOn = newAnswer(caller, conversation);
+        Owner other = newApplication();
+        String otherConversation = newConversation(other);
+        String others = newAnswer(other, otherConversation);
+        messages.fail(other, otherConversation, others, Messages.ErrorCode.MODEL_FAILED);
+        ended(old, "72 hours");
+        // One that was long under way: it is the ending that counts, not the start.
+        ended(recent, "71 hours 59 minutes");
+        TestDatabase.asAdmin(DATABASE, "SET session_replication_role = replica; UPDATE engine.conversation_events"
+                + " SET created_at = now() - interval '20 days' WHERE message_id = '" + recent + "' AND seq = 1");
+        ended(goingOn, "10 days");
+        ended(others, "30 days");
+
+        assertThat(removeOldEvents()).isEqualTo(2);
+
+        assertThat(eventsOf(caller, conversation, old)).isEmpty();
+        assertThat(eventsOf(other, otherConversation, others)).isEmpty();
+        assertThat(eventsOf(caller, conversation, recent)).hasSize(2);
+        assertThat(eventsOf(caller, conversation, goingOn)).hasSize(1);
+        assertThat(messages.find(caller, conversation, old).orElseThrow()).usingRecursiveComparison().ignoringFields("completedAt")
+                .isEqualTo(before);
+        assertThat(removeOldEvents()).isZero();
+    }
+
+    /** Point 155: however an answer ended, its events go. One that somebody holds just now goes next time, and holds up no other. */
+    @Test
+    @Timeout(60)
+    void anAnswerThatIsHeldIsPassedOver() throws SQLException {
+        Owner caller = newApplication();
+        String conversation = newConversation(caller);
+        String blocked = newAnswer(caller, conversation);
+        messages.addDelta(caller, conversation, blocked, "Hal");
+        messages.block(caller, conversation, blocked, new Messages.Usage(3, 4));
+        String cancelled = newAnswer(caller, conversation);
+        messages.requestCancel(caller, conversation, cancelled);
+        messages.cancel(caller, conversation, cancelled, new Messages.Usage(3, 4));
+        ended(blocked, "5 days");
+        ended(cancelled, "4 days");
+        try (Connection holder = TestDatabase.admin(DATABASE); Statement hold = holder.createStatement()) {
+            holder.setAutoCommit(false);
+            hold.execute("SELECT FROM engine.conversation_messages WHERE message_id = '" + blocked + "' FOR UPDATE");
+
+            assertThat(removeOldEvents()).isEqualTo(1);
+        }
+
+        assertThat(eventsOf(caller, conversation, cancelled)).isEmpty();
+        assertThat(eventsOf(caller, conversation, blocked)).hasSize(2);
+        assertThat(removeOldEvents()).isEqualTo(1);
+        assertThat(rows()).isEmpty();
+    }
+
+    /** Point 155: however many are due, the run goes on until none is left. */
+    @Test
+    void theEventsOfManyOldAnswersGo() throws SQLException {
+        Owner caller = newApplication();
+        String conversation = newConversation(caller);
+        for (int i = 0; i < 101; i++) {
+            messages.fail(caller, conversation, newAnswer(caller, conversation), Messages.ErrorCode.MODEL_FAILED);
+        }
+        TestDatabase.asAdmin(DATABASE, """
+                SET session_replication_role = replica;
+                UPDATE engine.conversation_messages SET completed_at = now() - interval '4 days';
+                UPDATE engine.conversation_events SET created_at = now() - interval '4 days';
+                """);
+
+        assertThat(removeOldEvents()).isEqualTo(101);
+
+        assertThat(rows()).isEmpty();
+    }
+
+    /** Point 155: the database itself holds the engine to the three days, whatever its SQL asks for. */
+    @Test
+    void theDatabaseLetsNoEventGoBeforeItsTime() throws SQLException {
+        Owner caller = newApplication();
+        String conversation = newConversation(caller);
+        String answer = newAnswer(caller, conversation);
+        Runnable delete = () -> database.inTenantTx(caller.tenantId(), tx -> tx.update(
+                "DELETE FROM conversation_events WHERE message_id = ?", answer));
+        ended(answer, "10 days");
+        assertRefused(delete, "cannot be deleted yet");
+        messages.fail(caller, conversation, answer, Messages.ErrorCode.MODEL_FAILED);
+        ended(answer, "71 hours 59 minutes");
+        assertRefused(delete, "cannot be deleted yet");
+        ended(answer, "72 hours");
+
+        delete.run();
+
+        assertThat(rows()).isEmpty();
+        assertThat(DatabaseMessages.EVENTS_KEPT).isEqualTo(Duration.ofHours(72));
+    }
+
+    /** Point 155: the look for old logs reads one entry for each answer that has its log, and stops at the first recent one. */
+    @Test
+    void theLookForOldLogsGoesByTheirStarts() throws SQLException {
+        Owner caller = newApplication();
+        String conversation = newConversation(caller);
+        String answer = newAnswer(caller, conversation);
+        TestDatabase.asAdmin(DATABASE, """
+                SET session_replication_role = replica;
+                INSERT INTO engine.conversation_events (tenant_id, message_id, seq, type, text)
+                SELECT '%s', '%s', n, 'message.delta', 'Hello' FROM generate_series(2, 5000) n;
+                ANALYZE engine.conversation_events;
+                """.formatted(caller.tenantId(), answer));
+
+        List<String> plan = database.inTenantTx(caller.tenantId(), tx -> tx.query("""
+                EXPLAIN SELECT message_id FROM conversation_events WHERE tenant_id = ? AND seq = 1 AND created_at <= now() - interval '3 days'
+                ORDER BY created_at LIMIT 50
+                """, row -> row.string("QUERY PLAN"), caller.tenantId()));
+
+        assertThat(plan).anyMatch(line -> line.contains("conversation_events_starts"));
     }
 }

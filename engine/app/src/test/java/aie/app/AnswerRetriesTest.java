@@ -425,6 +425,22 @@ class AnswerRetriesTest {
         assertThat(KEYS.calls).containsExactly("claim s-1");
     }
 
+    /** Point 155: a retry that comes once the events are gone asks nothing either, and its key stays as it is. */
+    @Test
+    void aRetryForAStreamThatIsGoneSaysSo() throws Exception {
+        String kept = ((Answers.Start.Started) ANSWERS.ask(TestApi.OWNER, "conv_1", "Hi", DataClass.PUBLIC)).asked().answer().messageId();
+        ANSWERS.calls.clear();
+        ANSWERS.events.put(kept, List.of());
+        KEYS.next = new IdempotencyKeys.Claim.Answer(kept);
+
+        HttpResponse<String> response = streamed();
+
+        assertThat(response.statusCode()).isEqualTo(410);
+        assertThat(response.body()).contains("\"code\":\"stream_expired\"");
+        assertThat(ANSWERS.calls).as("a retry asks nothing").isEmpty();
+        assertThat(KEYS.calls).containsExactly("claim s-1");
+    }
+
     /** A retry while the answer is still being written follows it to its ending. */
     @Test
     void aRetryFollowsAnAnswerStillWritten() throws Exception {

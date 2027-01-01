@@ -69,6 +69,8 @@ final class EventStream {
         ENDING_SENT,
         /** The limit came first; the client resumes. */
         TIMED_OUT,
+        /** The answer has ended, and its events were removed before they had all gone out. A client that resumes learns so. */
+        LOG_GONE,
         /** A write failed, so the caller is gone. */
         CALLER_GONE,
         /** The thread was interrupted while it waited. */
@@ -139,7 +141,8 @@ final class EventStream {
      *
      * <p>A stream that has seen no new event for {@link #LEASE_LOOK} looks at the writer's lease. Once the lease has run
      * out, the writer has gone, so the stream ends the answer for it (blueprint 6.4), reads again at once, and sends that
-     * ending like any other.
+     * ending like any other. When the answer has ended already, and the read after that finds nothing either, its events have
+     * just been removed, and nothing will come (point 155).
      */
     Ended send(Owner caller, String conversationId, String messageId, long after, OutputStream out) {
         Instant start = clock.instant();
@@ -148,6 +151,7 @@ final class EventStream {
         Instant look = start.plus(leaseLook);
         long last = after;
         Instant busySince = null;
+        boolean over = false;
         CompletableFuture<Void> signal = null;
         try {
             while (true) {
@@ -183,9 +187,13 @@ final class EventStream {
                     if (events.size() == BATCH) {
                         continue;
                     }
+                } else if (over && busySince == null) {
+                    return Ended.LOG_GONE;
                 } else if (!now.isBefore(look)) {
                     look = now.plus(leaseLook);
-                    if (messages.endIfExpired(caller, conversationId, messageId) instanceof Expiry.Ended) {
+                    Expiry expiry = messages.endIfExpired(caller, conversationId, messageId);
+                    over = expiry instanceof Expiry.AlreadyEnded;
+                    if (over || expiry instanceof Expiry.Ended) {
                         continue;
                     }
                 }

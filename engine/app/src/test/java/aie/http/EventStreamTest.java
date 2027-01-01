@@ -88,6 +88,7 @@ class EventStreamTest {
         private final List<String> reads = new ArrayList<>();
         private final List<Duration> looks = new ArrayList<>();
         private Instant writerGone;
+        private Instant removed = Instant.MAX;
         private RuntimeException failure;
         private Instant busyFrom = Instant.MAX;
         private Instant busyUntil = Instant.MAX;
@@ -113,10 +114,18 @@ class EventStreamTest {
             return this;
         }
 
+        /** The answer has ended, and from this moment its events are gone. */
+        void removedAt(Duration moment) {
+            removed = T0.plus(moment);
+        }
+
         private Messages.Expiry lookAtTheLease(Object[] arguments) {
             looks.add(Duration.between(T0, time.now));
             if (!List.of(CALLER, CONVERSATION, ANSWER).equals(List.of(arguments))) {
                 return new Messages.Expiry.NotFound();
+            }
+            if (removed != Instant.MAX) {
+                return new Messages.Expiry.AlreadyEnded(Messages.Status.COMPLETED);
             }
             if (writerGone == null || time.now.isBefore(writerGone)) {
                 return new Messages.Expiry.Running();
@@ -149,7 +158,7 @@ class EventStreamTest {
                         int limit = (int) arguments[4];
                         reads.add(caller.tenantId() + "/" + caller.applicationId() + " " + arguments[1] + " " + arguments[2]
                                 + " after " + after + " at most " + limit);
-                        return events.stream()
+                        return events.stream().filter(event -> time.now.isBefore(removed))
                                 .filter(event -> event.seq() > after && !shownFrom.get(event.seq()).isAfter(time.now))
                                 .limit(limit).toList();
                     });
@@ -333,6 +342,41 @@ class EventStreamTest {
         String sent = out.toString(UTF_8);
         assertThat(sent.split(HEARTBEAT, -1)).hasSize(20);
         assertThat(sent).doesNotContain("event: message.completed", "event: error");
+    }
+
+    /**
+     * Point 155: the events of an answer that ended days ago are removed while they are sent again. Nothing will come, so the
+     * stream closes at its next look, and a client that resumes learns that they are gone.
+     */
+    @Test
+    void aStreamWhoseEventsAreRemovedMeanwhileCloses() {
+        log.at(Duration.ZERO, started(1));
+        log.removedAt(seconds(1));
+
+        assertThat(stream().send(CALLER, CONVERSATION, ANSWER, 0, new ByteArrayOutputStream())).isEqualTo(Ended.LOG_GONE);
+
+        assertThat(Duration.between(T0, time.now)).isBetween(seconds(5), seconds(6));
+    }
+
+    /** Point 155: a busy database shows no events either, and says nothing of whether they are gone. */
+    @Test
+    void aBusyDatabaseIsNoLogThatIsGone() {
+        log.at(Duration.ZERO, started(1)).at(seconds(20), completed(2));
+        Messages busyAfterTheLook = (Messages) Proxy.newProxyInstance(Messages.class.getClassLoader(), new Class<?>[] {Messages.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("endIfExpired")) {
+                        log.busy(Duration.between(T0, time.now), seconds(20));
+                        return new Messages.Expiry.AlreadyEnded(Messages.Status.COMPLETED);
+                    }
+                    try {
+                        return method.invoke(log.messages(), arguments);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+
+        assertThat(new EventStream(busyAfterTheLook, EventSignals.NONE, EventStream.POLL, EventStream.HEARTBEAT, EventStream.LIMIT, time,
+                waitOnTheClock()).send(CALLER, CONVERSATION, ANSWER, 0, new ByteArrayOutputStream())).isEqualTo(Ended.ENDING_SENT);
     }
 
     /**

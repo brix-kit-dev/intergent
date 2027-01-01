@@ -105,7 +105,30 @@ class WorkerRoleTest {
             await().atMost(SOON).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE, """
                     SELECT task_name || ' ' || round(extract(epoch FROM execution_time - last_success) / 60) || ' min'
                     FROM engine.jobs_scheduled_tasks WHERE last_success IS NOT NULL ORDER BY 1
-                    """)).containsExactly("end-unattended-answers 1 min", "remove-expired-idempotency-keys 60 min"));
+                    """)).containsExactly("end-unattended-answers 1 min", "remove-expired-idempotency-keys 60 min",
+                    "remove-old-events 60 min"));
+        }
+    }
+
+    /** Point 155: the events of an answer that ended days ago. */
+    @Test
+    void aWorkerRemovesTheEventsOfOldAnswers(CapturedOutput output) throws SQLException {
+        Owner caller = new Owner("key_a", "ten_a", "app_a");
+        try (PgPool api = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, 2)) {
+            Messages messages = new DatabaseMessages(api);
+            String conversation = new DatabaseConversations(api).start(caller, new DatabaseEndUsers(api).resolve(caller, "user-2"), null)
+                    .conversationId();
+            String answer = messages.startAssistantMessage(caller, conversation).orElseThrow().messageId();
+            messages.fail(caller, conversation, answer, Messages.ErrorCode.MODEL_FAILED);
+            TestDatabase.asAdmin(DATABASE, """
+                    SET session_replication_role = replica;
+                    UPDATE engine.conversation_messages SET completed_at = now() - interval '4 days' WHERE message_id = '%1$s';
+                    UPDATE engine.conversation_events SET created_at = now() - interval '4 days' WHERE message_id = '%1$s';
+                    """.formatted(answer));
+            try (ConfigurableApplicationContext worker = WorkerRole.start(arguments())) {
+                await().atMost(SOON).untilAsserted(() -> assertThat(messages.eventsAfter(caller, conversation, answer, 0, 10)).isEmpty());
+                await().atMost(SOON).untilAsserted(() -> assertThat(output).contains("Removed the events of 1 answers"));
+            }
         }
     }
 
@@ -242,7 +265,7 @@ class WorkerRoleTest {
 
     private static List<String> column(String name) throws SQLException {
         return TestDatabase.firstColumn(DATABASE, "SELECT " + name
-                + " FROM engine.jobs_scheduled_tasks WHERE task_name <> 'end-unattended-answers'");
+                + " FROM engine.jobs_scheduled_tasks WHERE task_name = 'remove-expired-idempotency-keys'");
     }
 
     private static String[] arguments() {

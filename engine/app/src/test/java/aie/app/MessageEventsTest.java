@@ -17,13 +17,16 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.AbstractList;
 import java.util.List;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.context.ConfigurableApplicationContext;
 import tools.jackson.databind.json.JsonMapper;
@@ -317,6 +320,59 @@ class MessageEventsTest {
         String answer = ask(Outcome.COMPLETED).answer().messageId();
 
         problem(events(answer, "Accept", "application/json"), 406, "invalid_request");
+    }
+
+    /** Point 155: once the events of an answer are gone, no part of it is sent again, however it ended and wherever the caller asks. */
+    @ParameterizedTest
+    @EnumSource(names = {"COMPLETED", "FAILED"})
+    void anAnswerWhoseEventsAreGoneIsReadAsAMessage(Outcome outcome) throws Exception {
+        String answer = ask(outcome).answer().messageId();
+        ANSWERS.events.put(answer, List.of());
+
+        for (HttpResponse<String> gone : List.of(events(answer), events(answer, "Last-Event-ID", "1"), events(answer, "Last-Event-ID", "3"))) {
+            assertThat(problem(gone, 410, "stream_expired").getDetail())
+                    .isEqualTo("The events of this answer are no longer kept, so read the message instead");
+        }
+        assertThat(HttpClient.newHttpClient().send(request("conv_1", answer).HEAD().build(), HttpResponse.BodyHandlers.ofString())
+                .statusCode()).isEqualTo(410);
+    }
+
+    /** Point 155: the events go between the two looks at them, so the caller's number is not to blame. */
+    @Test
+    void eventsThatGoJustNowAreGoneToo() throws Exception {
+        String answer = ask(Outcome.COMPLETED).answer().messageId();
+        List<Messages.Event> events = ANSWERS.events.get(answer);
+        ANSWERS.events.put(answer, new AbstractList<>() {
+
+            private int looks;
+
+            @Override
+            public Messages.Event get(int index) {
+                return events.get(index);
+            }
+
+            @Override
+            public int size() {
+                return events.size();
+            }
+
+            @Override
+            public Stream<Messages.Event> stream() {
+                return looks++ == 0 ? events.stream() : Stream.of();
+            }
+        });
+
+        problem(events(answer, "Last-Event-ID", "2"), 410, "stream_expired");
+    }
+
+    /** Point 155: a browser learns it of its own end user's answers alone. */
+    @Test
+    void aTokenLearnsThatItsOwnEventsAreGone() throws Exception {
+        String[] own = answerOf("eu_browser1").split(" ");
+        ANSWERS.events.put(own[1], List.of());
+
+        problem(eventsIn(own[0], own[1], "Authorization", "Bearer " + TestApi.sessionToken("eu_browser1")), 410, "stream_expired");
+        problem(eventsIn(own[0], own[1], "Authorization", "Bearer " + TestApi.sessionToken("eu_browser2")), 404, "not_found");
     }
 
     /** HEAD has no body to wait for, so it answers at once and reads no events, even for an answer that goes on. */
