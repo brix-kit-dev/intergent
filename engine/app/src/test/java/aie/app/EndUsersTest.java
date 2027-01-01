@@ -8,10 +8,14 @@ import aie.adapters.storepg.TestDatabase;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.EndUsers;
 import aie.core.tenancy.api.Provisioning;
+import aie.core.tenancy.api.SessionTokens;
 import aie.core.tenancy.internal.DatabaseEndUsers;
+import aie.core.tenancy.internal.DatabaseEveryTenant;
 import aie.core.tenancy.internal.DatabaseProvisioning;
 import aie.ports.DatabaseException;
+import aie.ports.DatabasePort;
 import java.io.IOException;
+import java.lang.reflect.Proxy;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -23,6 +27,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -38,6 +43,7 @@ class EndUsersTest {
     @Container
     private static final PostgreSQLContainer DATABASE = TestDatabase.container();
 
+    private static PgDatabase database;
     private static EndUsers endUsers;
     private static Provisioning provisioning;
 
@@ -49,7 +55,7 @@ class EndUsersTest {
         assertThat(MigrateRole.run(
                         "--engine.database.url=" + DATABASE.getJdbcUrl(), "--engine.owner.password=" + TestDatabase.OWNER_PASSWORD))
                 .isZero();
-        PgDatabase database = new PgDatabase(
+        database = new PgDatabase(
                 new DriverManagerDataSource(DATABASE.getJdbcUrl(), "engine_app", TestDatabase.APP_PASSWORD), Duration.ofSeconds(30));
         endUsers = new DatabaseEndUsers(database);
         provisioning = new DatabaseProvisioning(database);
@@ -269,5 +275,86 @@ class EndUsersTest {
         assertThatThrownBy(() -> endUsers.anonymous(new Owner("key_unused", mine.tenantId(), theirs.applicationId())))
                 .isInstanceOf(DatabaseException.class);
         assertThat(allRows()).isEmpty();
+    }
+
+    private static void madeAgo(String endUserId, String ago) throws SQLException {
+        TestDatabase.asAdmin(DATABASE, "UPDATE engine.tenancy_end_users SET created_at = now() - interval '" + ago
+                + "' WHERE end_user_id = '" + endUserId + "'");
+    }
+
+    private static int removeAnonymous() {
+        return new DatabaseEveryTenant(database).sum("anonymous end users", new DatabaseEndUsers(database)::removeAnonymous);
+    }
+
+    /** Point 27: a visitor whom no token can name any more goes, in every tenant. Whoever the host knows stays. */
+    @Test
+    void visitorsWhoCannotComeBackGo() throws SQLException {
+        Owner caller = newApplication();
+        String gone = endUsers.anonymous(caller);
+        String recent = endUsers.anonymous(caller);
+        String known = endUsers.resolve(caller, "user-1");
+        String unchecked = endUsers.resolveUnverified(caller, "user-1");
+        Owner other = newApplication();
+        String othersGone = endUsers.anonymous(other);
+        madeAgo(gone, "31 days");
+        madeAgo(othersGone, "400 days");
+        madeAgo(recent, "30 days 23 hours 59 minutes");
+        madeAgo(known, "10 years");
+        madeAgo(unchecked, "10 years");
+
+        assertThat(removeAnonymous()).isEqualTo(2);
+
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT end_user_id FROM engine.tenancy_end_users"))
+                .containsExactlyInAnyOrder(recent, known, unchecked);
+        assertThat(removeAnonymous()).isZero();
+    }
+
+    /** Point 27: however many are due, the run goes on until none is left, a thousand at a time. */
+    @Test
+    void manyVisitorsGoInOneRun() throws SQLException {
+        Owner caller = newApplication();
+        TestDatabase.asAdmin(DATABASE, """
+                INSERT INTO engine.tenancy_end_users (end_user_id, tenant_id, application_id, created_at)
+                SELECT 'eu_' || n, '%s', '%s', now() - interval '32 days' FROM generate_series(1, 2001) n
+                """.formatted(caller.tenantId(), caller.applicationId()));
+
+        AtomicInteger transactions = new AtomicInteger();
+        DatabasePort counting = (DatabasePort) Proxy.newProxyInstance(EndUsersTest.class.getClassLoader(), new Class<?>[] {DatabasePort.class},
+                (proxy, method, arguments) -> {
+                    transactions.incrementAndGet();
+                    return method.invoke(database, arguments);
+                });
+
+        assertThat(new DatabaseEndUsers(counting).removeAnonymous(caller.tenantId())).isEqualTo(2001);
+
+        assertThat(transactions).hasValue(3);
+    }
+
+    /** Point 27: a visitor's last token is made within 30 days of the first and lives an hour (point 126). */
+    @Test
+    void aVisitorIsKeptLongerThanAnyTokenNamesThem() {
+        assertThat(DatabaseEndUsers.ANONYMOUS_KEPT).isEqualTo(Duration.ofDays(31))
+                .isGreaterThan(SessionTokens.RENEWAL_LIMIT.plus(SessionTokens.LIFETIME));
+    }
+
+    /** Point 27: the look goes by an index of the anonymous ones, oldest first, and not through all of a tenant's users. */
+    @Test
+    void theLookForOldVisitorsGoesByTheirAge() throws SQLException {
+        Owner caller = newApplication();
+        TestDatabase.asAdmin(DATABASE, """
+                INSERT INTO engine.tenancy_end_users (end_user_id, tenant_id, application_id, external_id, created_at)
+                SELECT 'eu_' || n, '%s', '%s', 'user-' || n, now() - interval '1 year' FROM generate_series(1, 5000) n;
+                ANALYZE engine.tenancy_end_users;
+                """.formatted(caller.tenantId(), caller.applicationId()));
+
+        List<String> plan = database.inTenantTx(caller.tenantId(), tx -> tx.query("""
+                EXPLAIN SELECT end_user_id FROM tenancy_end_users
+                WHERE tenant_id = ? AND external_id IS NULL AND unverified_external_id IS NULL AND created_at <= now() - interval '31 days'
+                ORDER BY created_at LIMIT 1000
+                """, row -> row.string("QUERY PLAN"), caller.tenantId()));
+
+        assertThat(plan).anyMatch(line -> line.contains("tenancy_end_users_anonymous_by_age"))
+                .anyMatch(line -> line.contains("Index Cond") && line.contains("tenant_id") && line.contains("created_at"))
+                .noneMatch(line -> line.contains("Sort"));
     }
 }

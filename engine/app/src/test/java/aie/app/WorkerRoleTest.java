@@ -98,6 +98,18 @@ class WorkerRoleTest {
         }
     }
 
+    /** Point 27: a visitor without an account, whose last token is long over. */
+    @Test
+    void aWorkerRemovesOldVisitors(CapturedOutput output) throws SQLException {
+        TestDatabase.asAdmin(DATABASE, "INSERT INTO engine.tenancy_end_users (end_user_id, tenant_id, application_id, created_at)"
+                + " VALUES ('eu_old', 'ten_a', 'app_a', now() - interval '32 days'), ('eu_new', 'ten_a', 'app_a', now())");
+        try (ConfigurableApplicationContext worker = WorkerRole.start(arguments())) {
+            await().atMost(SOON).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE,
+                    "SELECT end_user_id FROM engine.tenancy_end_users")).containsExactly("eu_new"));
+            await().atMost(SOON).untilAsserted(() -> assertThat(output).contains("Removed 1 anonymous end users"));
+        }
+    }
+
     /** Each of the worker's own tasks has run at once, and comes again after its time. */
     @Test
     void theWorkersTasksComeAgain() throws SQLException {
@@ -105,8 +117,8 @@ class WorkerRoleTest {
             await().atMost(SOON).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE, """
                     SELECT task_name || ' ' || round(extract(epoch FROM execution_time - last_success) / 60) || ' min'
                     FROM engine.jobs_scheduled_tasks WHERE last_success IS NOT NULL ORDER BY 1
-                    """)).containsExactly("end-unattended-answers 1 min", "remove-expired-idempotency-keys 60 min",
-                    "remove-old-events 60 min"));
+                    """)).containsExactly("end-unattended-answers 1 min", "remove-anonymous-end-users 60 min",
+                    "remove-expired-idempotency-keys 60 min", "remove-old-events 60 min"));
         }
     }
 

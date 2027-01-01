@@ -17,6 +17,7 @@ import aie.core.jobs.internal.JobRunner;
 import aie.core.metering.internal.DatabaseBudgets;
 import aie.core.metering.internal.DatabaseMetering;
 import aie.core.tenancy.api.EveryTenant;
+import aie.core.tenancy.internal.DatabaseEndUsers;
 import aie.core.tenancy.internal.DatabaseEveryTenant;
 import aie.core.tenancy.internal.DatabaseIdempotencyKeys;
 import aie.core.trust.internal.DatabaseAudit;
@@ -57,6 +58,8 @@ class WorkerRole {
     private static final Duration KEYS_EVERY = Duration.ofHours(1);
     /** A log that is due goes within the hour. */
     private static final Duration EVENTS_EVERY = Duration.ofHours(1);
+    /** An anonymous end user is of no use to anyone any more long before they are removed. */
+    private static final Duration VISITORS_EVERY = Duration.ofHours(1);
     /** Whoever reads an answer ends it as soon as its writer has gone, so this is for the others alone. */
     private static final Duration ANSWERS_EVERY = Duration.ofMinutes(1);
 
@@ -99,12 +102,15 @@ class WorkerRole {
             DatabaseIdempotencyKeys keys = new DatabaseIdempotencyKeys(database);
             EveryTenant tenants = new DatabaseEveryTenant(database);
             DatabaseMessages messages = new DatabaseMessages(database);
+            DatabaseEndUsers endUsers = new DatabaseEndUsers(database);
             PgScheduler scheduler = PgScheduler.of(address, password, List.of(
                     new Recurring("remove-expired-idempotency-keys", KEYS_EVERY, () -> removed(keys.removeExpired())),
                     new Recurring("end-unattended-answers", ANSWERS_EVERY,
                             () -> ended(tenants.sum("unattended answers", messages::endUnattended))),
                     new Recurring("remove-old-events", EVENTS_EVERY,
-                            () -> eventsRemoved(tenants.sum("old events", messages::removeOldEvents)))),
+                            () -> eventsRemoved(tenants.sum("old events", messages::removeOldEvents))),
+                    new Recurring("remove-anonymous-end-users", VISITORS_EVERY,
+                            () -> visitorsRemoved(tenants.sum("anonymous end users", endUsers::removeAnonymous)))),
                     AT_ONCE, new JobRunner(database, handlers(database, embeddings)));
             opened.push(scheduler);
             ConfigurableApplicationContext worker = new SpringApplicationBuilder(WorkerRole.class)
@@ -155,6 +161,12 @@ class WorkerRole {
     private static void eventsRemoved(int answers) {
         if (answers > 0) {
             LOG.info("Removed the events of {} answers that ended {} days ago or more", answers, DatabaseMessages.EVENTS_KEPT.toDays());
+        }
+    }
+
+    private static void visitorsRemoved(int endUsers) {
+        if (endUsers > 0) {
+            LOG.info("Removed {} anonymous end users who came {} days ago or more", endUsers, DatabaseEndUsers.ANONYMOUS_KEPT.toDays());
         }
     }
 

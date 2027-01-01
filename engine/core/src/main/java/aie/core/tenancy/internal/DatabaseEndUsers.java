@@ -3,7 +3,9 @@ package aie.core.tenancy.internal;
 import aie.core.Ids;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.EndUsers;
+import aie.core.tenancy.api.SessionTokens;
 import aie.ports.DatabasePort;
+import java.time.Duration;
 
 /**
  * {@link EndUsers} on the database. A host's ID is in one of two columns, by whether the host has checked the user, and
@@ -27,6 +29,23 @@ public final class DatabaseEndUsers implements EndUsers {
             "SELECT end_user_id FROM tenancy_end_users WHERE application_id = ? AND unverified_external_id = ?";
     private static final String ADD_ANONYMOUS =
             "INSERT INTO tenancy_end_users (end_user_id, tenant_id, application_id) VALUES (?, ?, ?)";
+
+    /**
+     * How long an anonymous end user is kept (ADR-0006). A visitor's last token is over an hour after
+     * {@link SessionTokens#RENEWAL_LIMIT} at the latest, and nothing else names them.
+     */
+    public static final Duration ANONYMOUS_KEPT = Duration.ofDays(31);
+    /** How many end users a transaction removes. */
+    private static final int BATCH = 1_000;
+    /** The oldest are picked once: as a subquery the database may run the pick for each row, and then the limit limits nothing. */
+    private static final String REMOVE_ANONYMOUS = """
+            WITH old AS MATERIALIZED (
+                SELECT end_user_id FROM tenancy_end_users
+                WHERE tenant_id = ? AND external_id IS NULL AND unverified_external_id IS NULL AND created_at <= now() - ?::interval
+                ORDER BY created_at LIMIT ?
+                FOR UPDATE SKIP LOCKED)
+            DELETE FROM tenancy_end_users u USING old WHERE u.end_user_id = old.end_user_id
+            """;
 
     private final DatabasePort database;
 
@@ -67,5 +86,19 @@ public final class DatabaseEndUsers implements EndUsers {
         database.inTenantTx(caller.tenantId(),
                 tx -> tx.update(ADD_ANONYMOUS, endUserId, caller.tenantId(), caller.applicationId()));
         return endUserId;
+    }
+
+    /**
+     * Removes a tenant's anonymous end users that are older than {@link #ANONYMOUS_KEPT}, and returns how many (point 27).
+     * What they said stays as long as any conversation does. An interrupted thread stops between two batches.
+     */
+    public int removeAnonymous(String tenantId) {
+        int removed = 0;
+        int batch = BATCH;
+        while (batch == BATCH && !Thread.currentThread().isInterrupted()) {
+            batch = database.inTenantTx(tenantId, tx -> tx.update(REMOVE_ANONYMOUS, tenantId, ANONYMOUS_KEPT.toString(), BATCH));
+            removed += batch;
+        }
+        return removed;
     }
 }
