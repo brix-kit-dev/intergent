@@ -372,6 +372,15 @@ class FakeModelTest {
         assertThat(pieces).containsExactly(INSTRUCTIONS);
     }
 
+    /** Point 152: cite names a document as the prompt asks, in two pieces, which count as the rest does. */
+    @Test
+    void itNamesADocumentWhenAsked() {
+        Result result = generate("[fake pieces=1 cite=12]");
+
+        assertThat(pieces).containsExactly("Piece 1 of 1. ", "[do", "c12]");
+        assertThat(result).isEqualTo(new Completed(new Usage("[fake pieces=1 cite=12]".length(), "Piece 1 of 1. [doc12]".length())));
+    }
+
     /** M3-4-3: say=contact answers one sentence with a telephone number and an email address, for the output check. */
     @Test
     void itSaysAContactWhenAsked() {

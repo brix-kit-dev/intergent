@@ -454,7 +454,8 @@ class EventLogTest {
 
         assertRefused(() -> addRow(caller, answer, "message.delta", null), "conversation_events_text");
         assertRefused(() -> addRow(caller, answer, "message.delta", ""), "conversation_events_text");
-        for (String later : List.of("message.citation", "tool.started", "handoff.requested")) {
+        assertRefused(() -> addRow(caller, answer, "message.citation", null), "conversation_events_citation");
+        for (String later : List.of("tool.started", "handoff.requested")) {
             assertRefused(() -> addRow(caller, answer, later, null), "conversation_events_type_check");
         }
         assertThat(rows()).containsExactly(answer + " 1 message.started -");

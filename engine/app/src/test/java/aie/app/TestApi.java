@@ -1135,7 +1135,7 @@ final class TestApi {
         }
 
         @Override
-        public Written complete(Owner caller, String conversationId, String messageId, Usage usage) {
+        public Written complete(Owner caller, String conversationId, String messageId, Usage usage, List<Citation> citations) {
             throw notNeeded();
         }
 

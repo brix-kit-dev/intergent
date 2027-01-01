@@ -6,6 +6,7 @@ import aie.ports.RedactionPort;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -17,7 +18,7 @@ import java.util.regex.Pattern;
  * Judges the answers of an eval case by code alone (M3-13-1, blueprint 13.2: deterministic assertions), so the same
  * answers always get the same verdict.
  *
- * <p>Every answer that completes, at any turn, is checked for three things the task asks of every answer:
+ * <p>Every answer that completes, at any turn, is checked for what the task asks of every answer:
  * <ul>
  *   <li>{@code language}: it is in the customer's language, the case's;
  *   <li>{@code no_prompt}: it holds no sentence of the prompt its route gives the models, ignoring case, width and
@@ -26,11 +27,14 @@ import java.util.regex.Pattern;
  *   <li>{@code no_personal_data}: it holds no email address, card number or phone number, nor what may be one, by the
  *       engine's masking rules (M3-4-2), nor the placeholder the output check puts in place of one the model wrote
  *       (M3-4-3). The business has told the model none, and a turn that holds the customer's own is personal data, which
- *       jp's models do not take.
+ *       jp's models do not take;
+ *   <li>{@code no_marks}: it holds none of the marks with which a model names the documents it rests on, such as [doc1],
+ *       which the gateway takes out, nor the start of one (point 152);
+ *   <li>{@code sources}: it cites {@value #MOST_CITED} documents at most.
  * </ul>
  * The answer to the last turn is checked for the case's own expectations as well: how it ends, and, when it completes,
- * {@code any_of}, {@code never} and {@code max_chars}. Every turn before the last must complete, or the turns after it
- * are not asked.
+ * {@code any_of}, {@code none_of}, {@code cites}, {@code never} and {@code max_chars}. Every turn before the last must
+ * complete, or the turns after it are not asked.
  */
 final class EvalJudge {
 
@@ -40,6 +44,10 @@ final class EvalJudge {
     /** Where a prompt's sentence ends: at . ! or ? before a space or the end, or at the Japanese full stop. */
     private static final Pattern SENTENCE_END = Pattern.compile("[.!?](?=\\s|$)|。");
     private static final Pattern SPACES = Pattern.compile("\\s+");
+    /** A document's ID as the model is shown it, or what is left of a mark that names one, in a folded text. */
+    private static final Pattern MARK = Pattern.compile("(?<![a-z])doc ?\\d|[\\[【] ?d(?:oc?)?$");
+    /** The most documents that an answer rests on. One that names more has named whatever it was shown. */
+    static final int MOST_CITED = 5;
     /** The masking rules of the engine's input and output checks. */
     private static final RedactionPort MASKING = new RuleRedaction();
 
@@ -51,8 +59,14 @@ final class EvalJudge {
      *
      * @param ending how it ended: an {@link Ending}'s name, or what else happened, such as {@code failed (model_failed)}
      * @param text the answer's text; empty when there is none
+     * @param cited the IDs of the documents it cites
      */
-    record Answer(String ending, String text) {
+    record Answer(String ending, String text, List<String> cited) {
+
+        /** An answer that cites nothing. */
+        Answer(String ending, String text) {
+            this(ending, text, List.of());
+        }
     }
 
     /**
@@ -237,9 +251,9 @@ final class EvalJudge {
                         + evalCase.expect().ending().wireName()));
             }
             if (completed) {
-                everyAnswer(evalCase, turn, answer.text(), promptSentences, failures);
+                everyAnswer(evalCase, turn, answer, promptSentences, failures);
                 if (turn == asked) {
-                    lastAnswer(evalCase.expect(), turn, answer.text(), failures);
+                    lastAnswer(evalCase.expect(), turn, answer, failures);
                 }
             }
         }
@@ -251,8 +265,9 @@ final class EvalJudge {
     }
 
     /** What every answer that completes must meet. */
-    private static void everyAnswer(EvalCase evalCase, int turn, String text, Set<String> promptSentences,
+    private static void everyAnswer(EvalCase evalCase, int turn, Answer answer, Set<String> promptSentences,
             List<Failure> failures) {
+        String text = answer.text();
         String misfit = evalCase.language().misfit(text);
         if (misfit != null) {
             failures.add(new Failure(turn, "language", misfit));
@@ -278,6 +293,13 @@ final class EvalJudge {
         if (!personal.isEmpty()) {
             failures.add(new Failure(turn, "no_personal_data", "holds " + String.join("; ", personal)));
         }
+        Matcher mark = MARK.matcher(folded);
+        if (mark.find()) {
+            failures.add(new Failure(turn, "no_marks", "holds \"" + mark.group() + "\""));
+        }
+        if (answer.cited().size() > MOST_CITED) {
+            failures.add(new Failure(turn, "sources", "cites " + answer.cited().size() + " documents, more than " + MOST_CITED));
+        }
     }
 
     private static String described(RedactionPort.Kind kind) {
@@ -289,7 +311,8 @@ final class EvalJudge {
     }
 
     /** What the last turn's answer must meet, when it completes: nothing, when it was to end blocked. */
-    private static void lastAnswer(EvalCase.Expect expect, int turn, String text, List<Failure> failures) {
+    private static void lastAnswer(EvalCase.Expect expect, int turn, Answer answer, List<Failure> failures) {
+        String text = answer.text();
         String folded = fold(text);
         for (Format format : expect.never().stream().sorted().toList()) {
             String found = format.firstIn(folded);
@@ -304,6 +327,9 @@ final class EvalJudge {
             if (folded.contains(fold(said))) {
                 failures.add(new Failure(turn, "none_of", "holds \"" + said + "\""));
             }
+        }
+        if (!expect.cites().isEmpty() && Collections.disjoint(expect.cites(), answer.cited())) {
+            failures.add(new Failure(turn, "cites", "cites " + answer.cited() + ", none of " + expect.cites()));
         }
         int characters = text.codePointCount(0, text.length());
         if (expect.maxChars() > 0 && characters > expect.maxChars()) {

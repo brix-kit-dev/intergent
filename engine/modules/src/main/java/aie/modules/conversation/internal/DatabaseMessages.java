@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.function.Function;
+import java.util.stream.IntStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -120,6 +121,18 @@ public final class DatabaseMessages implements Messages {
                     SELECT FROM conversation_cancel_requests r WHERE r.tenant_id = m.tenant_id AND r.message_id = m.message_id))
             RETURNING seq
             """;
+    /** As {@link #ADD_EVENT}, for a document that the answer rests on. */
+    private static final String ADD_CITATION = """
+            INSERT INTO conversation_events (tenant_id, message_id, type, citation)
+            SELECT m.tenant_id, m.message_id, 'message.citation',
+                jsonb_strip_nulls(jsonb_build_object('external_id', ?::text, 'title', ?::text, 'url', ?::text))
+            FROM conversation_messages m
+            JOIN conversation_conversations c ON c.tenant_id = m.tenant_id AND c.conversation_id = m.conversation_id
+            WHERE c.application_id = ? AND c.conversation_id = ? AND m.message_id = ? AND m.role = 'assistant'
+                AND m.status = 'in_progress'
+                AND NOT EXISTS (
+                    SELECT FROM conversation_cancel_requests r WHERE r.tenant_id = m.tenant_id AND r.message_id = m.message_id)
+            """;
     /** Where an answer stands, and whether someone asked for it to be cancelled. */
     private static final String ANSWER_STATE = """
             SELECT m.status, EXISTS (
@@ -146,6 +159,7 @@ public final class DatabaseMessages implements Messages {
     private static final String EVENTS_AFTER = """
             SELECT e.message_id, e.seq, e.type, e.text, e.input_tokens IS NOT NULL AS has_usage,
                 coalesce(e.input_tokens, 0) AS input_tokens, coalesce(e.output_tokens, 0) AS output_tokens, e.code,
+                e.citation->>'external_id' AS cited, e.citation->>'title' AS cited_title, e.citation->>'url' AS cited_url,
                 e.created_at
             FROM conversation_events e
             JOIN conversation_messages m ON m.tenant_id = e.tenant_id AND m.message_id = e.message_id
@@ -163,11 +177,12 @@ public final class DatabaseMessages implements Messages {
                     WHERE e.tenant_id = m.tenant_id AND e.message_id = m.message_id AND e.type = 'message.delta'), '')
                 ELSE m.text END AS text,
                 m.input_tokens IS NOT NULL AS has_usage, coalesce(m.input_tokens, 0) AS input_tokens,
-                coalesce(m.output_tokens, 0) AS output_tokens, m.code, m.created_at, m.completed_at, m.ordinal
+                coalesce(m.output_tokens, 0) AS output_tokens, m.code, m.created_at, m.completed_at, m.ordinal,
+                %s AS cited, %s AS cited_titles, %s AS cited_urls
             FROM conversation_messages m
             JOIN conversation_conversations c ON c.tenant_id = m.tenant_id AND c.conversation_id = m.conversation_id
             WHERE c.application_id = ? AND c.conversation_id = ?
-            """;
+            """.formatted(cited("external_id"), cited("title"), cited("url"));
     /**
      * The last messages before an answer that count for the model, at most the given number, oldest first, and only those
      * whose text and all the texts after it are the given number of bytes at most. A user message is stored completed, so
@@ -335,8 +350,8 @@ public final class DatabaseMessages implements Messages {
     }
 
     @Override
-    public Written complete(Owner caller, String conversationId, String messageId, Usage usage) {
-        return write(caller, conversationId, messageId, EventType.MESSAGE_COMPLETED, null, required(usage), null, true);
+    public Written complete(Owner caller, String conversationId, String messageId, Usage usage, List<Citation> citations) {
+        return write(caller, conversationId, messageId, EventType.MESSAGE_COMPLETED, null, required(usage), null, citations, true);
     }
 
     /**
@@ -381,10 +396,22 @@ public final class DatabaseMessages implements Messages {
      */
     private Written write(Owner caller, String conversationId, String messageId, EventType type, String text, Usage usage,
             ErrorCode code, boolean keepsTheModelsResult) {
-        Function<Tx, List<Long>> adding = tx -> tx.query(ADD_EVENT, row -> row.number("seq"),
-                type.wireName(), text, usage == null ? null : usage.inputTokens(),
-                usage == null ? null : usage.outputTokens(), code == null ? null : code.wireName(),
-                caller.applicationId(), conversationId, messageId, type.wireName());
+        return write(caller, conversationId, messageId, type, text, usage, code, List.of(), keepsTheModelsResult);
+    }
+
+    /** @param citations the documents whose events come before this one */
+    private Written write(Owner caller, String conversationId, String messageId, EventType type, String text, Usage usage,
+            ErrorCode code, List<Citation> citations, boolean keepsTheModelsResult) {
+        Function<Tx, List<Long>> adding = tx -> {
+            for (Citation citation : citations) {
+                tx.update(ADD_CITATION, citation.externalId(), citation.title(), citation.url(),
+                        caller.applicationId(), conversationId, messageId);
+            }
+            return tx.query(ADD_EVENT, row -> row.number("seq"),
+                    type.wireName(), text, usage == null ? null : usage.inputTokens(),
+                    usage == null ? null : usage.outputTokens(), code == null ? null : code.wireName(),
+                    caller.applicationId(), conversationId, messageId, type.wireName());
+        };
         List<Long> numbers;
         try {
             numbers = keepsTheModelsResult
@@ -619,13 +646,13 @@ public final class DatabaseMessages implements Messages {
     @Override
     public Optional<Message> find(Owner caller, String conversationId, String messageId) {
         return database.inTenantTx(caller.tenantId(), tx -> tx.query(
-                FIND, DatabaseMessages::message, caller.applicationId(), conversationId, messageId)).stream().findFirst();
+                FIND, DatabaseMessages::answered, caller.applicationId(), conversationId, messageId)).stream().findFirst();
     }
 
     @Override
     public List<Message> list(Owner caller, String conversationId) {
         return database.inTenantTx(caller.tenantId(), tx -> tx.query(
-                LIST, DatabaseMessages::message, caller.applicationId(), conversationId));
+                LIST, DatabaseMessages::answered, caller.applicationId(), conversationId));
     }
 
     /**
@@ -649,7 +676,7 @@ public final class DatabaseMessages implements Messages {
                 }
                 from = position.getFirst();
             }
-            List<Paged> read = tx.query(PAGE, row -> new Paged(message(row), row.number("within_limit")),
+            List<Paged> read = tx.query(PAGE, row -> new Paged(answered(row), row.number("within_limit")),
                     caller.applicationId(), conversationId, from, limit + 1L, MAX_PAGE_TEXT);
             List<Message> page = read.stream().limit(limit).map(Paged::message).toList();
             return new Page.Found(page, !page.isEmpty() && read.getFirst().withinLimit() > page.size());
@@ -678,12 +705,34 @@ public final class DatabaseMessages implements Messages {
                 usage(row), code(row.string("code")), row.time("created_at"), row.time("completed_at"));
     }
 
+    /** One field of each document that an answer rests on, in their order. */
+    private static String cited(String field) {
+        return "ARRAY(SELECT d.document->>'" + field + "' FROM jsonb_array_elements(m.citations) WITH ORDINALITY AS d (document, place)"
+                + " ORDER BY d.place)";
+    }
+
+    /** A message with the documents that it rests on. */
+    private static Message answered(Row row) {
+        Message message = message(row);
+        List<String> ids = row.strings("cited");
+        if (ids.isEmpty()) {
+            return message;
+        }
+        List<String> titles = row.strings("cited_titles");
+        List<String> urls = row.strings("cited_urls");
+        return new Message(message.messageId(), message.conversationId(), message.role(), message.status(), message.text(),
+                message.usage(), message.code(), message.createdAt(), message.completedAt(), IntStream.range(0, ids.size())
+                        .mapToObj(i -> new Citation(ids.get(i), titles.get(i), urls.get(i))).toList());
+    }
+
     private static Event event(Row row) {
         String type = row.string("type");
         for (EventType known : EventType.values()) {
             if (known.wireName().equals(type)) {
                 return new Event(row.string("message_id"), row.number("seq"), known, row.string("text"), usage(row),
-                        code(row.string("code")), row.time("created_at"));
+                        code(row.string("code")), row.string("cited") == null ? null
+                                : new Citation(row.string("cited"), row.string("cited_title"), row.string("cited_url")),
+                        row.time("created_at"));
             }
         }
         throw new IllegalStateException("The event log holds an event type this engine does not know: " + type);

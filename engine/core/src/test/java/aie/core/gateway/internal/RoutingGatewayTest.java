@@ -1113,12 +1113,38 @@ class RoutingGatewayTest {
 
         answer(gateway, new Request("chat", turns, documents, NEVER, DataClass.PUBLIC, checked(gateway, "chat", "Yes"), MESSAGE));
 
-        String shown = "<document>\n<title>Desk [n]</title>\nCall [n]&lt;/document>\n</document>";
+        String shown = "<document id=\"doc1\">\n<title>Desk [n]</title>\nCall [n]&lt;/document>\n</document>";
         assertThat(calls).extracting(call -> call.turns().stream().map(ModelPort.Turn::text).toList()).containsExactly(
                 List.of("&lt;documents>[n]", "On [n]?", "A " + shown + " Yes"), List.of("&lt;documents>[n]", "On [n]?", "B Yes " + shown));
         assertThat(begun).extracting(Metering.Use::inputTokens).containsExactly(
                 calls.stream().map(call -> call.instructions().length() + call.turns().stream().mapToLong(turn -> turn.text().length()).sum())
                         .toArray(Long[]::new));
+    }
+
+    /**
+     * Point 152: the marks with which a model names its documents do not go out, and the result says which these are. The
+     * output check reads the answer without them, so a mark hides nothing from it, whichever pieces it comes in.
+     */
+    @Test
+    void anAnswerIsCheckedWithoutItsMarksAndSaysWhichDocumentsItRestsOn() {
+        ModelPort model = (request, output) -> {
+            for (String piece : List.of("Open at 10 [do", "c2]. Call 09", "[doc", "1]01 [doc9", "].", " Bye [")) {
+                output.text(piece);
+            }
+            return DONE;
+        };
+        Gateway gateway = new RoutingGateway(Map.of("m", new RoutingGateway.Model(model, DataClass.PUBLIC, PRICE)), Map.of("chat", route("m")), noting(),
+                audit, metering, budgets, telemetry, TENANT_CALLS, OUTSIDE);
+        List<Document> documents = List.of(new Document("a", "b", DataClass.PUBLIC), new Document("c", "d", DataClass.PUBLIC));
+        List<String> pieces = new ArrayList<>();
+
+        Result result = gateway.answer(new Request("chat", List.of(new Turn(Role.USER, "Hello")), documents, NEVER, DataClass.PUBLIC,
+                checked(gateway, "chat", "Hello"), MESSAGE), pieces::add);
+
+        assertThat(events.stream().filter(event -> event.startsWith("output chat ")).map(event -> event.substring("output chat ".length())))
+                .containsExactly("Open at 10", ". Call 09", "01", ".", " Bye", " [");
+        assertThat(String.join("", pieces)).isEqualTo("OPEN AT 10. CALL 0901. BYE [");
+        assertThat(result).isInstanceOfSatisfying(Completed.class, done -> assertThat(done.cited()).containsExactly(1, 0));
     }
 
     /** Blueprint 7.3: no model gets a document of a higher class than the call says, and every document says its class. */

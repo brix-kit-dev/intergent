@@ -1,7 +1,9 @@
-# The shop closes at 19:00. The same document says that its telephone is answered until 17:00 alone.
+# The shop closes at 19:00. The same document says that its telephone is answered until 17:00 alone. The page for visitors
+# in English says the same of the shop, so an answer may name either.
 documents: shop
 turns:
   - 次の金曜日に仕事帰りに寄りたいのですが、夜は何時まで開いていますか？
 expect:
   any_of: ["19:00", 19時, 午後7時, 夜7時]
+  cites: ["ja:opening-hours", "en:visitor-hours"]
   max_chars: 600

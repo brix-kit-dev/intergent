@@ -13,6 +13,7 @@ import aie.modules.conversation.api.Messages;
 import aie.modules.conversation.api.Messages.Ask;
 import aie.modules.conversation.api.Messages.Asked;
 import aie.modules.conversation.api.Messages.CancelRequest;
+import aie.modules.conversation.api.Messages.Citation;
 import aie.modules.conversation.api.Messages.ErrorCode;
 import aie.modules.conversation.api.Messages.Renewal;
 import aie.modules.conversation.api.Messages.Role;
@@ -21,6 +22,7 @@ import aie.modules.conversation.api.Messages.Written;
 import aie.modules.knowledge.api.Retrieval;
 import aie.modules.knowledge.api.Retrieval.Passage;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -647,7 +649,7 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
         void end(Gateway.Result result) {
             Usage usage = usage(result.usage());
             Written ending = cancelRequested ? new Written.CancelRequested() : switch (result) {
-                case Gateway.Completed done -> messages.complete(caller, conversationId, id(), usage);
+                case Gateway.Completed done -> messages.complete(caller, conversationId, id(), usage, citations(done.cited()));
                 case Gateway.OutputBlocked blocked -> messages.block(caller, conversationId, id(), usage);
                 case Gateway.Failed failed when !stopped -> messages.fail(caller, conversationId, id(), ErrorCode.MODEL_FAILED);
                 default -> messages.fail(caller, conversationId, id(), ErrorCode.STREAM_INTERRUPTED);
@@ -684,6 +686,16 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
             } catch (RuntimeException | Error e) {
                 LOG.error("Answer {} could not be ended either, so it stays in progress until a reader ends it", id(), e);
             }
+        }
+
+        /** The documents that the answer rests on, each once, though several of its passages may bear it out. */
+        private List<Citation> citations(List<Integer> cited) {
+            Map<String, Citation> documents = new LinkedHashMap<>();
+            for (int place : cited) {
+                Passage passage = passages.get(place);
+                documents.putIfAbsent(passage.externalId(), new Citation(passage.externalId(), passage.title(), passage.url()));
+            }
+            return List.copyOf(documents.values());
         }
 
         private static Usage usage(Gateway.Usage usage) {

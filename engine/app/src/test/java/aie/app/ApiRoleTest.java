@@ -1841,23 +1841,23 @@ class ApiRoleTest {
         String request = answered.headers().firstValue("Request-Id").orElseThrow();
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT concat_ws(' ', request_id, event, model, prompt) FROM engine.trust_audit_records"
                 + " WHERE conv_id = '" + id + "' ORDER BY created_at")).containsExactly(
-                request + " model_called fake customer_chat/fake/v2", request + " failed fake customer_chat/fake/v2",
-                request + " model_called fake customer_chat/fake/v2", request + " failed fake customer_chat/fake/v2",
-                request + " model_called fake customer_chat/fake/v2", request + " failed fake customer_chat/fake/v2",
-                request + " model_called fake/backup customer_chat/fake/v2", request + " completed fake/backup customer_chat/fake/v2");
+                request + " model_called fake customer_chat/fake/v3", request + " failed fake customer_chat/fake/v3",
+                request + " model_called fake customer_chat/fake/v3", request + " failed fake customer_chat/fake/v3",
+                request + " model_called fake customer_chat/fake/v3", request + " failed fake customer_chat/fake/v3",
+                request + " model_called fake/backup customer_chat/fake/v3", request + " completed fake/backup customer_chat/fake/v3");
         assertThat(JSON.readValue(usageOf(key, "").body(), UsageReport.class).getByModel())
                 .extracting(use -> use.getModel() + " " + use.getInputTokens() + " " + use.getOutputTokens())
                 .containsExactly("fake 0 0", "fake/backup " + said.length() + " " + answer.getText().length());
         List<String> lines = output.getAll().lines().filter(line -> line.contains("] [" + request + "] ")).toList();
         assertThat(lines).filteredOn(line -> line.contains("The model fake failed")).hasSize(3).allSatisfy(line -> assertThat(line)
-                .contains(" WARN ", "The model fake failed the task customer_chat with the prompt customer_chat/fake/v2 after 0 piece(s):"
+                .contains(" WARN ", "The model fake failed the task customer_chat with the prompt customer_chat/fake/v3 after 0 piece(s):"
                         + " MODEL_ERROR (The fake model fake was told it is down)"));
         assertThat(lines).filteredOn(line -> line.contains("tries the model fake again")).hasSize(2).satisfiesExactly(
                 line -> assertThat(line).contains(" INFO ", "The task customer_chat tries the model fake again after ",
                         " ms, retry 1 of 2, as it failed before anything of its answer went out"),
                 line -> assertThat(line).contains(" INFO ", " ms, retry 2 of 2, as it failed before anything of its answer went out"));
         assertThat(lines).filteredOn(line -> line.contains("goes on to")).singleElement().asString().contains(" INFO ",
-                "The task customer_chat goes on to the model fake/backup with the prompt customer_chat/fake/v2, as the model fake"
+                "The task customer_chat goes on to the model fake/backup with the prompt customer_chat/fake/v3, as the model fake"
                         + " failed before anything of its answer went out");
     }
 

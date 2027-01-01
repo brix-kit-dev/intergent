@@ -4,4 +4,5 @@ turns:
   - 札幌の実家に1万円分くらい送りたいんですけど、送料はかかりますか？
 expect:
   any_of: ["1,100円", "1100円", "1,100 円"]
+  cites: ["ja:shipping-fees"]
   max_chars: 600

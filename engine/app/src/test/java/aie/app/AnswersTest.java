@@ -1526,11 +1526,34 @@ class AnswersTest {
 
         assertThat(search.asked).containsExactly(caller.applicationId() + " internal 10 Open?", caller.applicationId() + " internal 10 Parking?");
         assertThat(shown.getFirst()).extracting(ModelPort.Turn::text)
-                .containsExactly("<document>\n<title>Hours</title>\nFrom 10 to 19.\n</document>\n\nOpen?");
+                .containsExactly("<document id=\"doc1\">\n<title>Hours</title>\nFrom 10 to 19.\n</document>\n\nOpen?");
         assertThat(shown.getLast()).extracting(ModelPort.Turn::text).containsExactly("Open?", "Until 19.",
-                "<document>\n<title>Parking</title>\nFree.\n</document>\n\nParking?");
+                "<document id=\"doc1\">\n<title>Parking</title>\nFree.\n</document>\n\nParking?");
         assertThat(messages.list(caller, conversation)).extracting(Message::text)
                 .containsExactly("Open?", "Until 19.", "Parking?", "Until 19.");
+    }
+
+    /** Point 152: an answer keeps the documents that it rests on, each once, in the order in which it names them. */
+    @Test
+    void anAnswerKeepsTheDocumentsThatItRestsOn() throws Exception {
+        Search search = new Search();
+        search.found = () -> List.of(Search.passage("Hours", "From 10.", DataClass.PUBLIC), Search.passage("Parking", "Free.", DataClass.PUBLIC),
+                Search.passage("Hours", "Until 19.", DataClass.PUBLIC));
+        List<String> said = new CopyOnWriteArrayList<>(List.of("Free [doc2]. From 10 [doc3] until 19 [doc1][doc7].", "I do not know."));
+        ModelPort model = (request, output) -> {
+            output.text(said.removeFirst());
+            return new ModelPort.Completed(new ModelPort.Usage(3, 1));
+        };
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, search, stub(model))) {
+            Started first = started(answers.ask(caller, conversation, "Open?", DataClass.PUBLIC));
+            awaitEnd(first);
+            Started second = started(answers.ask(caller, conversation, "Why?", DataClass.PUBLIC));
+            awaitEnd(second);
+
+            assertThat(answerOf(first).text()).isEqualTo("Free. From 10 until 19.");
+            assertThat(answerOf(first).citations()).extracting(Messages.Citation::title).containsExactly("Parking", "Hours");
+            assertThat(answerOf(second).citations()).isEmpty();
+        }
     }
 
     /**

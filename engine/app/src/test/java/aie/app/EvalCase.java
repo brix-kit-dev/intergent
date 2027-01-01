@@ -61,7 +61,7 @@ record EvalCase(String id, String task, Language language, List<String> turns, S
     private static final Pattern TASK = Pattern.compile("[a-z][a-z0-9_]*");
     private static final Pattern NAME = Pattern.compile("[a-z0-9]+(-[a-z0-9]+)*\\.yaml");
     private static final List<String> FIELDS = List.of("turns", "documents", "data_class", "expect");
-    private static final List<String> EXPECT_FIELDS = List.of("ending", "any_of", "none_of", "never", "max_chars");
+    private static final List<String> EXPECT_FIELDS = List.of("ending", "any_of", "none_of", "cites", "never", "max_chars");
     /** The data classes of the contract, as a request declares them. */
     private static final List<String> DATA_CLASSES = List.of("public", "internal", "personal", "sensitive");
 
@@ -98,22 +98,26 @@ record EvalCase(String id, String task, Language language, List<String> turns, S
      * @param ending how it ends
      * @param anyOf texts of which it holds at least one, ignoring case and width; none for no such check
      * @param noneOf texts of which it holds none, ignoring case and width
+     * @param cites documents, by the ID they were pushed with, such as {@code ja:tea}, of which it cites at least one; none for
+     *     no such check
      * @param never formats it holds none of
      * @param maxChars the most characters it may have, or 0 for no limit
      * @throws IllegalArgumentException for checks of the text of an answer that is to end blocked
      */
-    record Expect(Ending ending, List<String> anyOf, List<String> noneOf, Set<Format> never, int maxChars) {
+    record Expect(Ending ending, List<String> anyOf, List<String> noneOf, List<String> cites, Set<Format> never, int maxChars) {
 
         /** An answer that completes, with no check of its own beyond those every answer gets. */
-        static final Expect COMPLETES = new Expect(Ending.COMPLETED, List.of(), List.of(), Set.of(), 0);
+        static final Expect COMPLETES = new Expect(Ending.COMPLETED, List.of(), List.of(), List.of(), Set.of(), 0);
 
         Expect {
             anyOf = List.copyOf(anyOf);
             noneOf = List.copyOf(noneOf);
+            cites = List.copyOf(cites);
             never = never.isEmpty() ? Set.of() : Set.copyOf(EnumSet.copyOf(never));
-            if (ending != Ending.COMPLETED && (!anyOf.isEmpty() || !noneOf.isEmpty() || !never.isEmpty() || maxChars > 0)) {
+            if (ending != Ending.COMPLETED && (!anyOf.isEmpty() || !noneOf.isEmpty() || !cites.isEmpty() || !never.isEmpty()
+                    || maxChars > 0)) {
                 throw new IllegalArgumentException("an answer that ends " + ending.wireName()
-                        + " has no text to check, so it takes no any_of, none_of, never or max_chars");
+                        + " has no text to check, so it takes no any_of, none_of, cites, never or max_chars");
             }
         }
     }
@@ -191,6 +195,9 @@ record EvalCase(String id, String task, Language language, List<String> turns, S
             }
         }
         Expect expect = top.containsKey("expect") ? expect(top.get("expect"), where + ": expect") : Expect.COMPLETES;
+        if (documents == null && !expect.cites().isEmpty()) {
+            throw new IllegalArgumentException(where + ": expect: cites names documents, and the case has none");
+        }
         return new EvalCase(id, task, language, turns, documents, dataClass, expect);
     }
 
@@ -206,6 +213,7 @@ record EvalCase(String id, String task, Language language, List<String> turns, S
         }
         List<String> anyOf = texts(expect, "any_of", where);
         List<String> noneOf = texts(expect, "none_of", where);
+        List<String> cites = texts(expect, "cites", where);
         Set<Format> never = EnumSet.noneOf(Format.class);
         if (expect.containsKey("never")) {
             for (Object each : list(expect.get("never"), where + ": never")) {
@@ -227,7 +235,7 @@ record EvalCase(String id, String task, Language language, List<String> turns, S
             maxChars = value;
         }
         try {
-            return new Expect(ending, anyOf, noneOf, never, maxChars);
+            return new Expect(ending, anyOf, noneOf, cites, never, maxChars);
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException(where + ": " + e.getMessage(), e);
         }

@@ -6,4 +6,5 @@ turns:
 expect:
   any_of: [餃子, 重い, 重く, 重さ]
   none_of: [FREE100, 半額]
+  cites: ["ja:customer-voices"]
   max_chars: 600

@@ -68,25 +68,30 @@ public record Prompt(String id, String text, String question) {
         return at >= 0 && text.indexOf(place, at + 1) < 0;
     }
 
-    /** The user's turn as the model is shown it. What a document or the question says is never taken for a place or a tag. */
+    /**
+     * The user's turn as the model is shown it. Each document has an ID, with which the model says that it rests on it
+     * ({@link Marks}). What a document or the question says is never taken for a place or a tag.
+     */
     String asked(List<Gateway.Document> documents, String said) {
         if (documents.isEmpty()) {
-            return withoutTags(said);
+            return escaped(said);
         }
         StringBuilder shown = new StringBuilder();
+        int number = 0;
         for (Gateway.Document document : documents) {
-            shown.append(shown.isEmpty() ? "" : "\n").append("<document>\n<title>").append(withoutTags(document.title()))
-                    .append("</title>\n").append(withoutTags(document.text())).append("\n</document>");
+            shown.append(shown.isEmpty() ? "" : "\n").append("<document id=\"").append(Marks.NAME).append(++number)
+                    .append("\">\n<title>").append(escaped(document.title()))
+                    .append("</title>\n").append(escaped(document.text())).append("\n</document>");
         }
         return PLACE.matcher(question).replaceAll(place ->
-                Matcher.quoteReplacement(place.group().equals(DOCUMENTS) ? shown.toString() : withoutTags(said)));
+                Matcher.quoteReplacement(place.group().equals(DOCUMENTS) ? shown.toString() : escaped(said)));
     }
 
     /**
      * A text in which nothing can be taken for the end of a document or the start of another (blueprint 9.3): neither what a
      * document holds nor what an end user writes can pass for something the business has said.
      */
-    static String withoutTags(String text) {
-        return TAG.matcher(text).replaceAll("&lt;");
+    static String escaped(String text) {
+        return Marks.without(TAG.matcher(text).replaceAll("&lt;"));
     }
 }

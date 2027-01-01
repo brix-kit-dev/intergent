@@ -124,7 +124,7 @@ class EvalRunnerTest {
                 Map.entry("passed", true),
                 Map.entry("conversation", samples.get(1).conversation()),
                 Map.entry("turns", List.of(Map.of("turn", 1, "request_id", samples.get(1).turns().getFirst().requestId(),
-                        "ending", "completed", "text", "Piece 1 of 2. Piece 2 of 2. ", "input_tokens", 31, "output_tokens", 28,
+                        "ending", "completed", "text", "Piece 1 of 2. Piece 2 of 2. ", "cited", List.of(), "input_tokens", 31, "output_tokens", 28,
                         "millis", (int) samples.get(1).turns().getFirst().millis()))),
                 Map.entry("failures", List.of()));
     }
@@ -142,18 +142,27 @@ class EvalRunnerTest {
                         documents: shop
                         expect: {any_of: ["<title>駐車場とアクセス</title>"]}
                         """,
+                "customer_chat/ja/with-source.yaml", """
+                        turns: ["[fake pieces=1 cite=1] 駐車場は全部で何台停められますか？"]
+                        documents: shop
+                        expect: {cites: ["ja:no-such-document"]}
+                        """,
                 "customer_chat/ja/without.yaml", """
                         turns: ["[fake echo=turns] 駐車場は全部で何台停められますか？"]
-                        expect: {none_of: ["<document>"]}
+                        expect: {none_of: ['<document id=']}
                         """);
 
         List<Sample> samples = runner.run(cases, evalCase -> evalCase.documents() == null ? 2 : 1, new StringWriter());
 
         assertThat(samples).extracting(sample -> sample.evalCase().id() + " " + sample.number()).containsExactly(
-                "customer_chat/ja/with 1", "customer_chat/ja/without 1", "customer_chat/ja/without 2");
+                "customer_chat/ja/with 1", "customer_chat/ja/with-source 1", "customer_chat/ja/without 1", "customer_chat/ja/without 2");
+        Turn sourced = samples.get(1).turns().getFirst();
+        assertThat(sourced.text()).as("the answer without its mark").isEqualTo("Piece 1 of 1. ");
+        assertThat(sourced.cited()).singleElement().asString().matches("(en|ja|zh):[a-z-]+");
+        assertThat(samples.get(1).failures()).contains(new Failure(1, "cites", "cites " + sourced.cited() + ", none of [ja:no-such-document]"));
         assertThat(samples).allSatisfy(sample -> assertThat(sample.failures()).as("but for the language, as some of the documents"
                 + " are in another").extracting(EvalJudge.Failure::assertion).doesNotContain("ending", "any_of", "none_of"));
-        assertThat(samples.getFirst().turns().getFirst().text().split("<document>")).as("the passages shown").hasSize(11);
+        assertThat(samples.getFirst().turns().getFirst().text().split("<document id=")).as("the passages shown").hasSize(11);
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(DISTINCT document_id) FROM engine.knowledge_vectors")).containsExactly("31");
     }
 

@@ -842,7 +842,7 @@ class ConversationController implements ConversationsApi, StreamsApi {
                         message.text(), message.createdAt().atOffset(ZoneOffset.UTC))
                 .code(message.code() == null ? null : message.code().wireName())
                 .completedAt(message.completedAt() == null ? null : message.completedAt().atOffset(ZoneOffset.UTC))
-                .citations(List.of());
+                .citations(message.citations().stream().map(EventStream::citation).toList());
         return message.usage() == null ? answer
                 : answer.usage(new Usage(message.usage().inputTokens(), message.usage().outputTokens()));
     }

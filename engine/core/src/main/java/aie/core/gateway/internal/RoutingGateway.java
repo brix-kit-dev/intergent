@@ -628,7 +628,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     /** A result as it was, with the usage of all the answer's calls (M3-12-1). */
     private static Result withUsage(Result result, Usage usage) {
         return switch (result) {
-            case Completed done -> new Completed(usage);
+            case Completed done -> new Completed(usage, done.cited());
             case Cancelled cancelled -> new Cancelled(usage);
             case Failed failed -> new Failed(failed.pieces(), usage);
             case OutputBlocked blocked -> new OutputBlocked(blocked.rule(), usage);
@@ -665,6 +665,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         String modelKeyId = key == null ? null : key.modelKeyId();
         Prompt prompt = route.prompts().get(model);
         Checks.Output check = checks.output(request.task(), route.checks(), prompt.text());
+        Marks marks = new Marks(request.documents().size());
         AtomicReference<String> stopped = new AtomicReference<>();
         StringBuffer released = new StringBuffer();
         ModelPort port = models.get(model).port();
@@ -692,8 +693,9 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
                 outcome = silence.of(request, port.generate(call, piece -> {
                     silence.breaks();
                     firstPiece.compareAndSet(NO_PIECE, System.nanoTime() - started);
-                    if (stopped.get() == null) {
-                        release(check.piece(piece), output, stopped, released);
+                    String text = marks.piece(piece);
+                    if (stopped.get() == null && !text.isEmpty()) {
+                        release(check.piece(text), output, stopped, released);
                     }
                     silence.begins(released.length() > 0);
                 }));
@@ -705,9 +707,15 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
                 cost = used.cost();
                 meter(counting, used);
                 if (stopped.get() == null && outcome instanceof ModelPort.Completed) {
-                    release(check.end(), output::lastText, stopped, released);
+                    String left = marks.end();
+                    if (!left.isEmpty()) {
+                        release(check.piece(left), output::lastText, stopped, released);
+                    }
+                    if (stopped.get() == null) {
+                        release(check.end(), output::lastText, stopped, released);
+                    }
                 }
-                result = ending(request, model, prompt, outcome, stopped.get());
+                result = ending(request, model, prompt, outcome, stopped.get(), marks.cited());
                 described(span, result, outcome, cost, firstPiece.get());
                 telemetry.modelCallEnded(new TelemetryPort.ModelCall(caller.tenantId(), request.task(),
                         TelemetryPort.Operation.CHAT, model, paidBy.wireName(), ended(result).wireName(), errorType(result, outcome), took,
@@ -726,14 +734,15 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     }
 
     /** How the answer ended: blocked once the check stopped it, whatever the model said, or as the model ended it. */
-    private static Result ending(Request request, String model, Prompt prompt, ModelPort.Result outcome, String stoppedBy) {
+    private static Result ending(Request request, String model, Prompt prompt, ModelPort.Result outcome, String stoppedBy,
+            List<Integer> cited) {
         if (stoppedBy != null) {
             LOG.info("The output check stopped the answer of the model {} to the task {} by the rule {}",
                     model, request.task(), stoppedBy);
             return new OutputBlocked(stoppedBy, usage(outcome.usage()));
         }
         return switch (outcome) {
-            case ModelPort.Completed done -> new Completed(usage(done.usage()));
+            case ModelPort.Completed done -> new Completed(usage(done.usage()), cited);
             case ModelPort.Cancelled cancelled -> new Cancelled(usage(cancelled.usage()));
             case ModelPort.Failed failed -> {
                 // A sensitive call's line keeps to metadata (blueprint 7.3, M3-7-2-2): the reason may quote what the model was told.
@@ -1175,7 +1184,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         List<ModelPort.Turn> before = new ArrayList<>();
         for (Turn turn : turns.subList(0, turns.size() - 1)) {
             before.add(switch (turn.role()) {
-                case USER -> new ModelPort.Turn(ModelPort.Role.USER, Prompt.withoutTags(texts.next()));
+                case USER -> new ModelPort.Turn(ModelPort.Role.USER, Prompt.escaped(texts.next()));
                 case ASSISTANT -> new ModelPort.Turn(ModelPort.Role.ASSISTANT, texts.next());
             });
         }

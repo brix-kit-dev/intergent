@@ -6,18 +6,21 @@ import aie.core.DatabaseBusy;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.http.api.model.MessageBlockedEvent;
 import aie.http.api.model.MessageCancelledEvent;
+import aie.http.api.model.MessageCitationEvent;
 import aie.http.api.model.MessageCompletedEvent;
 import aie.http.api.model.MessageDeltaEvent;
 import aie.http.api.model.MessageStartedEvent;
 import aie.http.api.model.Usage;
 import aie.modules.conversation.api.EventSignals;
 import aie.modules.conversation.api.Messages;
+import aie.modules.conversation.api.Messages.Citation;
 import aie.modules.conversation.api.Messages.ErrorCode;
 import aie.modules.conversation.api.Messages.Event;
 import aie.modules.conversation.api.Messages.EventType;
 import aie.modules.conversation.api.Messages.Expiry;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -231,11 +234,18 @@ final class EventStream {
         return switch (event.type()) {
             case MESSAGE_STARTED -> new MessageStartedEvent(event.messageId());
             case MESSAGE_DELTA -> new MessageDeltaEvent(event.messageId(), event.text());
+            case MESSAGE_CITATION -> new MessageCitationEvent(event.messageId(), citation(event.citation()));
             case MESSAGE_COMPLETED -> new MessageCompletedEvent(event.messageId(), usage(event));
             case MESSAGE_BLOCKED -> new MessageBlockedEvent(event.messageId(), event.code().wireName());
             case MESSAGE_CANCELLED -> new MessageCancelledEvent(event.messageId(), event.text(), usage(event));
             case ERROR -> Problems.of(status(event.code()), event.code().wireName(), null);
         };
+    }
+
+    /** A document that an answer rests on, as the contract shows it. */
+    static aie.http.api.model.Citation citation(Citation cited) {
+        return new aie.http.api.model.Citation(cited.externalId()).title(cited.title())
+                .url(cited.url() == null ? null : URI.create(cited.url()));
     }
 
     /**

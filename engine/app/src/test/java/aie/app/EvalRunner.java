@@ -10,6 +10,7 @@ import aie.core.gateway.internal.Prompt;
 import aie.core.gateway.internal.Route;
 import aie.core.tenancy.api.Provisioning;
 import aie.core.tenancy.internal.DatabaseProvisioning;
+import aie.http.api.model.Citation;
 import aie.http.api.model.Conversation;
 import aie.http.api.model.Message;
 import aie.http.api.model.ModelUsage;
@@ -288,11 +289,12 @@ final class EvalRunner implements AutoCloseable {
      * @param requestId the Request-Id of the answer, which the engine's log lines of it carry
      * @param ending how it ended, as {@link EvalJudge.Answer#ending}
      * @param text the answer's text; empty when there is none
+     * @param cited the IDs of the documents the answer cites
      * @param inputTokens what the answer's model calls read, by the message's usage; 0 without one
      * @param outputTokens what they wrote
      * @param millis how long the turn took, from sending it to its answer
      */
-    record Turn(String requestId, String ending, String text, long inputTokens, long outputTokens, long millis) {
+    record Turn(String requestId, String ending, String text, List<String> cited, long inputTokens, long outputTokens, long millis) {
     }
 
     /**
@@ -354,7 +356,7 @@ final class EvalRunner implements AutoCloseable {
             HttpResponse<String> answered = post(key, "v1/conversations/" + conversation + "/messages", message);
             Turn turn = turn(answered, Duration.ofNanos(System.nanoTime() - sent).toMillis());
             turns.add(turn);
-            answers.add(new EvalJudge.Answer(turn.ending(), turn.text()));
+            answers.add(new EvalJudge.Answer(turn.ending(), turn.text(), turn.cited()));
             if (!turn.ending().equals(EvalCase.Ending.COMPLETED.wireName())) {
                 break;
             }
@@ -381,7 +383,9 @@ final class EvalRunner implements AutoCloseable {
             };
             long input = message.getUsage() == null ? 0 : message.getUsage().getInputTokens();
             long output = message.getUsage() == null ? 0 : message.getUsage().getOutputTokens();
-            return new Turn(requestId, ending, message.getText() == null ? "" : message.getText(), input, output, millis);
+            List<String> cited = message.getCitations() == null ? List.of()
+                    : message.getCitations().stream().map(Citation::getExternalId).toList();
+            return new Turn(requestId, ending, message.getText() == null ? "" : message.getText(), cited, input, output, millis);
         }
         String code;
         try {
@@ -392,7 +396,7 @@ final class EvalRunner implements AutoCloseable {
         String ending = EvalCase.Ending.INPUT_BLOCKED.wireName().equals(code)
                 ? EvalCase.Ending.INPUT_BLOCKED.wireName()
                 : "http " + response.statusCode() + " " + code;
-        return new Turn(requestId, ending, "", 0, 0, millis);
+        return new Turn(requestId, ending, "", List.of(), 0, 0, millis);
     }
 
     /**
@@ -483,6 +487,7 @@ final class EvalRunner implements AutoCloseable {
             each.put("request_id", turn.requestId());
             each.put("ending", turn.ending());
             each.put("text", turn.text());
+            each.put("cited", turn.cited());
             each.put("input_tokens", turn.inputTokens());
             each.put("output_tokens", turn.outputTokens());
             each.put("millis", turn.millis());

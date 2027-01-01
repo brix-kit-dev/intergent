@@ -107,8 +107,18 @@ public interface Messages {
      */
     Written addLastDelta(Owner caller, String conversationId, String messageId, String text);
 
-    /** Ends an answer with message.completed and its usage. */
-    Written complete(Owner caller, String conversationId, String messageId, Usage usage);
+    /** Ends an answer that rests on no document with message.completed and its usage. */
+    default Written complete(Owner caller, String conversationId, String messageId, Usage usage) {
+        return complete(caller, conversationId, messageId, usage, List.of());
+    }
+
+    /**
+     * Ends an answer with message.completed and its usage, and before it a message.citation event for each document that the
+     * answer rests on, in one transaction (point 152). The answer keeps the citations when its events are gone.
+     *
+     * @return the number of message.completed
+     */
+    Written complete(Owner caller, String conversationId, String messageId, Usage usage, List<Citation> citations);
 
     /**
      * Ends an answer with message.cancelled, which carries what the deltas so far say, and the usage so far. It is the
@@ -206,7 +216,7 @@ public interface Messages {
 
     /** The kinds of event, by the names the contract gives them. */
     enum EventType {
-        MESSAGE_STARTED, MESSAGE_DELTA, MESSAGE_COMPLETED, MESSAGE_BLOCKED, MESSAGE_CANCELLED, ERROR;
+        MESSAGE_STARTED, MESSAGE_DELTA, MESSAGE_CITATION, MESSAGE_COMPLETED, MESSAGE_BLOCKED, MESSAGE_CANCELLED, ERROR;
 
         /** The contract's name, such as message.delta. */
         public String wireName() {
@@ -227,6 +237,16 @@ public interface Messages {
         public String wireName() {
             return name().toLowerCase(Locale.ROOT);
         }
+    }
+
+    /**
+     * A document that an answer rests on, as it was when the question was asked.
+     *
+     * @param externalId the host's ID for it
+     * @param title what people know it by
+     * @param url where people read it, or null
+     */
+    record Citation(String externalId, String title, String url) {
     }
 
     /** The tokens an answer took. */
@@ -365,16 +385,33 @@ public interface Messages {
     /**
      * A message. While it is in progress, its completedAt, usage and code are null, and the text of an answer is its
      * deltas so far. An ended answer has usage when it completed, was blocked or was cancelled, and a code when it failed
-     * or was blocked; a blocked one has no text.
+     * or was blocked; a blocked one has no text. A completed answer has the documents that it rests on.
      */
     record Message(String messageId, String conversationId, Role role, Status status, String text, Usage usage,
-            ErrorCode code, Instant createdAt, Instant completedAt) {
+            ErrorCode code, Instant createdAt, Instant completedAt, List<Citation> citations) {
+
+        public Message {
+            citations = List.copyOf(citations);
+        }
+
+        /** A message that rests on no document. */
+        public Message(String messageId, String conversationId, Role role, Status status, String text, Usage usage,
+                ErrorCode code, Instant createdAt, Instant completedAt) {
+            this(messageId, conversationId, role, status, text, usage, code, createdAt, completedAt, List.of());
+        }
     }
 
     /**
      * An event of an answer, with its number. A delta has text, and message.cancelled has what was generated. Usage comes
-     * with message.completed, message.blocked and message.cancelled, a code with error and message.blocked.
+     * with message.completed, message.blocked and message.cancelled, a code with error and message.blocked, and a citation
+     * with message.citation.
      */
-    record Event(String messageId, long seq, EventType type, String text, Usage usage, ErrorCode code, Instant createdAt) {
+    record Event(String messageId, long seq, EventType type, String text, Usage usage, ErrorCode code, Citation citation,
+            Instant createdAt) {
+
+        /** An event of any other type than message.citation. */
+        public Event(String messageId, long seq, EventType type, String text, Usage usage, ErrorCode code, Instant createdAt) {
+            this(messageId, seq, type, text, usage, code, null, createdAt);
+        }
     }
 }

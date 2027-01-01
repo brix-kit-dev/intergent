@@ -16,6 +16,7 @@ import aie.modules.conversation.api.Conversations;
 import aie.modules.conversation.api.EventSignals;
 import aie.modules.conversation.api.Messages;
 import aie.modules.conversation.api.Messages.Asked;
+import aie.modules.conversation.api.Messages.Citation;
 import aie.modules.conversation.api.Messages.ErrorCode;
 import aie.modules.conversation.api.Messages.Event;
 import aie.modules.conversation.api.Messages.EventType;
@@ -30,7 +31,9 @@ import aie.modules.conversation.api.Messages.Written.NotFound;
 import aie.modules.conversation.internal.DatabaseConversations;
 import aie.modules.conversation.internal.DatabaseMessages;
 import aie.ports.DatabaseException;
+import aie.ports.DatabasePort;
 import java.io.IOException;
+import java.lang.reflect.Proxy;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
@@ -39,6 +42,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -159,6 +163,72 @@ class AnswerEndingsTest {
         assertThat(last.usage()).isEqualTo(USAGE);
         assertThat(last.text()).isNull();
         assertThat(last.code()).isNull();
+    }
+
+    /**
+     * Point 152: the documents an answer rests on come right before its ending, and stay with the answer, in their order, also
+     * where the history is read a page at a time.
+     */
+    @Test
+    void aCompletedAnswerKeepsTheDocumentsItRestsOn() {
+        Owner caller = newApplication();
+        String conversation = newConversation(caller);
+        String answer = newAnswer(caller, conversation);
+        messages.addDelta(caller, conversation, answer, "Hello");
+        List<Citation> citations = List.of(new Citation("faq:z", "営業時間 \"10\"", "https://shop.example/hours?a=1&b=2"),
+                new Citation("faq:a", "Parking", null));
+
+        assertThat(messages.complete(caller, conversation, answer, USAGE, citations)).isEqualTo(new Added(5));
+
+        assertThat(found(caller, conversation, answer).citations()).isEqualTo(citations);
+        assertThat(messages.list(caller, conversation)).singleElement().isEqualTo(found(caller, conversation, answer));
+        assertThat(messages.page(caller, conversation, null, 10)).isInstanceOfSatisfying(Messages.Page.Found.class,
+                page -> assertThat(page.messages()).containsExactly(found(caller, conversation, answer)));
+        assertThat(events(caller, conversation, answer)).extracting(event -> event.type().wireName(), Event::citation).containsExactly(
+                tuple("message.started", null), tuple("message.delta", null), tuple("message.citation", citations.getFirst()),
+                tuple("message.citation", citations.getLast()), tuple("message.completed", null));
+    }
+
+    /** They are written in one transaction: a request to cancel that comes right behind the first finds the answer completed. */
+    @Test
+    void noCitationIsThereBeforeTheEndingIs() {
+        Owner caller = newApplication();
+        String conversation = newConversation(caller);
+        String answer = newAnswer(caller, conversation);
+        AtomicInteger transactions = new AtomicInteger();
+        DatabasePort cancelledBehindTheFirst = (DatabasePort) Proxy.newProxyInstance(DatabasePort.class.getClassLoader(),
+                new Class<?>[] {DatabasePort.class}, (proxy, method, arguments) -> {
+                    Object result = method.invoke(database, arguments);
+                    if (method.getName().startsWith("inTenantTx") && transactions.incrementAndGet() == 1) {
+                        messages.requestCancel(caller, conversation, answer);
+                    }
+                    return result;
+                });
+
+        assertThat(new DatabaseMessages(cancelledBehindTheFirst).complete(caller, conversation, answer, USAGE,
+                List.of(new Citation("faq:z", "Hours", null), new Citation("faq:a", "Parking", null)))).isEqualTo(new Added(4));
+
+        assertThat(transactions).hasPositiveValue();
+        assertThat(events(caller, conversation, answer)).extracting(Event::type).containsExactly(EventType.MESSAGE_STARTED,
+                EventType.MESSAGE_CITATION, EventType.MESSAGE_CITATION, EventType.MESSAGE_COMPLETED);
+    }
+
+    /** An answer that takes no ending takes no citation either: they are written together. */
+    @Test
+    void anAnswerThatIsNotCompletedHasNoCitations() {
+        Owner caller = newApplication();
+        String conversation = newConversation(caller);
+        String answer = newAnswer(caller, conversation);
+        List<Citation> citations = List.of(new Citation("faq:a", "Parking", null));
+        messages.requestCancel(caller, conversation, answer);
+
+        assertThat(messages.complete(caller, conversation, answer, USAGE, citations)).isEqualTo(new Messages.Written.CancelRequested());
+        messages.cancel(caller, conversation, answer, USAGE);
+        assertThat(messages.complete(caller, conversation, answer, USAGE, citations)).isEqualTo(new AlreadyEnded(Status.CANCELLED));
+
+        assertThat(found(caller, conversation, answer).citations()).isEmpty();
+        assertThat(events(caller, conversation, answer)).extracting(Event::type)
+                .containsExactly(EventType.MESSAGE_STARTED, EventType.MESSAGE_CANCELLED);
     }
 
     @Test

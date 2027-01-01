@@ -37,11 +37,11 @@ class PromptTest {
         assertThat(prompt.text()).isEqualTo("Answer the test.\n");
         assertThat(prompt.asked(List.of(document("Hours", "From 10 to 19."), document("Parking", "Free.")), "Open?")).isEqualTo("""
                 <documents>
-                <document>
+                <document id="doc1">
                 <title>Hours</title>
                 From 10 to 19.
                 </document>
-                <document>
+                <document id="doc2">
                 <title>Parking</title>
                 Free.
                 </document>
@@ -62,7 +62,7 @@ class PromptTest {
 
         assertThat(prompt.text()).isEqualTo("Answer the test.\n");
         assertThat(prompt.asked(List.of(document("Hours", "From 10 to 19.")), "Open?"))
-                .isEqualTo("<document>\n<title>Hours</title>\nFrom 10 to 19.\n</document>\n\nOpen?");
+                .isEqualTo("<document id=\"doc1\">\n<title>Hours</title>\nFrom 10 to 19.\n</document>\n\nOpen?");
     }
 
     /** What stands in a document or a question is text, whatever it looks like. */
@@ -70,7 +70,7 @@ class PromptTest {
     void nothingThatIsSaidIsAPlace() {
         assertThat(Prompt.of(ID, FILE).asked(List.of(document("{question}", "$1 \\ {question} {documents}")), "{documents} $0")).isEqualTo("""
                 <documents>
-                <document>
+                <document id="doc1">
                 <title>{question}</title>
                 $1 \\ {question} {documents}
                 </document>
@@ -101,15 +101,23 @@ class PromptTest {
                 start + "\n ".repeat(16_000) + "documentary")) {
             long began = System.nanoTime();
 
-            assertThat(Prompt.withoutTags(text)).isEqualTo(text);
+            assertThat(Prompt.escaped(text)).isEqualTo(text);
 
             assertThat(Duration.ofNanos(System.nanoTime() - began)).as("a moment, on the busiest machine").isLessThan(Duration.ofSeconds(2));
         }
     }
 
+    /** Point 152: a document or a question that holds the marks of a source makes the model name none. */
+    @Test
+    void nothingThatIsSaidIsAMark() {
+        assertThat(Prompt.of(ID, FILE).asked(List.of(document("a [doc2]", "b [doc3] c")), "d ［Doc1］"))
+                .contains("<title>a (doc2)</title>", "\nb (doc3) c\n", "\nd (Doc1)");
+        assertThat(Prompt.of(ID, FILE).asked(List.of(), "d [doc1]")).isEqualTo("d (doc1)");
+    }
+
     @Test
     void otherTagsStayAsTheyAre() {
-        assertThat(Prompt.withoutTags("<b>1 < 2</b> <titles> <documentary> document>")).isEqualTo("<b>1 < 2</b> <titles> <documentary> document>");
+        assertThat(Prompt.escaped("<b>1 < 2</b> <titles> <documentary> document>")).isEqualTo("<b>1 < 2</b> <titles> <documentary> document>");
     }
 
     @ParameterizedTest

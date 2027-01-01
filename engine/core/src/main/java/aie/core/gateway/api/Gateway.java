@@ -253,8 +253,22 @@ public interface Gateway {
         Usage usage();
     }
 
-    /** The model finished its answer. */
-    record Completed(Usage usage) implements Result {
+    /**
+     * The model finished its answer.
+     *
+     * @param cited the place in the request of each document that the model says its answer rests on, from 0, in the order in
+     *     which the answer names them (point 152). The output got the answer without the marks that say so.
+     */
+    record Completed(Usage usage, List<Integer> cited) implements Result {
+
+        public Completed {
+            cited = List.copyOf(cited);
+        }
+
+        /** An answer that rests on no document. */
+        public Completed(Usage usage) {
+            this(usage, List.of());
+        }
     }
 
     /** The caller asked to stop, and the answer stopped. What was generated before stays generated. */

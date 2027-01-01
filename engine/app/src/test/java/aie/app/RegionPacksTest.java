@@ -147,8 +147,8 @@ class RegionPacksTest {
     @Test
     void theJpPackRoutesCustomerChatToOpenAisModelThenToClaudeThenToOpenAisFallback() throws IOException {
         RegionPack jp = RegionPacks.read("jp");
-        Prompt gpt = Prompt.of("customer_chat/gpt/v2", Files.readString(PROMPTS.resolve("customer_chat/gpt/v2.txt")));
-        Prompt claude = Prompt.of("customer_chat/claude/v2", Files.readString(PROMPTS.resolve("customer_chat/claude/v2.txt")));
+        Prompt gpt = Prompt.of("customer_chat/gpt/v3", Files.readString(PROMPTS.resolve("customer_chat/gpt/v3.txt")));
+        Prompt claude = Prompt.of("customer_chat/claude/v3", Files.readString(PROMPTS.resolve("customer_chat/claude/v3.txt")));
         Map<String, Object> options = Map.of("reasoning_effort", "none", "max_completion_tokens", 1024);
 
         assertThat(jp.region()).isEqualTo("jp");
@@ -210,7 +210,7 @@ class RegionPacksTest {
         assertThat(dev.routes()).containsOnlyKeys(jp.routes().keySet());
         for (Map.Entry<String, Route> route : jp.routes().entrySet()) {
             String task = route.getKey();
-            Prompt fake = Prompt.of(task + "/fake/v2", Files.readString(PROMPTS.resolve(task + "/fake/v2.txt")));
+            Prompt fake = Prompt.of(task + "/fake/v3", Files.readString(PROMPTS.resolve(task + "/fake/v3.txt")));
             Map<String, Prompt> prompts = new HashMap<>(Map.of("fake", fake, "fake/backup", fake));
             route.getValue().choices().forEach(choice -> prompts.put(choice, route.getValue().prompts().get(choice)));
             assertThat(dev.routes().get(task)).isEqualTo(new Route(List.of("fake", "fake/backup"), route.getValue().choices(),
@@ -269,8 +269,8 @@ class RegionPacksTest {
     @Test
     void aPackCutDownToOneModelRoutesToItAloneWithItsOwnPrompt() throws IOException {
         RegionPack jp = RegionPacks.read("jp");
-        Prompt gpt = Prompt.of("customer_chat/gpt/v2", Files.readString(PROMPTS.resolve("customer_chat/gpt/v2.txt")));
-        Prompt claude = Prompt.of("customer_chat/claude/v2", Files.readString(PROMPTS.resolve("customer_chat/claude/v2.txt")));
+        Prompt gpt = Prompt.of("customer_chat/gpt/v3", Files.readString(PROMPTS.resolve("customer_chat/gpt/v3.txt")));
+        Prompt claude = Prompt.of("customer_chat/claude/v3", Files.readString(PROMPTS.resolve("customer_chat/claude/v3.txt")));
 
         assertThat(jp.withOnly(CLAUDE)).isEqualTo(new RegionPack("jp", jp.models(), jp.options(), Map.of("customer_chat",
                 new Route(List.of(CLAUDE), Duration.ofSeconds(120), Duration.ofSeconds(10).dividedBy(3), CheckMode.SENTENCE,
@@ -626,7 +626,7 @@ class RegionPacksTest {
                         + ": the route of customer_chat: the prompt of fake: version must be customer_chat/fake/v and a number, not document_translate/fake/v1"),
                 arguments(MODELS, ROUTES.replace("version: customer_chat/fake/v1", "version: customer_chat/fake/v9"), POLICY,
                         routes + ": the route of customer_chat: the prompt of fake: the engine has no prompts/customer_chat/fake/v9.txt"),
-                arguments(MODELS, ROUTES.replace("{ version: customer_chat/fake/v1 }", "{ version: customer_chat/fake/v1, canary: customer_chat/fake/v2 }"), POLICY,
+                arguments(MODELS, ROUTES.replace("{ version: customer_chat/fake/v1 }", "{ version: customer_chat/fake/v1, canary: customer_chat/fake/v3 }"), POLICY,
                         routes + ": the route of customer_chat: the prompt of fake has the unknown field canary"),
                 arguments(MODELS, ROUTES.replace("{ version: customer_chat/fake/v1 }", "customer_chat/fake/v1"), POLICY,
                         routes + ": the route of customer_chat: the prompt of fake must be a map of names to values"),

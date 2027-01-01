@@ -40,6 +40,9 @@ import java.util.stream.Collectors;
  *       test can see the output check stop an answer that gives its prompt away after a few sentences went out (M3-4-3);
  *   <li>{@code say=contact}: answer one sentence with a telephone number and an email address, {@link #CONTACT}, so that
  *       a test can see the output check mask them (M3-4-3);
+ *   <li>{@code cite}: once its pieces are said, name the document of that number, 1 to {@value #MAX_CITED}, as a prompt with
+ *       documents asks, with a mark such as {@code [doc2]} that comes in two pieces, so that a test can see the answer go out
+ *       without it and with its source (point 152);
  *   <li>{@code down}: the fake model of that ID fails at once, before any piece, as a model error that used nothing, as
  *       a service that cannot be reached does; one of another ID reads the rest of the bracket as usual, so that a test
  *       can see the gateway go on to the next model of a route (M3-12-1).
@@ -74,6 +77,8 @@ public final class FakeModel implements ModelPort, ModelPort.KeyChecker {
     private static final int MAX_PIECES = 1000;
     /** The most calls {@code fail-first} fails for one conversation. */
     private static final int MAX_FAILING = 100;
+    /** The highest number of a document that {@code cite} names. */
+    private static final int MAX_CITED = 999;
     private static final Duration MAX_DELAY = Duration.ofSeconds(60);
     /** How often a wait looks at the cancel and the clock, which bounds how late a cancel is noticed. */
     private static final Duration SLICE = Duration.ofMillis(10);
@@ -211,6 +216,12 @@ public final class FakeModel implements ModelPort, ModelPort.KeyChecker {
                 }
             }
         }
+        if (settings.cite() > 0) {
+            output.text("[do");
+            String rest = "c" + settings.cite() + "]";
+            output.text(rest);
+            written += 3 + characters(rest);
+        }
         return new Completed(new Usage(input, written));
     }
 
@@ -291,13 +302,13 @@ public final class FakeModel implements ModelPort, ModelPort.KeyChecker {
     }
 
     /** What one bracket asks for. A count of -1 means it does not ask for that; so does a null model that is down. */
-    private record Settings(int pieces, Duration delay, int failAfter, int failFirst, int hangAfter, int leakAfter, Echo echo,
-            boolean contact, String down) {
+    private record Settings(int pieces, Duration delay, int failAfter, int failFirst, int hangAfter, int leakAfter, int cite,
+            Echo echo, boolean contact, String down) {
 
         static Settings read(String said, Duration delay) {
             Matcher bracket = BRACKET.matcher(said);
             if (!bracket.find()) {
-                return new Settings(PIECES, delay, -1, -1, -1, -1, Echo.NOTHING, false, null);
+                return new Settings(PIECES, delay, -1, -1, -1, -1, -1, Echo.NOTHING, false, null);
             }
             String inside = bracket.group(1) == null ? "" : bracket.group(1).trim();
             if (bracket.find()) {
@@ -308,6 +319,7 @@ public final class FakeModel implements ModelPort, ModelPort.KeyChecker {
             int failFirst = -1;
             int hangAfter = -1;
             int leakAfter = -1;
+            int cite = -1;
             boolean contact = false;
             String down = null;
             Echo echo = Echo.NOTHING;
@@ -328,14 +340,15 @@ public final class FakeModel implements ModelPort, ModelPort.KeyChecker {
                     case "fail-first" -> failFirst = count(value, 1, MAX_FAILING, "fail-first");
                     case "hang-after" -> hangAfter = count(value, 0, MAX_PIECES, "hang-after");
                     case "leak-after" -> leakAfter = count(value, 0, MAX_PIECES, "leak-after");
+                    case "cite" -> cite = count(value, 1, MAX_CITED, "cite");
                     case "say" -> contact = say(value);
                     case "echo" -> echo = echo(value);
                     case "down" -> down = model(value);
                     default -> throw new IllegalArgumentException("The fake model knows pieces, delay, fail-after, fail-first,"
-                            + " hang-after, leak-after, echo, say and down, not " + setting.group(1));
+                            + " hang-after, leak-after, cite, echo, say and down, not " + setting.group(1));
                 }
             }
-            return new Settings(pieces, wait, failAfter, failFirst, hangAfter, leakAfter, echo, contact, down);
+            return new Settings(pieces, wait, failAfter, failFirst, hangAfter, leakAfter, cite, echo, contact, down);
         }
 
         private static String model(String value) {

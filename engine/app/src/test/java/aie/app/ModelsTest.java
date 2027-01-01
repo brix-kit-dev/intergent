@@ -964,7 +964,7 @@ class ModelsTest {
 
             assertThat(spans.getFinishedSpanItems()).singleElement().satisfies(call -> {
                 assertThat(call.getName()).isEqualTo("chat " + FakeModel.MODEL);
-                assertThat(call.getAttributes().get(AttributeKey.stringKey("aie.prompt"))).isEqualTo("customer_chat/fake/v2");
+                assertThat(call.getAttributes().get(AttributeKey.stringKey("aie.prompt"))).isEqualTo("customer_chat/fake/v3");
             });
         }
     }

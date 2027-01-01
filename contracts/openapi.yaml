@@ -1634,6 +1634,9 @@ components:
             an answer for personal data that the model gave and nobody had told it.
         citations:
           type: array
+          description: |
+            The documents that a completed answer rests on, each once, in the order in which the answer
+            names them. Empty when it rests on none, and for every other message.
           items:
             $ref: "#/components/schemas/Citation"
         usage:
@@ -1663,6 +1666,9 @@ components:
 
     Citation:
       type: object
+      description: |
+        A document that an answer rests on, as the model says. The title and the address are those of the time of the
+        question, whatever became of the document.
       required: [external_id]
       properties:
         external_id:
@@ -1675,6 +1681,7 @@ components:
           format: uri
         quote:
           type: string
+          description: The words of the document. Not sent yet.
 
     Usage:
       type: object
@@ -1706,6 +1713,9 @@ components:
 
     MessageCitationEvent:
       type: object
+      description: |
+        A document that the answer rests on. One for each document, right before `message.completed`; an answer that
+        ends in any other way has none.
       required: [message_id, citation]
       properties:
         message_id:

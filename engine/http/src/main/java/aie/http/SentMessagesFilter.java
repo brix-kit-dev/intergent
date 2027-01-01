@@ -59,6 +59,8 @@ class SentMessagesFilter extends OncePerRequestFilter {
      * measured at 1.0 to 1.4 KiB, in a page of 100 that no one read.
      */
     static final int MESSAGE = 1536;
+    /** What a citation takes besides its texts, measured at some 500 bytes (point 152). */
+    private static final int CITATION = 512;
     /** A client that reads has its page within a second or so. */
     static final Duration RETRY_AFTER = Duration.ofSeconds(1);
 
@@ -97,7 +99,8 @@ class SentMessagesFilter extends OncePerRequestFilter {
      * @throws ErrorResponseException with 429 and Retry-After, when its share has none
      */
     void hold(HttpServletRequest request, List<Messages.Message> messages) {
-        hold(request, messages.stream().mapToLong(message -> MESSAGE + bytes(message.text())).sum());
+        hold(request, messages.stream().mapToLong(message -> MESSAGE + bytes(message.text())
+                + message.citations().stream().mapToLong(SentMessagesFilter::bytes).sum()).sum());
     }
 
     /**
@@ -122,6 +125,10 @@ class SentMessagesFilter extends OncePerRequestFilter {
     private static long bytes(Retrieval.Passage passage) {
         // The address is there twice: as it was read, and in the parts of a URI.
         return MESSAGE + bytes(passage.text()) + bytes(passage.title()) + (passage.url() == null ? 0 : 2 * bytes(passage.url()));
+    }
+
+    private static long bytes(Messages.Citation citation) {
+        return CITATION + bytes(citation.externalId()) + bytes(citation.title()) + (citation.url() == null ? 0 : 2 * bytes(citation.url()));
     }
 
     /** Takes or gives back room, until the request holds what so many bytes take past the first {@link #FREE}. */

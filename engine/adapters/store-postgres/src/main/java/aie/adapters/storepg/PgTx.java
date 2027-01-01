@@ -3,6 +3,7 @@ package aie.adapters.storepg;
 import aie.ports.DatabaseException;
 import aie.ports.Row;
 import aie.ports.Tx;
+import java.sql.Array;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
@@ -10,6 +11,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
@@ -83,6 +85,14 @@ final class PgTx implements Tx, AutoCloseable {
         @Override
         public String string(String column) {
             return read(() -> result.getString(column));
+        }
+
+        @Override
+        public List<String> strings(String column) {
+            return required(column, read(() -> {
+                Array texts = result.getArray(column);
+                return texts == null ? null : Collections.unmodifiableList(Arrays.asList((String[]) texts.getArray()));
+            }));
         }
 
         @Override

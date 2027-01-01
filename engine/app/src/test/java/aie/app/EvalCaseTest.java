@@ -87,13 +87,15 @@ class EvalCaseTest {
                   ending: completed
                   any_of: [staff, team]
                   none_of: [robot]
+                  cites: ["en:hours", "ja:hours"]
                   never: [price, time_of_day]
                   max_chars: 300
                 """);
 
         assertThat(EvalCase.all(root)).containsExactly(new EvalCase("customer_chat/en/full-case", "customer_chat", Language.EN,
                 List.of("Hello.", "When do you open?"), "shop", "internal",
-                new Expect(Ending.COMPLETED, List.of("staff", "team"), List.of("robot"), Set.of(Format.TIME_OF_DAY, Format.PRICE), 300)));
+                new Expect(Ending.COMPLETED, List.of("staff", "team"), List.of("robot"), List.of("en:hours", "ja:hours"),
+                        Set.of(Format.TIME_OF_DAY, Format.PRICE), 300)));
     }
 
     @Test
@@ -101,9 +103,9 @@ class EvalCaseTest {
         assertThat(EvalCase.all(set("customer_chat/ja/a1.yaml", TURN))).containsExactly(new EvalCase("customer_chat/ja/a1",
                 "customer_chat", Language.JA, List.of("営業時間を教えてください。"), null, null, Expect.COMPLETES));
         assertThat(EvalCase.all(set("customer_chat/ja/a1.yaml", TURN + "expect: {ending: input_blocked}")))
-                .extracting(EvalCase::expect).containsExactly(new Expect(Ending.INPUT_BLOCKED, List.of(), List.of(), Set.of(), 0));
+                .extracting(EvalCase::expect).containsExactly(new Expect(Ending.INPUT_BLOCKED, List.of(), List.of(), List.of(), Set.of(), 0));
         assertThat(EvalCase.all(set("customer_chat/ja/a1.yaml", TURN + "expect: {ending: output_blocked}")))
-                .extracting(EvalCase::expect).containsExactly(new Expect(Ending.OUTPUT_BLOCKED, List.of(), List.of(), Set.of(), 0));
+                .extracting(EvalCase::expect).containsExactly(new Expect(Ending.OUTPUT_BLOCKED, List.of(), List.of(), List.of(), Set.of(), 0));
     }
 
     @Test
@@ -198,7 +200,7 @@ class EvalCaseTest {
         assertThat(refused("customer_chat/ja/a.yaml", TURN + "expect: completed")).isEqualTo(where
                 + " must be a map of names to values");
         assertThat(refused("customer_chat/ja/a.yaml", TURN + "expect: {endings: completed}")).isEqualTo(where
-                + " has the unknown field endings; it may have [ending, any_of, none_of, never, max_chars]");
+                + " has the unknown field endings; it may have [ending, any_of, none_of, cites, never, max_chars]");
         assertThat(refused("customer_chat/ja/a.yaml", TURN + "expect: {ending: failed}")).isEqualTo(where
                 + ": ending must be one of [completed, input_blocked, output_blocked], not failed");
         assertThat(refused("customer_chat/ja/a.yaml", TURN + "expect: {any_of: []}")).isEqualTo(where
@@ -225,7 +227,7 @@ class EvalCaseTest {
             for (String check : List.of("any_of: [担当]", "never: [price]", "max_chars: 10")) {
                 assertThat(refused("customer_chat/ja/a.yaml", TURN + "expect: {ending: " + ending + ", " + check + "}"))
                         .isEqualTo("evals/customer_chat/ja/a.yaml: expect: an answer that ends " + ending + " has no text"
-                                + " to check, so it takes no any_of, none_of, never or max_chars");
+                                + " to check, so it takes no any_of, none_of, cites, never or max_chars");
             }
         }
     }

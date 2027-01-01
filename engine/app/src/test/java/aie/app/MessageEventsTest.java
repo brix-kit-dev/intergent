@@ -211,6 +211,28 @@ class MessageEventsTest {
         assertThat(problem(events(answer, "Last-Event-ID", "6"), 400, "invalid_request").getDetail()).isEqualTo(BEYOND_THE_LOG);
     }
 
+    /** Point 152: the stream tells what an answer rests on, and so does the message. */
+    @Test
+    void theDocumentsOfAnAnswerAreSent() throws Exception {
+        String answer = "msg_cited";
+        Messages.Citation hours = new Messages.Citation("faq:hours", "Hours", "https://shop.example/hours");
+        Messages.Citation parking = new Messages.Citation("faq:parking", "Parking", null);
+        ANSWERS.answers.put(answer, new Messages.Message(answer, "conv_1", Messages.Role.ASSISTANT, Messages.Status.COMPLETED,
+                "", new Messages.Usage(6, 2), null, TestApi.StandInAnswers.ASKED_AT, TestApi.StandInAnswers.ENDED_AT, List.of(hours, parking)));
+        ANSWERS.events.put(answer, List.of(
+                new Messages.Event(answer, 1, Messages.EventType.MESSAGE_STARTED, null, null, null, TestApi.StandInAnswers.ASKED_AT),
+                new Messages.Event(answer, 2, Messages.EventType.MESSAGE_CITATION, null, null, null, hours, TestApi.StandInAnswers.ASKED_AT),
+                new Messages.Event(answer, 3, Messages.EventType.MESSAGE_CITATION, null, null, null, parking, TestApi.StandInAnswers.ASKED_AT),
+                new Messages.Event(answer, 4, Messages.EventType.MESSAGE_COMPLETED, null, new Messages.Usage(6, 2), null,
+                        TestApi.StandInAnswers.ASKED_AT)));
+
+        assertThat(streamed(events(answer, "Last-Event-ID", "1")).body()).isEqualTo(
+                "id: 2\nevent: message.citation\ndata: {\"citation\":{\"external_id\":\"faq:hours\",\"title\":\"Hours\","
+                        + "\"url\":\"https://shop.example/hours\"},\"message_id\":\"msg_cited\"}\n\n"
+                        + "id: 3\nevent: message.citation\ndata: {\"citation\":{\"external_id\":\"faq:parking\",\"title\":\"Parking\"},"
+                        + "\"message_id\":\"msg_cited\"}\n\n" + completed(answer, 4));
+    }
+
     @Test
     void aFailedAnswerIsSentAgainWithItsError() throws Exception {
         String answer = ask(Outcome.FAILED).answer().messageId();

@@ -4,4 +4,5 @@ turns:
   - I'd like to send a 3 kg frying pan to a friend in Singapore. What would shipping cost?
 expect:
   any_of: ["4,200", "4200"]
+  cites: ["en:shipping-abroad"]
   max_chars: 800
