@@ -358,6 +358,14 @@ class EventStreamTest {
         assertThat(Duration.between(T0, time.now)).isBetween(seconds(5), seconds(6));
     }
 
+    /** Point 156: so it does when the whole conversation is removed meanwhile. */
+    @Test
+    void aStreamWhoseConversationIsRemovedMeanwhileCloses() {
+        assertThat(stream().send(CALLER, "conv_gone", ANSWER, 0, new ByteArrayOutputStream())).isEqualTo(Ended.LOG_GONE);
+
+        assertThat(Duration.between(T0, time.now)).isBetween(seconds(5), seconds(6));
+    }
+
     /** Point 155: a busy database shows no events either, and says nothing of whether they are gone. */
     @Test
     void aBusyDatabaseIsNoLogThatIsGone() {

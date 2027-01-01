@@ -344,7 +344,7 @@ public final class TextRules {
      * the table waits until the script ends. engine/verify.sh has Squawk look for most of this. Two forms Squawk 2.75.0 does
      * not see. One is a new column with a CHECK, which PostgreSQL holds against every old row. The other is a statement that
      * goes through rows beside one that does not, such as one that lifts FORCE ROW LEVEL SECURITY, or creates a trigger, or a
-     * table with a foreign key: what that locks stays locked until the script ends.
+     * table with a foreign key: what that locks stays locked until the script ends. A SET LOCAL locks nothing.
      */
     private static List<String> longLocks(String path, String script) {
         Matcher version = SCRIPT_VERSION.matcher(path);
@@ -362,7 +362,7 @@ public final class TextRules {
             if (GOES_THROUGH_ROWS.matcher(statement).matches()) {
                 rows.add(where + "goes through rows while what the script's other statements lock stays locked, so give it a script"
                         + " of its own");
-            } else if (!statement.isEmpty()) {
+            } else if (!statement.isEmpty() && !statement.startsWith("SET LOCAL ")) {
                 rowsAlone = false;
             }
             if (statement.startsWith("ALTER TABLE ") && checksOldRows(statement)) {

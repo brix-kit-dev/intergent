@@ -21,6 +21,7 @@ import aie.core.tenancy.internal.DatabaseEndUsers;
 import aie.core.tenancy.internal.DatabaseEveryTenant;
 import aie.core.tenancy.internal.DatabaseIdempotencyKeys;
 import aie.core.trust.internal.DatabaseAudit;
+import aie.modules.conversation.internal.ConversationRetention;
 import aie.modules.conversation.internal.DatabaseMessages;
 import aie.modules.knowledge.internal.DocumentIngestion;
 import aie.modules.knowledge.internal.DocumentVectors;
@@ -60,6 +61,8 @@ class WorkerRole {
     private static final Duration EVENTS_EVERY = Duration.ofHours(1);
     /** An anonymous end user is of no use to anyone any more long before they are removed. */
     private static final Duration VISITORS_EVERY = Duration.ofHours(1);
+    /** A conversation is kept for days, so an hour more is little. */
+    private static final Duration CONVERSATIONS_EVERY = Duration.ofHours(1);
     /** Whoever reads an answer ends it as soon as its writer has gone, so this is for the others alone. */
     private static final Duration ANSWERS_EVERY = Duration.ofMinutes(1);
 
@@ -103,6 +106,7 @@ class WorkerRole {
             EveryTenant tenants = new DatabaseEveryTenant(database);
             DatabaseMessages messages = new DatabaseMessages(database);
             DatabaseEndUsers endUsers = new DatabaseEndUsers(database);
+            ConversationRetention retention = new ConversationRetention(database, keys);
             PgScheduler scheduler = PgScheduler.of(address, password, List.of(
                     new Recurring("remove-expired-idempotency-keys", KEYS_EVERY, () -> removed(keys.removeExpired())),
                     new Recurring("end-unattended-answers", ANSWERS_EVERY,
@@ -110,7 +114,9 @@ class WorkerRole {
                     new Recurring("remove-old-events", EVENTS_EVERY,
                             () -> eventsRemoved(tenants.sum("old events", messages::removeOldEvents))),
                     new Recurring("remove-anonymous-end-users", VISITORS_EVERY,
-                            () -> visitorsRemoved(tenants.sum("anonymous end users", endUsers::removeAnonymous)))),
+                            () -> visitorsRemoved(tenants.sum("anonymous end users", endUsers::removeAnonymous))),
+                    new Recurring("remove-old-conversations", CONVERSATIONS_EVERY,
+                            () -> conversationsRemoved(tenants.sum("old conversations", retention::removeOld)))),
                     AT_ONCE, new JobRunner(database, handlers(database, embeddings)));
             opened.push(scheduler);
             ConfigurableApplicationContext worker = new SpringApplicationBuilder(WorkerRole.class)
@@ -167,6 +173,12 @@ class WorkerRole {
     private static void visitorsRemoved(int endUsers) {
         if (endUsers > 0) {
             LOG.info("Removed {} anonymous end users who came {} days ago or more", endUsers, DatabaseEndUsers.ANONYMOUS_KEPT.toDays());
+        }
+    }
+
+    private static void conversationsRemoved(int conversations) {
+        if (conversations > 0) {
+            LOG.info("Removed {} conversations that were kept long enough", conversations);
         }
     }
 

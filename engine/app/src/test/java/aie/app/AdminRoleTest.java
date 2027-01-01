@@ -827,6 +827,37 @@ class AdminRoleTest {
         assertThat(rows("SELECT tenant_id FROM engine.metering_own_key_budgets")).isEmpty();
     }
 
+    /** Point 156: how long a tenant's conversations are kept, 365 days unless it has set fewer. */
+    @Test
+    void howLongConversationsAreKeptIsSetAndTold(CapturedOutput output) throws SQLException {
+        String tenant = created(output, "create-tenant");
+        int from = output.getOut().length();
+
+        assertThat(admin("retention", "--tenant=" + tenant)).isZero();
+        assertThat(admin("set-retention", "--tenant=" + tenant, "--conversation-days=30")).isZero();
+        assertThat(admin("set-retention", "--tenant=" + tenant, "--conversation-days=7")).isZero();
+        assertThat(admin("retention", "--tenant=" + tenant)).isZero();
+        assertThat(admin("retention", "--tenant=ten_nobody")).isEqualTo(EngineApplication.EXIT_FAILED);
+        assertThat(admin("set-retention", "--tenant=ten_nobody", "--conversation-days=7")).isEqualTo(EngineApplication.EXIT_FAILED);
+
+        String start = "{\"tenant_id\":\"" + tenant + "\",\"conversation_days\":";
+        assertThat(printed(output, from)).containsExactly(start + "365,\"own_setting\":false}", start + "30,\"own_setting\":true}",
+                start + "7,\"own_setting\":true}", start + "7,\"own_setting\":true}");
+        assertThat(output.getErr()).contains("Admin failed: Tenant ten_nobody does not exist");
+        assertThat(rows("SELECT tenant_id || ' ' || days FROM engine.conversation_retention")).containsExactly(tenant + " 7");
+    }
+
+    /** Point 156: any other number of days is a usage error, before the role connects anywhere. */
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "6", "366", "-7", "+7", "7.5", "1 year", "99999999999", "７"})
+    void aRetentionOutOfRangeIsAUsageError(String days, CapturedOutput output) {
+        assertThat(admin("set-retention", "--tenant=ten_x", "--conversation-days=" + days, "--engine.database.url=jdbc:postgresql://127.0.0.1:1/none"))
+                .isEqualTo(EngineApplication.EXIT_USAGE);
+
+        assertThat(output.getErr()).contains("--conversation-days must be a number of days from 7 to 365.",
+                "set-retention --tenant=<tenant id> --conversation-days=<7 to 365>");
+    }
+
     /** M3-6-2: a budget is set and read for a tenant of this database only, so a mistyped ID sets nothing and prints nothing. */
     @Test
     void aBudgetNeedsAnExistingTenant(CapturedOutput output) throws SQLException {

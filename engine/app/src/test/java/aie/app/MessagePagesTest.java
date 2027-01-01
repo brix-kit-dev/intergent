@@ -18,17 +18,11 @@ import aie.modules.conversation.api.Messages.Page;
 import aie.modules.conversation.api.Messages.Status;
 import aie.modules.conversation.internal.DatabaseConversations;
 import aie.modules.conversation.internal.DatabaseMessages;
-import aie.ports.DatabasePort;
-import aie.ports.Row;
-import aie.ports.Tx;
 import java.io.IOException;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.function.Function;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -37,7 +31,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 /** Messages.page (M2-13-2), the history a page at a time, on the real scripts of both modules, as engine_app. */
 @Testcontainers
@@ -47,7 +40,7 @@ class MessagePagesTest {
     private static final PostgreSQLContainer DATABASE = TestDatabase.container();
 
     private static PgDatabase database;
-    private static Recording recording;
+    private static RecordingDatabase recording;
     private static Messages messages;
     private static Conversations conversations;
     private static EndUsers endUsers;
@@ -63,7 +56,7 @@ class MessagePagesTest {
                 .isZero();
         database = new PgDatabase(
                 new DriverManagerDataSource(DATABASE.getJdbcUrl(), "engine_app", TestDatabase.APP_PASSWORD), Duration.ofSeconds(30));
-        recording = new Recording(database);
+        recording = new RecordingDatabase(database);
         messages = new DatabaseMessages(recording);
         conversations = new DatabaseConversations(database);
         endUsers = new DatabaseEndUsers(database);
@@ -335,9 +328,7 @@ class MessagePagesTest {
         Page page = messages.page(caller, conversation, "msg_long5000", 3);
 
         assertThat(ids(page)).containsExactly("msg_long5002", "msg_long5004", "msg_long5006", "more");
-        Statement read = recording.statements.getLast();
-        assertThat(read.sql()).contains("ORDER BY m.ordinal");
-        JsonNode plan = plan(caller, read);
+        JsonNode plan = recording.plan(caller.tenantId(), "ORDER BY m.ordinal");
         List<JsonNode> nodes = new ArrayList<>();
         collect(plan, nodes);
         assertThat(nodes).as(plan.toString()).anySatisfy(node -> {
@@ -347,14 +338,6 @@ class MessagePagesTest {
         });
         assertThat(nodes).as(plan.toString()).noneSatisfy(node ->
                 assertThat(node.path("Node Type").asString()).isIn("Sort", "Incremental Sort", "Seq Scan"));
-    }
-
-    /** The plan the database makes for a statement, with the same arguments, as engine_app in the caller's tenant. */
-    private static JsonNode plan(Owner caller, Statement statement) {
-        String json = database.inTenantTx(caller.tenantId(), tx -> tx.query(
-                "EXPLAIN (FORMAT JSON) " + statement.sql(), row -> row.string("QUERY PLAN"), statement.arguments().toArray()))
-                .getFirst();
-        return JsonMapper.builder().build().readTree(json).get(0).get("Plan");
     }
 
     /** The node and those below it, but not the plans of its subqueries, which run apart from the page's rows. */
@@ -369,64 +352,4 @@ class MessagePagesTest {
     }
 
     /** A statement DatabaseMessages ran, with its arguments. */
-    private record Statement(String sql, List<Object> arguments) {
-    }
-
-    /** Runs everything on the real database, and remembers each statement, so a test can ask for its plan. */
-    private static final class Recording implements DatabasePort {
-
-        final List<Statement> statements = new CopyOnWriteArrayList<>();
-        private final DatabasePort database;
-
-        Recording(DatabasePort database) {
-            this.database = database;
-        }
-
-        @Override
-        public <T> T inTenantTx(String tenantId, Function<Tx, T> work) {
-            return database.inTenantTx(tenantId, tx -> work.apply(recorded(tx)));
-        }
-
-        @Override
-        public <T> T inTenantTx(String tenantId, Duration trying, Function<Tx, T> work) {
-            return database.inTenantTx(tenantId, trying, tx -> work.apply(recorded(tx)));
-        }
-
-        @Override
-        public <T> T inSystemTx(String what, Function<Tx, T> work) {
-            return database.inSystemTx(what, tx -> work.apply(recorded(tx)));
-        }
-
-        @Override
-        public boolean insideTx() {
-            return database.insideTx();
-        }
-
-        @Override
-        public <T> T inTenantTxEvenWhenStopped(String tenantId, Duration trying, Function<Tx, T> work) {
-            return database.inTenantTxEvenWhenStopped(tenantId, trying, tx -> work.apply(recorded(tx)));
-        }
-
-        @Override
-        public void stopWaiting() {
-            database.stopWaiting();
-        }
-
-        private Tx recorded(Tx tx) {
-            return new Tx() {
-
-                @Override
-                public int update(String sql, Object... arguments) {
-                    statements.add(new Statement(sql, Arrays.asList(arguments)));
-                    return tx.update(sql, arguments);
-                }
-
-                @Override
-                public <R> List<R> query(String sql, Function<Row, R> mapper, Object... arguments) {
-                    statements.add(new Statement(sql, Arrays.asList(arguments)));
-                    return tx.query(sql, mapper, arguments);
-                }
-            };
-        }
-    }
 }

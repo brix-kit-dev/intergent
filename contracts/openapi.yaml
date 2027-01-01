@@ -240,6 +240,9 @@ paths:
     post:
       operationId: createConversation
       summary: Start a conversation.
+      description: |
+        A conversation is kept for 365 days after its last message, or for fewer days if the tenant has asked for that. Then
+        it is deleted with all of its messages, and is not found any more.
       tags: [conversations]
       x-callers: [server, browser]
       security:

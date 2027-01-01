@@ -659,11 +659,10 @@ class EventLogTest {
                 ANALYZE engine.conversation_events;
                 """.formatted(caller.tenantId(), answer));
 
-        List<String> plan = database.inTenantTx(caller.tenantId(), tx -> tx.query("""
-                EXPLAIN SELECT message_id FROM conversation_events WHERE tenant_id = ? AND seq = 1 AND created_at <= now() - interval '3 days'
-                ORDER BY created_at LIMIT 50
-                """, row -> row.string("QUERY PLAN"), caller.tenantId()));
+        RecordingDatabase recording = new RecordingDatabase(database);
 
-        assertThat(plan).anyMatch(line -> line.contains("conversation_events_starts"));
+        assertThat(new DatabaseMessages(recording).removeOldEvents(caller.tenantId())).isZero();
+
+        assertThat(recording.plan(caller.tenantId(), "DELETE FROM conversation_events").toString()).contains("conversation_events_starts");
     }
 }

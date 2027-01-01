@@ -685,11 +685,11 @@ class AnswerLeasesTest {
                 ANALYZE engine.conversation_messages;
                 """.formatted(caller.tenantId(), conversation));
 
-        List<String> plan = database.inTenantTx(caller.tenantId(), tx -> tx.query(
-                "EXPLAIN SELECT FROM conversation_messages WHERE tenant_id = ? AND status = 'in_progress'", row -> row.string("QUERY PLAN"),
-                caller.tenantId()));
+        RecordingDatabase recording = new RecordingDatabase(database);
 
-        assertThat(plan).anyMatch(line -> line.contains("conversation_messages_in_progress"));
+        assertThat(new DatabaseMessages(recording).endUnattended(caller.tenantId())).isZero();
+
+        assertThat(recording.plan(caller.tenantId(), "ORDER BY l.expires_at").toString()).contains("conversation_messages_in_progress");
     }
 
     /** Point 154: an answer that has ended, or whose writer is at it, is not looked at one by one, as those would be ever more. */

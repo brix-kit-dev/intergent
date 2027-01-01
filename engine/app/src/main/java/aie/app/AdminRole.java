@@ -5,12 +5,14 @@ import aie.adapters.storepg.PgRuntime;
 import aie.core.metering.api.Budgets;
 import aie.core.metering.internal.DatabaseBudgets;
 import aie.core.tenancy.api.Provisioning;
+import aie.core.tenancy.internal.DatabaseIdempotencyKeys;
 import aie.core.tenancy.internal.DatabaseModelKeys;
 import aie.core.tenancy.internal.DatabaseProvisioning;
 import aie.core.trust.api.Audit;
 import aie.core.trust.api.AuditTrail;
 import aie.core.trust.internal.DatabaseAuditTrail;
 import aie.http.RequestDateTimes;
+import aie.modules.conversation.internal.ConversationRetention;
 import aie.ports.DatabaseException;
 import aie.ports.DatabasePort;
 import aie.ports.SecretPort;
@@ -37,7 +39,7 @@ import tools.jackson.databind.json.JsonMapper;
  * The admin role of blueprint 12.5: opens tenants and applications, issues their first key, revokes all of an
  * application's keys at once when one has leaked (point 89), issues and revokes their site keys, reads a tenant's audit
  * (M3-5-2), sets and reads a tenant's monthly budget (M3-6-2) and its applications' monthly limits for their own keys
- * (point 53-6-1), and seals the applications' own model keys again with a new master key (point 53-3), from the command
+ * (point 53-6-1), sets and reads how long a tenant's conversations are kept (point 156), and seals the applications' own model keys again with a new master key (point 53-3), from the command
  * line, with no HTTP entry.
  * With the log at INFO, as it is unless set otherwise, and an exit code of 0, standard output holds only what was created,
  * revoked, set, read or sealed again, so a script can take it from there.
@@ -56,6 +58,8 @@ final class AdminRole {
               audit --tenant=<tenant id> [--from=<RFC 3339 time>] [--to=<RFC 3339 time>]
               set-budget --tenant=<tenant id> [--application=<application id>] --monthly=<US dollars>
               budget --tenant=<tenant id>
+              set-retention --tenant=<tenant id> --conversation-days=<7 to 365>
+              retention --tenant=<tenant id>
               rewrap-model-keys""";
 
     private static final String CELL_CODE = "engine.cell.code";
@@ -69,17 +73,19 @@ final class AdminRole {
             RegionPacks.SETTING, MonthlyBudgets.DEFAULT, ModelKeysMaster.MASTER_KEY, ModelKeysMaster.PREVIOUS_MASTER_KEY);
     /** The commands of a tenant's budget, which tell its month and its limit as the api does. */
     private static final Set<String> BUDGET_COMMANDS = Set.of("set-budget", "budget");
-    private static final Map<String, Options> COMMANDS = Map.of(
-            "create-tenant", new Options(Set.of(), Set.of("parent")),
-            "create-application", new Options(Set.of("tenant"), Set.of("environment", "data-class")),
-            "create-key", new Options(Set.of("tenant", "application"), Set.of()),
-            "revoke-keys", new Options(Set.of("tenant", "application"), Set.of()),
-            "create-site-key", new Options(Set.of("tenant", "application", "origins"), Set.of()),
-            "revoke-site-key", new Options(Set.of("tenant", "site-key"), Set.of()),
-            "audit", new Options(Set.of("tenant"), Set.of("from", "to")),
-            "set-budget", new Options(Set.of("tenant", "monthly"), Set.of("application")),
-            "budget", new Options(Set.of("tenant"), Set.of()),
-            "rewrap-model-keys", new Options(Set.of(), Set.of()));
+    private static final Map<String, Options> COMMANDS = Map.ofEntries(
+            Map.entry("create-tenant", new Options(Set.of(), Set.of("parent"))),
+            Map.entry("create-application", new Options(Set.of("tenant"), Set.of("environment", "data-class"))),
+            Map.entry("create-key", new Options(Set.of("tenant", "application"), Set.of())),
+            Map.entry("revoke-keys", new Options(Set.of("tenant", "application"), Set.of())),
+            Map.entry("create-site-key", new Options(Set.of("tenant", "application", "origins"), Set.of())),
+            Map.entry("revoke-site-key", new Options(Set.of("tenant", "site-key"), Set.of())),
+            Map.entry("audit", new Options(Set.of("tenant"), Set.of("from", "to"))),
+            Map.entry("set-budget", new Options(Set.of("tenant", "monthly"), Set.of("application"))),
+            Map.entry("budget", new Options(Set.of("tenant"), Set.of())),
+            Map.entry("set-retention", new Options(Set.of("tenant", "conversation-days"), Set.of())),
+            Map.entry("retention", new Options(Set.of("tenant"), Set.of())),
+            Map.entry("rewrap-model-keys", new Options(Set.of(), Set.of())));
     /** One line of the audit, as JSON, which a script can read a line at a time. */
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
@@ -97,10 +103,12 @@ final class AdminRole {
         Command command;
         Window window;
         BigDecimal monthly;
+        Integer days;
         try {
             command = Command.parse(args);
             window = command.name().equals("audit") ? Window.of(command) : null;
             monthly = command.name().equals("set-budget") ? MonthlyBudgets.amount(command.option("monthly"), "--monthly") : null;
+            days = command.name().equals("set-retention") ? days(command.option("conversation-days")) : null;
         } catch (IllegalArgumentException e) {
             System.err.println(e.getMessage());
             System.err.println(USAGE);
@@ -129,6 +137,18 @@ final class AdminRole {
             Provisioning provisioning = new DatabaseProvisioning(database);
             if (command.name().equals("revoke-keys")) {
                 provisioning.revokeKeys(command.option("tenant"), command.option("application"), System.out::println);
+                return 0;
+            }
+            if (command.name().endsWith("retention")) {
+                String tenantId = command.option("tenant");
+                if (!provisioning.hasTenant(tenantId)) {
+                    throw new IllegalArgumentException("Tenant " + tenantId + " does not exist");
+                }
+                ConversationRetention retention = new ConversationRetention(database, new DatabaseIdempotencyKeys(database));
+                if (days != null) {
+                    retention.set(tenantId, days);
+                }
+                System.out.println(retention(tenantId, retention.kept(tenantId)));
                 return 0;
             }
             if (zone != null) {
@@ -275,6 +295,24 @@ final class AdminRole {
         line.put("own_limit", standing.own());
         line.put("spent_usd", standing.spent().toPlainString());
         return JSON.writeValueAsString(line);
+    }
+
+    /** How long a tenant's conversations are kept as one line of JSON (point 156), and whether that is its own setting. */
+    static String retention(String tenantId, ConversationRetention.Kept kept) {
+        Map<String, Object> line = new LinkedHashMap<>();
+        line.put("tenant_id", tenantId);
+        line.put("conversation_days", kept.days());
+        line.put("own_setting", kept.own());
+        return JSON.writeValueAsString(line);
+    }
+
+    private static int days(String value) {
+        int days = value.matches("[0-9]{1,3}") ? Integer.parseInt(value) : 0;
+        if (days < ConversationRetention.MIN_DAYS || days > ConversationRetention.DEFAULT_DAYS) {
+            throw new IllegalArgumentException("--conversation-days must be a number of days from " + ConversationRetention.MIN_DAYS
+                    + " to " + ConversationRetention.DEFAULT_DAYS + ".");
+        }
+        return days;
     }
 
     private static String cellCode(RoleSettings settings) {

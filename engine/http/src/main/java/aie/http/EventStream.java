@@ -192,7 +192,7 @@ final class EventStream {
                 } else if (!now.isBefore(look)) {
                     look = now.plus(leaseLook);
                     Expiry expiry = messages.endIfExpired(caller, conversationId, messageId);
-                    over = expiry instanceof Expiry.AlreadyEnded;
+                    over = expiry instanceof Expiry.AlreadyEnded || expiry instanceof Expiry.NotFound;
                     if (over || expiry instanceof Expiry.Ended) {
                         continue;
                     }

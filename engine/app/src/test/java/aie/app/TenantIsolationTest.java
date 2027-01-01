@@ -101,6 +101,7 @@ class TenantIsolationTest {
                     INSERT INTO conversation_answer_leases (tenant_id, message_id, expires_at)
                     VALUES ('{tenant}', 'msg_{tenant}', now() + interval '30 seconds')
                     """),
+            Sample.keptAndChanged("conversation_retention", "INSERT INTO conversation_retention (tenant_id, days) VALUES ('{tenant}', 30)"),
             new Sample("jobs_jobs", """
                     INSERT INTO jobs_jobs (job_id, tenant_id, application_id, type)
                     VALUES ('job_{tenant}', '{tenant}', 'app_{tenant}', 'document_ingestion')

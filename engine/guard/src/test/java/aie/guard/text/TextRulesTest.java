@@ -394,6 +394,16 @@ class TextRulesTest {
                 problem -> assertThat(problem).startsWith("Point 91: " + TENANCY + "V23__after_others.sql:3: goes through rows"));
     }
 
+    /** A setting of the script's own transaction locks nothing, and the check of some foreign keys needs one (point 156). */
+    @Test
+    void whatGoesThroughRowsMayFollowASettingForItsScript() throws IOException {
+        write(TENANCY + "V21__setting.sql", "SET LOCAL row_security = on;\nALTER TABLE tenancy_tenants VALIDATE CONSTRAINT tenancy_kind_check;\n");
+        write(TENANCY + "V22__setting_and_change.sql", "SET LOCAL row_security = on;\nALTER TABLE tenancy_tenants DROP COLUMN note;\n"
+                + "DELETE FROM tenancy_tenants;\n");
+
+        assertThat(longLocks()).singleElement().asString().startsWith("Point 91: " + TENANCY + "V22__setting_and_change.sql:3: goes through rows");
+    }
+
     @Test
     void aMigrationMaySayInCommentsAndFunctionsWhatItDoesNotDo() throws IOException {
         write(TENANCY + "V21__function_and_one_row.sql", """

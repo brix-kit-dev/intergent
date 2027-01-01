@@ -1,6 +1,7 @@
 package aie.core.tenancy.internal;
 
 import aie.core.tenancy.api.IdempotencyKeys;
+import aie.core.tenancy.api.NamedAnswers;
 import aie.ports.DatabaseException;
 import aie.ports.DatabasePort;
 import aie.ports.Row;
@@ -8,7 +9,7 @@ import aie.ports.Tx;
 import java.util.List;
 
 /** {@link IdempotencyKeys} on the database. A unique key decides which of two requests at the same moment wins. */
-public final class DatabaseIdempotencyKeys implements IdempotencyKeys {
+public final class DatabaseIdempotencyKeys implements IdempotencyKeys, NamedAnswers {
 
     /**
      * A key that names the answer's message is finished from the start (point 81): a 200 that is that message, so it keeps
@@ -67,6 +68,12 @@ public final class DatabaseIdempotencyKeys implements IdempotencyKeys {
     private static final String RELEASE = """
             DELETE FROM tenancy_idempotency_keys
             WHERE tenant_id = ? AND application_id = ? AND idempotency_key = ? AND response_status IS NULL
+            """;
+
+    private static final String NAME_ANY = """
+            SELECT 1 AS found FROM tenancy_idempotency_keys
+            WHERE tenant_id = ? AND streamed_message_id = ANY (string_to_array(?, ' ')) AND expires_at > now()
+            LIMIT 1
             """;
 
     private static final String TENANTS_WITH_EXPIRED = "SELECT tenant_id FROM tenancy_find_tenants_with_expired_keys()";
@@ -163,6 +170,12 @@ public final class DatabaseIdempotencyKeys implements IdempotencyKeys {
         // database stays busy, and the request did nothing, so a retry after that runs it once (point 106).
         database.inTenantTx(key.tenantId(), DatabasePort.UNDER_WAY,
                 tx -> tx.update(RELEASE, key.tenantId(), key.applicationId(), key.value()));
+    }
+
+    @Override
+    public boolean any(String tenantId, List<String> messageIds) {
+        return !messageIds.isEmpty() && !database.inTenantTx(tenantId,
+                tx -> tx.query(NAME_ANY, row -> row.number("found"), tenantId, String.join(" ", messageIds))).isEmpty();
     }
 
     /**

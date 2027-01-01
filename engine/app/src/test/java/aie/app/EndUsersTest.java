@@ -347,14 +347,12 @@ class EndUsersTest {
                 ANALYZE engine.tenancy_end_users;
                 """.formatted(caller.tenantId(), caller.applicationId()));
 
-        List<String> plan = database.inTenantTx(caller.tenantId(), tx -> tx.query("""
-                EXPLAIN SELECT end_user_id FROM tenancy_end_users
-                WHERE tenant_id = ? AND external_id IS NULL AND unverified_external_id IS NULL AND created_at <= now() - interval '31 days'
-                ORDER BY created_at LIMIT 1000
-                """, row -> row.string("QUERY PLAN"), caller.tenantId()));
+        RecordingDatabase recording = new RecordingDatabase(database);
 
-        assertThat(plan).anyMatch(line -> line.contains("tenancy_end_users_anonymous_by_age"))
-                .anyMatch(line -> line.contains("Index Cond") && line.contains("tenant_id") && line.contains("created_at"))
-                .noneMatch(line -> line.contains("Sort"));
+        assertThat(new DatabaseEndUsers(recording).removeAnonymous(caller.tenantId())).isZero();
+
+        String plan = recording.plan(caller.tenantId(), "DELETE FROM tenancy_end_users").toString();
+        assertThat(plan).contains("tenancy_end_users_anonymous_by_age").doesNotContain("\"Sort\"")
+                .containsPattern("\"Index Cond\":\"[^\"]*tenant_id[^\"]*created_at");
     }
 }
