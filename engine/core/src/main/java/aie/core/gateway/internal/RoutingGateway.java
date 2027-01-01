@@ -364,7 +364,7 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
      * answer went out, it tries the same model again (M3-12-2), or goes on to the next model that takes the class, in the
      * route's order (M3-12-1), as {@link #after} says; each model has retries of its own. A model whose breaker is open is
      * skipped, with no call, for the next one (M3-12-3); each call that its breaker lets through counts in it as it went.
-     * The turns are masked once for all of its calls. The route's time is the whole answer's (M3-12 decision 3): its first
+     * An answer that leaves a silent model goes to the place it holds by then, as {@link Fallback} says (point 110). The turns are masked once for all of its calls. The route's time is the whole answer's (M3-12 decision 3): its first
      * call gets all of it, and each later call what is left, the waits before retries spent. The result is the last call's,
      * with the usage of all of them. Once no model is left that a breaker lets through, the answer ends as the last call
      * ended, or as failed with no call at all (M3-12 decision 6); the log tells the models skipped whenever an answer
@@ -420,58 +420,72 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
         String lastModel = null;
         int at = 0;
         int retries = 0;
-        while (true) {
-            Breakers.Permit permit = null;
-            while (at < candidates.size() && (permit = paying.enter(breakers, candidates.get(at))) == null) {
-                LOG.debug("The task {} skips the model {}, as its breaker is open", request.task(), candidates.get(at));
-                skipped.add(candidates.get(at));
-                at++;
-                retries = 0;
-            }
-            if (permit == null) {
-                if (last == null) {
-                    LOG.warn("No model answers the task {}, as the breaker of each of its models that take the class is open: {}",
-                            request.task(), skipped);
-                    return new Failed(0, spent);
-                }
-                return ended(request, withUsage(last.result(), spent), skipped);
-            }
-            String model = candidates.get(at);
-            if (lastModel != null && !lastModel.equals(model)) {
-                LOG.info("The task {} goes on to the model {} with the prompt {}, as the model {} failed before anything of its"
-                        + " answer went out", request.task(), model, route.prompts().get(model).id(), lastModel);
-            }
-            ModelKeys.Opened key = paying.keyOf(model);
-            List<String> others = candidates.subList(at + 1, candidates.size());
-            BooleanSupplier another = () -> others.stream().anyMatch(other -> paying.takesAll(breakers, other));
-            Call call = null;
-            try {
-                call = call(request, output, route, question, model, shown, deadline, key,
-                        new Silence(route.silence(), another, permit::openedSince));
-            } finally {
-                permit.end(call == null ? Breakers.Outcome.NEITHER : health(call));
-            }
-            last = call;
-            lastModel = model;
-            spent = new Usage(spent.inputTokens() + call.result().usage().inputTokens(),
-                    spent.outputTokens() + call.result().usage().outputTokens());
-            if (key != null && call.outcome() instanceof ModelPort.Failed failed
-                    && failed.kind() == ModelPort.Failed.Kind.KEY_REFUSED) {
-                refused(request, question.caller, model, key, failed.status());
-                return ended(request, withUsage(call.result(), spent), skipped);
-            }
-            String next = at + 1 < candidates.size() ? candidates.get(at + 1) : null;
-            switch (after(request, call, model, retries, next, another, route, deadline, paying)) {
-                case RETRY -> retries++;
-                case NEXT -> {
+        Fallback fallback = new Fallback(paying, List.of());
+        try {
+            while (true) {
+                Breakers.Permit permit = null;
+                while (at < candidates.size() && (permit = fallback.enter(candidates.get(at))) == null) {
+                    LOG.debug("The task {} skips the model {}, as its breaker is open", request.task(), candidates.get(at));
+                    skipped.add(candidates.get(at));
                     at++;
                     retries = 0;
                 }
-                case END -> {
+                if (permit == null) {
+                    if (last == null) {
+                        LOG.warn("No model answers the task {}, as the breaker of each of its models that take the class is open: {}",
+                                request.task(), skipped);
+                        return new Failed(0, spent);
+                    }
+                    return ended(request, withUsage(last.result(), spent), skipped);
+                }
+                String model = candidates.get(at);
+                if (lastModel != null && !lastModel.equals(model)) {
+                    LOG.info("The task {} goes on to the model {} with the prompt {}, as the model {} failed before anything of its"
+                            + " answer went out", request.task(), model, route.prompts().get(model).id(), lastModel);
+                }
+                ModelKeys.Opened key = paying.keyOf(model);
+                List<String> others = candidates.subList(at + 1, candidates.size());
+                BooleanSupplier another = () -> others.stream().anyMatch(other -> paying.takesAll(breakers, other));
+                fallback = new Fallback(paying, others);
+                Call call = null;
+                try {
+                    call = call(request, output, route, question, model, shown, deadline, key,
+                            new Silence(route.silence(), fallback::holds, permit::openedSince));
+                } finally {
+                    permit.end(call == null ? Breakers.Outcome.NEITHER : health(call));
+                    if (call == null || !silent(call)) {
+                        fallback.letGo();
+                    }
+                }
+                last = call;
+                lastModel = model;
+                spent = new Usage(spent.inputTokens() + call.result().usage().inputTokens(),
+                        spent.outputTokens() + call.result().usage().outputTokens());
+                if (key != null && call.outcome() instanceof ModelPort.Failed failed
+                        && failed.kind() == ModelPort.Failed.Kind.KEY_REFUSED) {
+                    refused(request, question.caller, model, key, failed.status());
                     return ended(request, withUsage(call.result(), spent), skipped);
                 }
+                String next = at + 1 < candidates.size() ? candidates.get(at + 1) : null;
+                switch (after(request, call, model, retries, next, another, route, deadline, paying)) {
+                    case RETRY -> retries++;
+                    case NEXT -> {
+                        at++;
+                        retries = 0;
+                    }
+                    case END -> {
+                        return ended(request, withUsage(call.result(), spent), skipped);
+                    }
+                }
             }
+        } finally {
+            fallback.letGo();
         }
+    }
+
+    /** Whether the call ended as its model was silent for too long, so that the answer goes on to the place it holds. */
+    private static boolean silent(Call call) {
+        return call.outcome() instanceof ModelPort.Failed failed && failed.kind() == ModelPort.Failed.Kind.SILENT;
     }
 
     /**
@@ -1313,6 +1327,64 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
     }
 
     /**
+     * The model that an answer goes on to when its own is silent for too long (point 84), and the answer's place there, its
+     * permit of the model's breaker. Holding the place before the answer leaves its model lets a breaker that is open take
+     * its trial from the answers that wait: one of them goes, and the others, who get no place, wait on for a model that may
+     * still answer (point 110). A place that is not used is let go, so that the trial is the next answer's. It is asked for by
+     * whoever looks whether the call is to stop, on another thread than the answer's.
+     */
+    private final class Fallback {
+
+        private final Paying paying;
+        private final List<String> others;
+        private String model;
+        private Breakers.Permit permit;
+        /** Whether the call is over, after which no place is taken any more. */
+        private boolean over;
+
+        /** @param others the models after the call's own, in the route's order */
+        Fallback(Paying paying, List<String> others) {
+            this.paying = paying;
+            this.others = others;
+        }
+
+        /** Whether the answer holds a place at another model, which it takes now at the first that lets it in. */
+        synchronized boolean holds() {
+            for (int each = 0; permit == null && !over && each < others.size(); each++) {
+                model = others.get(each);
+                permit = paying.enter(breakers, model);
+            }
+            return permit != null;
+        }
+
+        /**
+         * A permit for a call of this model: the one the answer holds, or, when it holds none, one of the model's breaker; or
+         * null while that breaker skips the model, or when the answer holds its place at another one.
+         */
+        synchronized Breakers.Permit enter(String next) {
+            over = true;
+            if (permit == null) {
+                return paying.enter(breakers, next);
+            }
+            if (!next.equals(model)) {
+                return null;
+            }
+            Breakers.Permit held = permit;
+            permit = null;
+            return held;
+        }
+
+        /** Gives back the place that the answer holds, if any, as if it had not come. */
+        synchronized void letGo() {
+            over = true;
+            if (permit != null) {
+                permit.end(Breakers.Outcome.NEITHER);
+                permit = null;
+            }
+        }
+    }
+
+    /**
      * How long the model of a call sends nothing, and whether that is too long (point 84). It is asked by whoever looks
      * whether the call is to stop, on another thread than the pieces come on. While a piece is checked and handed on, the
      * model is not waited for, so what this side takes for it, such as a slow database, is no silence of the model.
@@ -1332,8 +1404,8 @@ public final class RoutingGateway implements Gateway, ModelKeyChecks {
 
         /**
          * @param most the longest silence while waiting on brings nothing
-         * @param another tells whether another model of the route takes every call now, its breaker closed. One whose breaker
-         *     lets a trial in takes one of the answers that wait, and the others would find no model left.
+         * @param another tells whether another model of the route has a place for the answer, which it then holds. One whose
+         *     breaker lets a trial in has one place for all the answers that wait (point 110).
          * @param failing tells whether the model's breaker is open now, which it opened after the call began, as its other
          *     calls fail; not once it closed again, as the model answered its trial. Never for a trial, which is to show
          *     whether the model answers again.

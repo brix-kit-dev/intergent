@@ -3446,32 +3446,177 @@ class RoutingGatewayTest {
     }
 
     /**
-     * Point 84: a fallback whose breaker lets its trial in takes one answer, not all that wait. So an answer waits on for
-     * its slow model then: were all that wait to leave it at that moment, one would get the trial, and the others would find
-     * no model left and fail, though their model was about to answer.
+     * Point 110: once a fallback's breaker lets its trial in, one of the answers that wait for a slow model takes it, and
+     * the others wait on (point 84): were all to leave at that moment, the others would find no model left and fail, though
+     * their model was about to answer. The trial here answers only once all the others ended, so none can follow it; and the
+     * slow model needs a moment to stop, as a real one's connection does, in which an answer that left with no place held
+     * would find it taken.
      */
     @Test
-    void anAnswerWaitsOnWhileItsFallbackOnlyLetsATrialIn() {
+    void oneOfTheAnswersThatWaitTriesTheFallbackAndTheOthersWaitOn() throws Exception {
         AtomicLong clock = new AtomicLong();
-        AtomicReference<Gateway> gateway = new AtomicReference<>();
-        ModelPort slow = pausing("slow", 1_200, "late").port();
-        RoutingGateway.Model outlasting = new RoutingGateway.Model((request, output) -> {
-            for (int failing = 0; failing < 4; failing++) {
-                assertThat(answer(gateway.get(), ask(gateway.get(), "opening", "Hello"))).isInstanceOf(Failed.class);
+        AtomicBoolean down = new AtomicBoolean(true);
+        CountDownLatch others = new CountDownLatch(3);
+        ModelPort pausing = pausing("slow", 2_500, "late").port();
+        RoutingGateway.Model slow = new RoutingGateway.Model((request, output) -> {
+            ModelPort.Result result = pausing.generate(request, output);
+            if (result instanceof ModelPort.Cancelled) {
+                pause(Duration.ofMillis(300));
             }
-            Thread.startVirtualThread(() -> {
-                pause(Duration.ofMillis(800));
-                clock.addAndGet(Breakers.OPEN_FOR.toNanos());
-            });
-            return slow.generate(request, output);
+            return result;
         }, DataClass.SENSITIVE, PRICE);
-        gateway.set(breaking(clock, Map.of("slow", outlasting, "broken", model("broken",
-                        new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "it broke", 0, new ModelPort.Usage(0, 0)))),
-                Map.of("opening", silentFor(600, "broken"), "chat", silentFor(600, "slow", "broken"))));
+        RoutingGateway.Model back = new RoutingGateway.Model((request, output) -> {
+            if (down.get()) {
+                return new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "it broke", 0, new ModelPort.Usage(0, 0));
+            }
+            calls.add(request);
+            try {
+                assertThat(others.await(20, TimeUnit.SECONDS)).isTrue();
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            output.text("back");
+            return DONE;
+        }, DataClass.SENSITIVE, PRICE);
+        Gateway gateway = breaking(clock, Map.of("slow", slow, "back", back),
+                Map.of("opening", silentFor(1_000, "back"), "chat", silentFor(1_000, "slow", "back")));
+        openTheBreakerOf(gateway, "opening");
+        down.set(false);
+        clock.addAndGet(Breakers.OPEN_FOR.toNanos());
 
-        assertThat(answer(gateway.get(), ask(gateway.get(), "chat", "Hello"))).isInstanceOf(Completed.class);
+        List<String> texts = new CopyOnWriteArrayList<>();
+        try (ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<Result>> answers = new ArrayList<>();
+            for (int each = 0; each < 4; each++) {
+                answers.add(threads.submit(() -> {
+                    StringBuilder text = new StringBuilder();
+                    Result result = gateway.answer(ask(gateway, "chat", "Hello"), text::append);
+                    texts.add(text.toString());
+                    others.countDown();
+                    return result;
+                }));
+            }
+            for (Future<Result> answer : answers) {
+                assertThat(answer.get(30, TimeUnit.SECONDS)).isInstanceOf(Completed.class);
+            }
+        }
 
-        assertThat(events).endsWith("model slow", "caller late");
+        assertThat(texts).containsExactlyInAnyOrder("late", "late", "late", "back");
+    }
+
+    /**
+     * Point 110: the answer goes to the fallback whose trial it holds, past one that takes no call yet, after the route's
+     * silence and not three times as long.
+     */
+    @Test
+    void anAnswerGoesToTheFallbackWhoseTrialItHolds() {
+        AtomicLong clock = new AtomicLong();
+        AtomicBoolean down = new AtomicBoolean(true);
+        Gateway gateway = breaking(clock, Map.of("mute", pausing("mute", 30_000), "shut", downWhile("shut", new AtomicBoolean(true)),
+                "back", downWhile("back", down)), Map.of("opening", silentFor(1_000, "back"), "shutting", silentFor(1_000, "shut"),
+                "chat", silentFor(1_000, "mute", "shut", "back")));
+        openTheBreakerOf(gateway, "opening");
+        clock.addAndGet(Breakers.OPEN_FOR.toNanos());
+        openTheBreakerOf(gateway, "shutting");
+        down.set(false);
+        calls.clear();
+        long asked = System.nanoTime();
+
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isInstanceOf(Completed.class);
+
+        assertThat(Duration.ofNanos(System.nanoTime() - asked)).isBetween(Duration.ofMillis(1_000), Duration.ofMillis(2_900));
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("mute", "back");
+    }
+
+    /**
+     * Point 110: a trial that an answer holds and does not need goes to the next answer. A model may end its answer just as
+     * it is to stop for its silence, and whoever looks may look once more after the call.
+     */
+    @Test
+    void aTrialThatIsNotNeededIsLeftToTheNextAnswer() {
+        for (boolean once : new boolean[] {true, false}) {
+            AtomicLong clock = new AtomicLong();
+            AtomicBoolean down = new AtomicBoolean(true);
+            AtomicReference<ModelPort.Request> asked = new AtomicReference<>();
+            RoutingGateway.Model ending = new RoutingGateway.Model((request, output) -> {
+                asked.set(request);
+                while (once && !request.cancellation().requested()) {
+                    pause(Duration.ofMillis(1));
+                }
+                if (once) {
+                    output.text("just in time");
+                }
+                return DONE;
+            }, DataClass.SENSITIVE, PRICE);
+            Gateway gateway = breaking(clock, Map.of("ending", ending, "back", downWhile("back", down)),
+                    Map.of("opening", silentFor(200, "back"), "chat", silentFor(200, "ending", "back")));
+            openTheBreakerOf(gateway, "opening");
+            down.set(false);
+            clock.addAndGet(Breakers.OPEN_FOR.toNanos());
+
+            assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isInstanceOf(Completed.class);
+            pause(Duration.ofMillis(250));
+            asked.get().cancellation().requested();
+
+            assertThat(answer(gateway, ask(gateway, "opening", "Hello"))).as("the trial is free, looked at once: " + once)
+                    .isInstanceOf(Completed.class);
+        }
+    }
+
+    /**
+     * Point 110: a model that fails just as it is to stop for its silence is tried again, as after any model error, and the
+     * place that the answer held at the next model goes back.
+     */
+    @Test
+    void aModelThatFailsJustThenIsTriedAgain() {
+        AtomicBoolean again = new AtomicBoolean();
+        RoutingGateway.Model failing = new RoutingGateway.Model((request, output) -> {
+            calls.add(request);
+            if (again.getAndSet(true)) {
+                return DONE;
+            }
+            while (!request.cancellation().requested()) {
+                pause(Duration.ofMillis(1));
+            }
+            return new ModelPort.Failed(ModelPort.Failed.Kind.MODEL_ERROR, "it broke", 0, new ModelPort.Usage(0, 0));
+        }, DataClass.SENSITIVE, PRICE);
+        Gateway gateway = routed(silentFor(200, "failing", "next"), PASSING, Map.of("failing", failing, "next", model("next", DONE)));
+
+        assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isInstanceOf(Completed.class);
+
+        assertThat(calls).extracting(ModelPort.Request::model).containsExactly("failing", "failing");
+    }
+
+    /** Point 110: nor does an answer keep the trial that its caller stops just then. */
+    @Test
+    void anAnswerThatStopsLeavesTheTrialToTheNext() {
+        AtomicLong clock = new AtomicLong();
+        AtomicBoolean down = new AtomicBoolean(true);
+        BooleanSupplier stop = () -> audited.stream()
+                .anyMatch(entry -> entry.event() == Audit.Event.FAILED && "mute".equals(entry.model()));
+        RoutingGateway.Model mute = new RoutingGateway.Model((request, output) -> {
+            while (!request.cancellation().requested()) {
+                pause(Duration.ofMillis(1));
+            }
+            return new ModelPort.Cancelled(new ModelPort.Usage(0, 0));
+        }, DataClass.SENSITIVE, PRICE);
+        Gateway gateway = breaking(clock, Map.of("mute", mute, "back", downWhile("back", down)),
+                Map.of("opening", silentFor(200, "back"), "chat", silentFor(200, "mute", "back")));
+        openTheBreakerOf(gateway, "opening");
+        down.set(false);
+        clock.addAndGet(Breakers.OPEN_FOR.toNanos());
+
+        assertThat(answer(gateway, new Request("chat", List.of(new Turn(Role.USER, "Hello")), stop::getAsBoolean, DataClass.PUBLIC,
+                checked(gateway, "chat", "Hello"), MESSAGE))).isInstanceOf(Failed.class);
+
+        assertThat(answer(gateway, ask(gateway, "opening", "Hello"))).isInstanceOf(Completed.class);
+    }
+
+    /** Ten calls of a route's only model that fail, after which its breaker is open. */
+    private void openTheBreakerOf(Gateway gateway, String task) {
+        for (int failing = 0; failing < 4; failing++) {
+            assertThat(answer(gateway, ask(gateway, task, "Hello"))).isInstanceOf(Failed.class);
+        }
     }
 
     /**

@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 
-import aie.core.gateway.api.Gateway;
 import aie.core.gateway.api.Gateway.Checked;
 import aie.core.gateway.api.Gateway.Completed;
 import aie.core.gateway.api.Gateway.Failed;
@@ -13,12 +12,13 @@ import aie.core.gateway.api.Gateway.Result;
 import aie.core.gateway.api.Gateway.Role;
 import aie.core.gateway.api.Gateway.Turn;
 import aie.core.gateway.api.Gateway.Usage;
+import aie.core.gateway.api.Gateway;
 import aie.core.gateway.api.ModelSpec;
 import aie.core.metering.api.Budgets;
 import aie.core.metering.api.Metering;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
-import aie.core.tenancy.api.ModelKey;
 import aie.core.tenancy.api.ModelChoices;
+import aie.core.tenancy.api.ModelKey;
 import aie.core.tenancy.api.ModelKeys;
 import aie.core.trust.api.Audit;
 import aie.core.trust.api.CheckMode;
@@ -41,6 +41,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -854,6 +855,33 @@ class OwnKeysTest {
 
         assertThat(answer(gateway, WITHOUT_KEYS, DataClass.PUBLIC)).isEqualTo(new Completed(new Usage(5, 2)));
         assertThat(calls).containsExactly(CLAUDE + " with the platform's key", BACKUP + " with the platform's key");
+    }
+
+    /**
+     * Point 110: an answer with the application's key leaves a silent model for a place in the breaker of its own key, after the
+     * route's silence and not three times as long, though the platform's breaker of the next model is open.
+     */
+    @Test
+    void anAnswerWithAnApplicationsKeyHoldsItsPlaceByTheKeysOwnBreaker() {
+        place(ANTHROPIC, KEY, KEY_ID);
+        Route route = route(CLAUDE, BACKUP);
+        Gateway gateway = gateway(models(request -> {
+            while (request.key() != null && !request.cancellation().requested()) {
+                LockSupport.parkNanos(1_000_000);
+            }
+            return request.key() == null ? DOWN : new ModelPort.Cancelled(new ModelPort.Usage(0, 0));
+        }, request -> request.key() == null ? DOWN : DONE),
+                new Route(route.models(), List.of(), route.timeout(), Duration.ofSeconds(1), CheckMode.SENTENCE, route.prompts()));
+        for (int answer = 0; answer < 4; answer++) {
+            assertThat(answer(gateway, WITHOUT_KEYS, DataClass.PUBLIC)).isInstanceOf(Failed.class);
+        }
+        calls.clear();
+        long asked = System.nanoTime();
+
+        assertThat(answer(gateway)).isInstanceOf(Completed.class);
+
+        assertThat(Duration.ofNanos(System.nanoTime() - asked)).isBetween(Duration.ofMillis(1_000), Duration.ofMillis(2_900));
+        assertThat(calls).containsExactly(CLAUDE + " with its key", BACKUP + " with its key");
     }
 
     /**
