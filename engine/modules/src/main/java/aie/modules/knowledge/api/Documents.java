@@ -1,5 +1,6 @@
 package aie.modules.knowledge.api;
 
+import aie.core.tenancy.api.Acl;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.trust.api.DataClass;
 import java.math.BigDecimal;
@@ -24,15 +25,6 @@ public interface Documents {
     Pattern EXTERNAL_ID = Pattern.compile("(?!\\.{1,2}$)[A-Za-z0-9._:-]{1,200}");
     int MAX_TITLE = 300;
     int MAX_URL = 2048;
-    /** In an acl: whoever asks, a visitor without an account included. */
-    String PUBLIC = "public";
-    /** In an acl, before the host's ID of a user: that user alone, once the host has checked who it is. */
-    String USER = "user:";
-    /** In an acl, before the host's ID of a group: whoever is in it, once the host has checked who they are. */
-    String GROUP = "group:";
-    /** What an acl may hold (ADR-0007, rule 1). IDs are compared as they are, so they may hold anything, spaces too. */
-    Pattern READER = Pattern.compile("public|(user|group):[\\s\\S]{1,255}");
-    int MAX_READERS = 100;
     /** How many attributes a document has at most, and how many characters a name and a string among them (ADR-0007, rule 6). */
     int MAX_ATTRIBUTES = 16;
     int MAX_ATTRIBUTE_NAME = 64;
@@ -87,7 +79,7 @@ public interface Documents {
      * @param url where people read it, or null
      * @param locale its language as a tag in standard form, or null
      * @param dataClass which models may read it (blueprint 7.3), or null for the application's default
-     * @param acl who may see it: 1 to {@link #MAX_READERS} of what {@link #READER} allows, any of whom is let in. It is kept
+     * @param acl who may see it: 1 to {@link Acl#MAX_ENTRIES} of what {@link Acl#ENTRY} allows, any of whom is let in. It is kept
      *     in one order and without repeats, so that the same list in another order is the same push.
      * @param attributes what the host says of it in its own terms, by which a {@link Filter} finds it: at most
      *     {@link #MAX_ATTRIBUTES}, each a String, a BigDecimal or a Boolean

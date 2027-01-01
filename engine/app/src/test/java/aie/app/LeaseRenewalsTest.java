@@ -125,7 +125,7 @@ class LeaseRenewalsTest {
         TestDatabase.asAdmin(DATABASE, "TRUNCATE engine.conversation_conversations CASCADE");
         String tenant = provisioning.createTenant("jp1", null);
         caller = new Owner("key_unused", tenant, provisioning.createApplication(tenant, "test", "internal"));
-        conversation = conversations.start(caller, endUsers.resolve(caller, "user-1"), null).conversationId();
+        conversation = conversations.start(caller, endUsers.resolve(caller, "user-1"), "default", null).conversationId();
     }
 
     /** The real gateway with a stub model, on a route that checks the input alone, so each piece goes out as written. */
@@ -136,7 +136,7 @@ class LeaseRenewalsTest {
 
     /** Renewals every 200 ms, and room for a few answers. */
     private static GeneratingAnswers renewingOften(Messages through, ModelPort model) {
-        return new GeneratingAnswers(through, conversations, TestApi.NO_DOCUMENTS, stub(model), 4, Duration.ofSeconds(5), RENEWAL);
+        return new GeneratingAnswers(through, conversations, TestApi.DEFAULT_ASSISTANT, TestApi.NO_DOCUMENTS, stub(model), 4, Duration.ofSeconds(5), RENEWAL);
     }
 
     private static Started started(Start start) {
@@ -226,7 +226,7 @@ class LeaseRenewalsTest {
     @Test
     void aWriterLearnsAtItsRenewalThatTheAnswerEnded() throws Exception {
         CountDownLatch writing = new CountDownLatch(1);
-        try (GeneratingAnswers writer = new GeneratingAnswers(messages, conversations, TestApi.NO_DOCUMENTS, stub(silent(writing)), 1, Duration.ofSeconds(5), RENEWAL)) {
+        try (GeneratingAnswers writer = new GeneratingAnswers(messages, conversations, TestApi.DEFAULT_ASSISTANT, TestApi.NO_DOCUMENTS, stub(silent(writing)), 1, Duration.ofSeconds(5), RENEWAL)) {
             Started started = started(writer.ask(caller, conversation, "Gone?", DataClass.PUBLIC));
             assertThat(writing.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
 
@@ -265,11 +265,11 @@ class LeaseRenewalsTest {
         CountDownLatch writing = new CountDownLatch(3);
         String other = provisioning.createTenant("jp1", null);
         Owner otherCaller = new Owner("key_unused", other, provisioning.createApplication(other, "test", "internal"));
-        String otherConversation = conversations.start(otherCaller, endUsers.resolve(otherCaller, "user-1"), null).conversationId();
-        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, TestApi.NO_DOCUMENTS, stub(silent(writing)), 4,
+        String otherConversation = conversations.start(otherCaller, endUsers.resolve(otherCaller, "user-1"), "default", null).conversationId();
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, TestApi.DEFAULT_ASSISTANT, TestApi.NO_DOCUMENTS, stub(silent(writing)), 4,
                 Duration.ofSeconds(5), Duration.ofSeconds(1))) {
             String locked = idOf(started(answers.ask(caller, conversation, "Locked?", DataClass.PUBLIC)));
-            String same = idOf(started(answers.ask(caller, conversations.start(caller, endUsers.resolve(caller, "user-2"), null)
+            String same = idOf(started(answers.ask(caller, conversations.start(caller, endUsers.resolve(caller, "user-2"), "default", null)
                     .conversationId(), "Free?", DataClass.PUBLIC)));
             String another = idOf(started(answers.ask(otherCaller, otherConversation, "Free too?", DataClass.PUBLIC)));
             assertThat(writing.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
@@ -313,7 +313,7 @@ class LeaseRenewalsTest {
         try (GeneratingAnswers answers = renewingOften(keeping, silent(writing))) {
             Started stuck = started(answers.ask(caller, conversation, "Stuck?", DataClass.PUBLIC));
             kept.set(idOf(stuck));
-            String free = idOf(started(answers.ask(caller, conversations.start(caller, endUsers.resolve(caller, "user-2"), null)
+            String free = idOf(started(answers.ask(caller, conversations.start(caller, endUsers.resolve(caller, "user-2"), "default", null)
                     .conversationId(), "Free?", DataClass.PUBLIC)));
             assertThat(writing.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
             Thread.sleep(500);
@@ -337,7 +337,7 @@ class LeaseRenewalsTest {
     void renewalsThatWaitLeaveTheConnectionsToOthers() throws Exception {
         List<String> locked = new ArrayList<>();
         for (int user = 0; user < 6; user++) {
-            String of = conversations.start(caller, endUsers.resolve(caller, "locked-" + user), null).conversationId();
+            String of = conversations.start(caller, endUsers.resolve(caller, "locked-" + user), "default", null).conversationId();
             locked.add(of + " " + messages.startAssistantMessage(caller, of).orElseThrow().messageId());
         }
         try (Connection stuck = TestDatabase.admin(DATABASE); Statement lock = stuck.createStatement();
@@ -370,7 +370,7 @@ class LeaseRenewalsTest {
     @Test
     void aRenewalGoesOnTryingUntilTheNextIsDue() throws Exception {
         CountDownLatch writing = new CountDownLatch(1);
-        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, TestApi.NO_DOCUMENTS, stub(silent(writing)), 1,
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, TestApi.DEFAULT_ASSISTANT, TestApi.NO_DOCUMENTS, stub(silent(writing)), 1,
                 Duration.ofSeconds(5), Duration.ofSeconds(15))) {
             String locked = idOf(started(answers.ask(caller, conversation, "Locked?", DataClass.PUBLIC)));
             assertThat(writing.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
@@ -518,7 +518,7 @@ class LeaseRenewalsTest {
             }
             throw new AssertionError("Nothing else ends this wait");
         };
-        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, TestApi.NO_DOCUMENTS, stub(hung), 1, Duration.ZERO, RENEWAL,
+        try (GeneratingAnswers answers = new GeneratingAnswers(messages, conversations, TestApi.DEFAULT_ASSISTANT, TestApi.NO_DOCUMENTS, stub(hung), 1, Duration.ZERO, RENEWAL,
                 Duration.ofSeconds(1))) {
             Started started = started(answers.ask(caller, conversation, "Hung?", DataClass.PUBLIC));
             started.ended().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
@@ -544,7 +544,7 @@ class LeaseRenewalsTest {
             }
             return said.equals("Stay") ? silent(writing).generate(request, output) : new ModelPort.Completed(new ModelPort.Usage(1, 1));
         };
-        try (GeneratingAnswers answers = new GeneratingAnswers(failingWithAnError("ask", 1, asks), conversations, TestApi.NO_DOCUMENTS, stub(byWord), 1,
+        try (GeneratingAnswers answers = new GeneratingAnswers(failingWithAnError("ask", 1, asks), conversations, TestApi.DEFAULT_ASSISTANT, TestApi.NO_DOCUMENTS, stub(byWord), 1,
                 Duration.ZERO, RENEWAL)) {
             assertThatThrownBy(() -> answers.ask(caller, conversation, "Error", DataClass.PUBLIC)).isInstanceOf(NoClassDefFoundError.class);
             assertThat(answers.ask(caller, "conv_unknown", "Missing", DataClass.PUBLIC)).isInstanceOf(Start.NotFound.class);
@@ -571,7 +571,7 @@ class LeaseRenewalsTest {
                 store.await();
             }
         });
-        GeneratingAnswers answers = new GeneratingAnswers(slow, conversations, TestApi.NO_DOCUMENTS, stub(silent(new CountDownLatch(1))), 1,
+        GeneratingAnswers answers = new GeneratingAnswers(slow, conversations, TestApi.DEFAULT_ASSISTANT, TestApi.NO_DOCUMENTS, stub(silent(new CountDownLatch(1))), 1,
                 Duration.ofMillis(100), RENEWAL);
         CompletableFuture<Start> asked = CompletableFuture.supplyAsync(() -> answers.ask(caller, conversation, "Late?", DataClass.PUBLIC));
         assertThat(storing.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
@@ -591,7 +591,7 @@ class LeaseRenewalsTest {
     void anErrorWhileAskingGivesTheInstancesPlaceBack() {
         AtomicInteger asks = new AtomicInteger();
         CountDownLatch writing = new CountDownLatch(1);
-        try (GeneratingAnswers answers = new GeneratingAnswers(failingWithAnError("ask", 1, asks), conversations, TestApi.NO_DOCUMENTS,
+        try (GeneratingAnswers answers = new GeneratingAnswers(failingWithAnError("ask", 1, asks), conversations, TestApi.DEFAULT_ASSISTANT, TestApi.NO_DOCUMENTS,
                 stub(silent(writing)), 1, Duration.ZERO, RENEWAL)) {
             assertThatThrownBy(() -> answers.ask(caller, conversation, "Broken?", DataClass.PUBLIC))
                     .isInstanceOf(NoClassDefFoundError.class);
@@ -699,7 +699,7 @@ class LeaseRenewalsTest {
             }
             return new ModelPort.Completed(new ModelPort.Usage(1, 1));
         };
-        GeneratingAnswers answers = new GeneratingAnswers(renewalsFailFirst(0, renewals), conversations, TestApi.NO_DOCUMENTS, stub(deaf), 4, Duration.ZERO, RENEWAL);
+        GeneratingAnswers answers = new GeneratingAnswers(renewalsFailFirst(0, renewals), conversations, TestApi.DEFAULT_ASSISTANT, TestApi.NO_DOCUMENTS, stub(deaf), 4, Duration.ZERO, RENEWAL);
         try {
             started(answers.ask(caller, conversation, "Stop?", DataClass.PUBLIC));
             assertThat(writing.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
@@ -723,9 +723,9 @@ class LeaseRenewalsTest {
                 + " answer's lease can run out (point 82)").isLessThanOrEqualTo(Messages.LEASE);
         Gateway any = stub(silent(new CountDownLatch(1)));
         for (Duration wrong : new Duration[] {null, Duration.ZERO, Duration.ofSeconds(-1), Duration.ofSeconds(16)}) {
-            assertThatThrownBy(() -> new GeneratingAnswers(messages, conversations, TestApi.NO_DOCUMENTS, any, 1, Duration.ZERO, wrong))
+            assertThatThrownBy(() -> new GeneratingAnswers(messages, conversations, TestApi.DEFAULT_ASSISTANT, TestApi.NO_DOCUMENTS, any, 1, Duration.ZERO, wrong))
                     .isInstanceOf(IllegalArgumentException.class);
         }
-        new GeneratingAnswers(messages, conversations, TestApi.NO_DOCUMENTS, any, 1, Duration.ZERO, Duration.ofSeconds(15)).close();
+        new GeneratingAnswers(messages, conversations, TestApi.DEFAULT_ASSISTANT, TestApi.NO_DOCUMENTS, any, 1, Duration.ZERO, Duration.ofSeconds(15)).close();
     }
 }

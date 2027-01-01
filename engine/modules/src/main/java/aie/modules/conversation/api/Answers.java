@@ -24,11 +24,11 @@ public interface Answers {
 
     /**
      * Stores what the end user said, starts its answer and generates it in the background. Nothing is stored when the
-     * conversation is out of reach, when this instance already generates as many answers as it may, when it is stopping,
-     * when the tenant has spent its monthly budget (M3-6-2), when the input check blocks what the end user said (M3-4-1),
-     * or when no model of {@link #TASK} takes the call's data class (M3-3-2). The conversation is looked up first, so a text for a conversation out of reach is not checked
-     * (M3-5-1); then the input check comes, before anything is stored, and the same text is not checked again for the
-     * answer.
+     * conversation is out of reach, when its assistant is gone or not for its end user (point 164), when this instance already
+     * generates as many answers as it may, when it is stopping, when the tenant has spent its monthly budget (M3-6-2), when the
+     * input check blocks what the end user said (M3-4-1), or when no model of {@link #TASK} takes the call's data class
+     * (M3-3-2). The conversation and its assistant are looked up first, so a text for one out of reach is not checked (M3-5-1);
+     * then the input check comes, before anything is stored, and the same text is not checked again for the answer.
      *
      * <p>From the start, the caller's log context holds the call's class as far as it is known, under
      * {@code LogContext.DATA_CLASS}, and the answer's lines carry it too (M3-7-2-1). It stays with the caller's thread, so
@@ -48,8 +48,9 @@ public interface Answers {
      * is answered once (point 81): when the conversation has this answer already, whichever instance started it, nothing
      * is stored or generated again.
      *
-     * @param groups the host's groups that the end user is in now, whose documents the answer may draw on too (ADR-0007, rule
-     *     3). They are for this question alone, and no good to one whom the host has not checked
+     * @param groups the host's groups that the end user is in now, whose assistants they may use, and whose documents the
+     *     answer may draw on too (ADR-0007, rule 3). They are for this question alone, and no good to one whom the host has
+     *     not checked
      * @return {@link Start.AlreadyAsked} too, when the answer is there
      */
     Start ask(Owner caller, String conversationId, String text, List<String> groups, DataClass floor, String answerId);
@@ -85,6 +86,14 @@ public interface Answers {
 
         /** No conversation has this ID in the caller's application. Nothing was stored. */
         record NotFound() implements Start {
+        }
+
+        /**
+         * The conversation's assistant is gone, or is not for its end user now ({@link Assistants#open}). Nothing was stored.
+         *
+         * @param externalId the host's ID of the assistant
+         */
+        record NoAssistant(String externalId) implements Start {
         }
 
         /** The answer of this ID is there already, so it is to be followed or read. Nothing was stored. */

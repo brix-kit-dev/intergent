@@ -4,9 +4,10 @@ import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.http.api.KnowledgeBasesApi;
 import aie.http.api.model.KnowledgeBaseList;
 import aie.http.api.model.PutKnowledgeBaseRequest;
-import aie.modules.knowledge.api.KnowledgeBases;
+import aie.modules.conversation.api.Assistants;
 import aie.modules.knowledge.api.KnowledgeBases.KnowledgeBase;
 import aie.modules.knowledge.api.KnowledgeBases.Put;
+import aie.modules.knowledge.api.KnowledgeBases;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -33,10 +34,12 @@ class KnowledgeBasesController implements KnowledgeBasesApi {
             + " its documents can";
 
     private final KnowledgeBases bases;
+    private final Assistants assistants;
     private final HttpServletRequest request;
 
-    KnowledgeBasesController(KnowledgeBases bases, HttpServletRequest request) {
+    KnowledgeBasesController(KnowledgeBases bases, Assistants assistants, HttpServletRequest request) {
         this.bases = bases;
+        this.assistants = assistants;
         this.request = request;
     }
 
@@ -66,12 +69,20 @@ class KnowledgeBasesController implements KnowledgeBasesApi {
                 found.size() > limit ? page.getLast().externalId() : null));
     }
 
+    /**
+     * Assistants belong to another module, so one may be set to answer from it right after the look. Then it answers from
+     * nothing there, as ADR-0007 has it.
+     */
     @Override
     public ResponseEntity<Void> deleteKnowledgeBase(String knowledgeBase, @Nullable String engineVersion, @Nullable String traceparent,
             @Nullable String onBehalfOf) {
         String id = id(knowledgeBase);
         if (id.equals(KnowledgeBases.DEFAULT)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, KEPT_RULE);
+        }
+        List<String> using = assistants.answeringFrom(caller(), id);
+        if (!using.isEmpty() && bases.find(caller(), id).isPresent()) {
+            throw new InUse(using);
         }
         if (!bases.remove(caller(), id)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
@@ -89,6 +100,11 @@ class KnowledgeBasesController implements KnowledgeBasesApi {
     ResponseEntity<Object> full(Full full) {
         return Problems.response(HttpStatus.UNPROCESSABLE_CONTENT.value(), "knowledge_limit_exceeded", "The application has "
                 + KnowledgeBases.MOST + " knowledge bases, as many as it may, so none was made", HttpHeaders.EMPTY);
+    }
+
+    @ExceptionHandler(InUse.class)
+    ResponseEntity<Object> inUse(InUse inUse) {
+        return Problems.response(HttpStatus.CONFLICT.value(), "knowledge_base_in_use", inUse.getMessage(), HttpHeaders.EMPTY);
     }
 
     private static aie.http.api.model.KnowledgeBase shown(KnowledgeBase base) {
@@ -118,6 +134,16 @@ class KnowledgeBasesController implements KnowledgeBasesApi {
 
         Full() {
             super(null, null, false, false);
+        }
+    }
+
+    /** A knowledge base that assistants answer from, for {@link #inUse}. It carries no stack. */
+    private static final class InUse extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+
+        InUse(List<String> assistants) {
+            super("It was not removed, as these assistants answer from it: " + String.join(", ", assistants), null, false, false);
         }
     }
 }

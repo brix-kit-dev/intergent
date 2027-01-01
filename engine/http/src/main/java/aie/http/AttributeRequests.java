@@ -1,6 +1,7 @@
 package aie.http;
 
 import aie.http.api.model.Filter.TypeEnum;
+import aie.http.api.model.KeptFilter;
 import aie.modules.knowledge.api.Documents;
 import aie.modules.knowledge.api.Filter;
 import java.math.BigDecimal;
@@ -45,6 +46,23 @@ final class AttributeRequests {
     /** Null without one. */
     static @Nullable Filter filter(aie.http.api.model.@Nullable Filter sent) {
         return sent == null ? null : new Parts().filter("filter", sent);
+    }
+
+    /** As the contract has it. */
+    static KeptFilter shown(Filter filter) {
+        return switch (filter) {
+            case Filter.All all -> new KeptFilter(TypeEnum.AND.getValue()).filters(shown(all.filters()));
+            case Filter.Any any -> new KeptFilter(TypeEnum.OR.getValue()).filters(shown(any.filters()));
+            case Filter.Compared compared -> new KeptFilter(TypeEnum.valueOf(compared.comparison().name()).getValue())
+                    .key(compared.attribute()).value(switch (compared.comparison()) {
+                        case IN, NIN -> compared.values();
+                        case EQ, NE, GT, GTE, LT, LTE -> compared.values().getFirst();
+                    });
+        };
+    }
+
+    private static List<KeptFilter> shown(List<Filter> filters) {
+        return filters.stream().map(AttributeRequests::shown).toList();
     }
 
     /** Takes a filter part by part, no further than to the first that is too many, however many more a body has room for. */

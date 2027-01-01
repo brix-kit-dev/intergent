@@ -59,7 +59,7 @@ class RequestTextTest {
     private static final Pattern PATH_PARAMETER = Pattern.compile("\\{([^}]+)}");
     /** A well-formed value for each path parameter of the contract. */
     private static final Map<String, String> PATH_VALUES = Map.of("conversation_id", "conv_1", "message_id", "msg_1", "key_id", "key_1",
-            "provider", "anthropic", "task", "customer_chat", "knowledge_base", "default", "external_id", "faq-1");
+            "provider", "anthropic", "task", "customer_chat", "knowledge_base", "default", "external_id", "faq-1", "assistant", "staff");
     /** A page the stand-in site key lists, for the operation that takes no credential but a site key. */
     private static final String PAGE = "https://shop.example.com";
     /** A body for each operation that passes every check and holds every value of the operation's schema. */
@@ -70,12 +70,15 @@ class RequestTextTest {
                     + "\"previous_token\":\"" + TestApi.SESSION_TOKENS.issue(new SessionTokens.Session("ten_test", "app_test",
                             "eu_1", SessionTokens.IdentityLevel.ANONYMOUS, List.of(), Map.of(), null)).token() + "\"}"),
             Map.entry("createApiKey", "{\"name\":\"ci\",\"expires_at\":\"2099-01-01T00:00:00Z\"}"),
-            Map.entry("createConversation", "{\"external_user_id\":\"host-user-1\",\"locale\":\"ja-JP\"}"),
+            Map.entry("createConversation", "{\"external_user_id\":\"host-user-1\",\"assistant\":\"default\",\"groups\":[\"staff\"],"
+                    + "\"locale\":\"ja-JP\"}"),
             Map.entry("createMessage", "{\"text\":\"Hi\",\"locale\":\"ja-JP\",\"data_class\":\"internal\",\"groups\":[\"staff\"]}"),
             Map.entry("putModelKey", "{\"api_key\":\"" + FakeModelKeys.anthropic(37) + "\",\"attestation_version\":\""
                     + ModelKeysControllerTest.ATTESTATION_VERSION + "\"}"),
             Map.entry("putModelChoice", "{\"models\":[\"anthropic/claude-haiku-5-5\"]}"),
             Map.entry("putKnowledgeBase", "{\"name\":\"Staff\"}"),
+            Map.entry("putAssistant", "{\"knowledge_bases\":[\"default\"],\"acl\":[\"public\"],"
+                    + "\"filter\":{\"type\":\"and\",\"filters\":[{\"type\":\"eq\",\"key\":\"region\",\"value\":\"jp\"}]}}"),
             Map.entry("putDocument", "{\"title\":\"FAQ\",\"content\":\"Open\",\"url\":\"https://shop.example/faq\",\"locale\":\"ja-JP\","
                     + "\"data_class\":\"internal\",\"format\":\"text\",\"acl\":[\"public\"],\"attributes\":{\"region\":\"jp\"}}"),
             Map.entry("patchDocument", "{\"url\":\"https://shop.example/faq\",\"locale\":\"ja-JP\",\"data_class\":\"internal\","
@@ -86,9 +89,9 @@ class RequestTextTest {
     /** The entries of a list where a single value may be too, which is read as one, so a refusal names the list. */
     private static final Set<List<Object>> READ_WHOLE = Set.of(List.of("filter", "value", 0));
     /** More bodies of an operation, for the values that do not go together with others in one. */
-    private static final Map<String, List<String>> OTHER_BODIES = Map.of("retrieve", List.of(
-            "{\"query\":\"When?\",\"filter\":{\"type\":\"eq\",\"key\":\"region\",\"value\":\"jp\"}}",
-            "{\"query\":\"When?\",\"filter\":{\"type\":\"in\",\"key\":\"region\",\"value\":[\"jp\"]}}"));
+    private static final Map<String, List<String>> OTHER_BODIES = Map.of(
+            "putAssistant", filtered("{\"knowledge_bases\":[\"default\"],\"acl\":[\"public\"],\"filter\":%s}"),
+            "retrieve", filtered("{\"query\":\"When?\",\"filter\":%s}"));
     /** The strings that are credentials, as operation and path. Wrong in any way, a credential reads as unknown. */
     private static final Set<String> CREDENTIALS = Set.of("createAnonymousSession: site_key");
     /** Stands in a path for every value of a map, such as each value of a session's context. */
@@ -106,6 +109,12 @@ class RequestTextTest {
     private static final TestApi.StandInAnswers ANSWERS = new TestApi.StandInAnswers();
     private static ConfigurableApplicationContext context;
     private static int port;
+
+    /** This body with a filter that compares with one value, and with one that compares with several. */
+    private static List<String> filtered(String body) {
+        return List.of(body.formatted("{\"type\":\"eq\",\"key\":\"region\",\"value\":\"jp\"}"),
+                body.formatted("{\"type\":\"in\",\"key\":\"region\",\"value\":[\"jp\"]}"));
+    }
 
     /** An operation of the contract with a JSON body, whether it takes a credential, and every value of its body. */
     record Operation(String method, String path, String operationId, boolean credential, List<Value> values) {
@@ -213,6 +222,7 @@ class RequestTextTest {
         ANSWERS.calls.clear();
         TestApi.MODEL_KEYS.reset();
         TestApi.MODEL_CHOICES.reset();
+        TestApi.ASSISTANTS.reset();
         TestApi.KNOWLEDGE_BASES.reset();
         TestApi.DOCUMENTS.reset();
         ANSWERS.outcome = TestApi.StandInAnswers.Outcome.COMPLETED;

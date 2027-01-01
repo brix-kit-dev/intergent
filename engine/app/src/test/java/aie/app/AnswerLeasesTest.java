@@ -132,7 +132,7 @@ class AnswerLeasesTest {
     }
 
     private static String newConversation(Owner caller) {
-        return conversations.start(caller, endUsers.resolve(caller, "user-1"), null).conversationId();
+        return conversations.start(caller, endUsers.resolve(caller, "user-1"), "default", null).conversationId();
     }
 
     /** An answer in progress with one delta, "Hal", as number 2. */

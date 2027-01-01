@@ -39,6 +39,8 @@ tags:
     description: An application's own API keys at the model providers.
   - name: model-choices
     description: Which models answer an application that brings its own keys.
+  - name: assistants
+    description: Who answers an application's end users, such as one for its customers and one for its staff.
   - name: knowledge-bases
     description: What an application's documents are kept in, such as one for its customers and one for its staff.
   - name: knowledge
@@ -274,6 +276,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
         "422":
@@ -331,8 +335,9 @@ paths:
         An answer that takes longer comes back with `status: in_progress` and its text so far.
         It goes on, and can be read later or followed through its events.
 
-        The answer draws on the application's documents, on the passages that a search finds for the text of the message. It
-        says so when they do not hold an answer. While they cannot be searched, the call fails with 503 and nothing is asked.
+        The answer draws on what the conversation's assistant answers from, on the passages that a search finds for the text of
+        the message. It says so when they do not hold an answer. While they cannot be searched, the call fails with 503 and
+        nothing is asked. When the assistant is gone, or is not for the end user any more, it fails with 404.
 
         A retry with the same `Idempotency-Key` does not generate again, and never fails with
         `idempotency_key_in_use`. It gets the same answer: a stream joins it while it is being
@@ -827,6 +832,149 @@ paths:
         "429":
           $ref: "#/components/responses/RateLimited"
 
+  /v1/assistants:
+    parameters:
+      - $ref: "#/components/parameters/EngineVersion"
+      - $ref: "#/components/parameters/Traceparent"
+      - $ref: "#/components/parameters/OnBehalfOf"
+    get:
+      operationId: listAssistants
+      summary: List the application's assistants.
+      tags: [assistants]
+      x-callers: [server]
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page of assistants, in the order of their identifiers.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AssistantList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /v1/assistants/{assistant}:
+    parameters:
+      - $ref: "#/components/parameters/EngineVersion"
+      - $ref: "#/components/parameters/Traceparent"
+      - $ref: "#/components/parameters/OnBehalfOf"
+      - $ref: "#/components/parameters/Assistant"
+    put:
+      operationId: putAssistant
+      summary: Make an assistant, or set the one that is there anew.
+      description: |
+        An assistant answers from the knowledge bases that it is given, and those alone. Of their documents, each end user is
+        told only what the documents' own `acl` lets them see, whatever the assistant's says.
+
+        Every application has `default` from the start, for conversations that name none. It is for everyone and draws on the
+        knowledge base `default`, until you set it otherwise. An application may have 20 assistants in all. One more is
+        `knowledge_limit_exceeded`.
+
+        Send all of the settings each time: what you leave out is not kept. They count from the next question on, in
+        conversations that are under way too. The knowledge bases must be there already, or the request is `not_found` and
+        nothing changes.
+      tags: [assistants]
+      x-callers: [server]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutAssistantRequest"
+      responses:
+        "200":
+          description: The assistant was there, and has these settings now.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Assistant"
+        "201":
+          description: The new assistant.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Assistant"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/Unprocessable"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    get:
+      operationId: getAssistant
+      summary: Read an assistant.
+      tags: [assistants]
+      x-callers: [server]
+      responses:
+        "200":
+          description: The assistant.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Assistant"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    delete:
+      operationId: deleteAssistant
+      summary: Remove an assistant.
+      description: |
+        Its conversations can still be read, but a further question in one is `not_found`. They go on once you make an assistant
+        with the same identifier again. What it drew on stays as it is.
+
+        `default` stays, as `invalid_request` says. Repeat a removal that got no answer: `not_found` says it is done.
+      tags: [assistants]
+      x-callers: [server]
+      responses:
+        "204":
+          description: The assistant is gone.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
   /v1/knowledge-bases:
     parameters:
       - $ref: "#/components/parameters/EngineVersion"
@@ -871,7 +1019,7 @@ paths:
       description: |
         Every application has `default` from the start, and may have 100 in all. One more is `knowledge_limit_exceeded`.
 
-        Answers draw on `default` alone for now, so nothing that is in another one is told to visitors.
+        What is in a new one is in no answer until you let an assistant draw on it (see putAssistant).
       tags: [knowledge-bases]
       x-callers: [server]
       requestBody:
@@ -943,7 +1091,8 @@ paths:
         as `canceled`, also within minutes. Answers already given stay as they are. The identifier is free again, and names an
         empty knowledge base once it is made anew.
 
-        `default` stays, as `invalid_request` says. Repeat a removal that got no answer: `not_found` says it is done.
+        `default` stays, as `invalid_request` says, and so does one that an assistant draws on, as `knowledge_base_in_use`. Repeat
+        a removal that got no answer: `not_found` says it is done.
       tags: [knowledge-bases]
       x-callers: [server]
       responses:
@@ -960,6 +1109,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/KnowledgeBaseInUse"
         "429":
           $ref: "#/components/responses/RateLimited"
 
@@ -1012,8 +1163,8 @@ paths:
       operationId: putDocument
       summary: Push a document for answers to draw on, or push it again in place of the one before.
       description: |
-        Any part of a document in `default` may appear in an answer to anyone whom its `acl` lets in, and in no answer to
-        anyone else. `data_class` says which models may read the document, and keeps none of its text from those whom `acl`
+        Any part of a document may appear in an answer to anyone whom its `acl` lets in and who may use an assistant that draws
+        on its knowledge base, and in no answer to anyone else. `data_class` says which models may read the document, and keeps none of its text from those whom `acl`
         lets in, with one exception: the telephone numbers and the email addresses of a document that is not `public` are
         masked. What somebody was told while they were let in stays in that conversation, which may come back to it.
 
@@ -1455,6 +1606,12 @@ components:
       required: true
       schema:
         $ref: "#/components/schemas/Task"
+    Assistant:
+      name: assistant
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/ExternalAssistantId"
     KnowledgeBase:
       name: knowledge_base
       in: path
@@ -1535,6 +1692,15 @@ components:
             $ref: "#/components/schemas/Problem"
     Conflict:
       description: "`idempotency_key_in_use`, for any request but one that asks for an answer"
+      headers:
+        Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    KnowledgeBaseInUse:
+      description: "`knowledge_base_in_use`"
       headers:
         Request-Id:
           $ref: "#/components/headers/RequestId"
@@ -1638,6 +1804,15 @@ components:
       type: string
       pattern: "^job_[0-9A-Za-z]+$"
       maxLength: 64
+    ExternalAssistantId:
+      type: string
+      description: |
+        The host's own identifier for the assistant, compared exactly as sent. An address cannot hold `.` or `..` in this place,
+        so neither can name one.
+      pattern: "^[0-9A-Za-z._:-]+$"
+      minLength: 1
+      maxLength: 200
+      example: default
     ExternalKnowledgeBaseId:
       type: string
       description: |
@@ -1694,6 +1869,7 @@ components:
         - forbidden
         - not_found
         - idempotency_key_in_use
+        - knowledge_base_in_use
         - stream_expired
         - idempotency_key_reused
         - input_blocked
@@ -1750,7 +1926,7 @@ components:
           allOf:
             - $ref: "#/components/schemas/ExternalGroupIds"
           description: |
-            The host's groups that this user is in, for the documents whose `acl` names one of them. They are for this token
+            The host's groups that this user is in, for the documents and assistants whose `acl` names one of them. They are for this token
             alone and end with it: whoever joins or leaves a group is so with the next session. The browser cannot read them
             in its token. They need `identity_level` `verified`.
         scopes:
@@ -1895,17 +2071,32 @@ components:
             Required with a server key, and means the user whom the host has verified (see
             CreateSessionRequest). A browser token already names its user, so start an unverified
             user's conversation with their token.
+        groups:
+          allOf:
+            - $ref: "#/components/schemas/ExternalGroupIds"
+          description: |
+            With a server key alone: the host's groups that the user is in now, for an assistant whose `acl` names one of them.
+            They are not kept, so send them with each message too (see CreateMessageRequest). A session token has the groups
+            that createSession gave it.
+        assistant:
+          allOf:
+            - $ref: "#/components/schemas/ExternalAssistantId"
+          description: |
+            Who answers in this conversation, from its first question to its last. Without it, `default` does. One that is not
+            there, or whose `acl` does not let the user in, is `not_found`. That is looked at anew with each question.
         locale:
           $ref: "#/components/schemas/Locale"
 
     Conversation:
       type: object
-      required: [id, end_user_id, created_at]
+      required: [id, end_user_id, assistant, created_at]
       properties:
         id:
           $ref: "#/components/schemas/ConversationId"
         end_user_id:
           $ref: "#/components/schemas/EndUserId"
+        assistant:
+          $ref: "#/components/schemas/ExternalAssistantId"
         locale:
           $ref: "#/components/schemas/Locale"
         created_at:
@@ -1931,7 +2122,7 @@ components:
             - $ref: "#/components/schemas/ExternalGroupIds"
           description: |
             With a server key alone: the host's groups that the conversation's user is in now, for the documents whose `acl`
-            names one of them. They are for this question and no other, so send them each time. The user must be one whom the
+            names one of them, and for the assistant's. They are for this question and no other, so send them each time. The user must be one whom the
             host has verified, as in every conversation that a server key starts. A session token has the groups that
             createSession gave it.
 
@@ -2319,6 +2510,62 @@ components:
           type: [string, "null"]
           description: Pass it as `cursor` for the next page. `null` on the last page.
 
+    PutAssistantRequest:
+      type: object
+      required: [knowledge_bases, acl]
+      properties:
+        knowledge_bases:
+          $ref: "#/components/schemas/AssistantKnowledgeBases"
+        filter:
+          allOf:
+            - $ref: "#/components/schemas/Filter"
+          description: |
+            Which of the documents in them it answers from, by their attributes. Without it, from all. It is no permission: who
+            may see a document is for the document's `acl` to say.
+        acl:
+          allOf:
+            - $ref: "#/components/schemas/Acl"
+          description: Who may use the assistant. There is no default, so that nothing becomes public because somebody forgot this field.
+    AssistantKnowledgeBases:
+      type: array
+      description: What it draws on. One that is there twice counts once.
+      minItems: 1
+      maxItems: 10
+      items:
+        $ref: "#/components/schemas/ExternalKnowledgeBaseId"
+
+    Assistant:
+      type: object
+      required: [assistant_id, knowledge_bases, acl, created_at, updated_at]
+      properties:
+        assistant_id:
+          $ref: "#/components/schemas/ExternalAssistantId"
+        knowledge_bases:
+          $ref: "#/components/schemas/AssistantKnowledgeBases"
+        filter:
+          $ref: "#/components/schemas/KeptFilter"
+        acl:
+          $ref: "#/components/schemas/Acl"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+          description: When it was set last. For a `default` that you never set, when it was first read.
+
+    AssistantList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Assistant"
+        next_cursor:
+          type: [string, "null"]
+          description: Pass it as `cursor` for the next page. `null` on the last page.
+
     PutKnowledgeBaseRequest:
       type: object
       required: [name]
@@ -2488,6 +2735,26 @@ components:
           minItems: 1
           items:
             $ref: "#/components/schemas/Filter"
+    KeptFilter:
+      type: object
+      description: |
+        A filter as you set it, see Filter. A later version of the engine may compare in other ways too, and return such a part
+        here, so expect types and values that you do not know.
+      required: [type]
+      properties:
+        type:
+          type: string
+          x-extensible-enum: [eq, ne, gt, gte, lt, lte, in, nin, and, or]
+        key:
+          type: string
+        value:
+          $ref: "#/components/schemas/KeptFilterValue"
+        filters:
+          type: array
+          items:
+            $ref: "#/components/schemas/KeptFilter"
+    KeptFilterValue:
+      description: What it compares with, as a string, a number, a boolean, or a list of strings or numbers.
     FilterValue:
       description: |
         For `in` and `nin` a list of strings or a list of numbers, and for every other type a single value. `and` and `or` do not

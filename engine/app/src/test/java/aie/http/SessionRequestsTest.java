@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import aie.core.tenancy.api.SessionGroups;
 import aie.http.api.model.CreateAnonymousSessionRequest;
+import aie.http.api.model.CreateConversationRequest;
 import aie.http.api.model.CreateMessageRequest;
 import aie.http.api.model.CreateSessionRequest;
 import aie.http.api.model.RetrieveRequest;
@@ -46,10 +47,11 @@ class SessionRequestsTest {
         assertThat(typeArgument("getContext", 1).getAnnotation(Size.class).max()).isEqualTo(SessionRequests.MAX_CONTEXT_VALUE);
     }
 
-    /** The groups of a session, and those that a server names with a question or a search (point 160). */
+    /** The groups of a session, and those that a server names with a conversation, a question or a search (points 160 and 164). */
     @Test
     void groupsHaveTheContractsLimits() throws Exception {
-        for (Class<?> body : List.of(CreateSessionRequest.class, CreateMessageRequest.class, RetrieveRequest.class)) {
+        for (Class<?> body : List.of(CreateSessionRequest.class, CreateConversationRequest.class, CreateMessageRequest.class,
+                RetrieveRequest.class)) {
             Method groups = body.getMethod("getGroups");
             Size group = typeArgument(groups, 0).getAnnotation(Size.class);
 

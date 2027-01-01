@@ -18,22 +18,23 @@ import aie.core.gateway.api.Gateway;
 import aie.core.jobs.api.JobHandler;
 import aie.core.jobs.api.Jobs;
 import aie.core.jobs.internal.DatabaseJobs;
+import aie.core.tenancy.api.Acl;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.Applications;
 import aie.core.tenancy.api.EndUsers;
 import aie.core.tenancy.internal.DatabaseApplications;
 import aie.core.tenancy.internal.DatabaseEndUsers;
 import aie.core.trust.api.DataClass;
-import aie.modules.knowledge.api.Documents;
 import aie.modules.knowledge.api.Documents.Change;
 import aie.modules.knowledge.api.Documents.Content;
 import aie.modules.knowledge.api.Documents.Document;
 import aie.modules.knowledge.api.Documents.Pushed;
-import aie.modules.knowledge.api.Filter;
+import aie.modules.knowledge.api.Documents;
 import aie.modules.knowledge.api.Filter.Comparison;
+import aie.modules.knowledge.api.Filter;
 import aie.modules.knowledge.api.KnowledgeBases;
-import aie.modules.knowledge.api.Retrieval;
 import aie.modules.knowledge.api.Retrieval.Passage;
+import aie.modules.knowledge.api.Retrieval;
 import aie.modules.knowledge.internal.DatabaseDocuments;
 import aie.modules.knowledge.internal.DatabaseKnowledgeBases;
 import aie.modules.knowledge.internal.DocumentIngestion;
@@ -172,7 +173,7 @@ class RetrievalTest {
     }
 
     private static Content content(String title, String text, DataClass dataClass) {
-        return content(title, text, dataClass, Documents.PUBLIC);
+        return content(title, text, dataClass, Acl.PUBLIC);
     }
 
     private static Content content(String title, String text, DataClass dataClass, String... acl) {
@@ -245,7 +246,7 @@ class RetrievalTest {
     void aPassageSaysWhereItIsFrom() {
         push(CALLER, ID, content("返品", "ignored", DataClass.PUBLIC));
         Document pushed = push(CALLER, ID, new Content("返品と交換", "商品の到着から7日以内なら返品できます。", "https://shop.example/returns", "ja",
-                DataClass.INTERNAL, List.of(Documents.PUBLIC), Map.of("year", new BigDecimal("2026"))));
+                DataClass.INTERNAL, List.of(Acl.PUBLIC), Map.of("year", new BigDecimal("2026"))));
         ingestion.run("ten_a", pushed.jobId());
 
         assertThat(find(retrieval, CALLER, "返品したい", 10)).containsExactly(
@@ -377,7 +378,7 @@ class RetrievalTest {
     /** What an answer to this end user would draw on. */
     private List<String> foundBy(Owner caller, String endUserId, String... groups) {
         try {
-            return retrieval.find(caller, List.of(DEFAULT), endUserId, List.of(groups), checked("returns"), "", DataClass.PUBLIC, 10).stream()
+            return retrieval.find(caller, List.of(DEFAULT), endUserId, List.of(groups), null, checked("returns"), "", DataClass.PUBLIC, 10).stream()
                     .map(Passage::text).toList();
         } finally {
             MDC.remove(LogContext.DATA_CLASS);
@@ -739,17 +740,21 @@ class RetrievalTest {
         assertThat(vectors.find("ten_a", new VectorStorePort.Question(scope, space, new float[] {1, 0}, 1))).containsExactly(fits);
     }
 
-    /** An answer holds its passages until it is written, and the model is not told these. */
+    /** A question to answer goes by a filter too. But the model is not told the attributes, and the answer holds its passages long. */
     @Test
-    void aQuestionToAnswerIsNotToldTheAttributes() {
+    void aQuestionToAnswerGoesByAFilterAndIsNotToldTheAttributes() {
         addWithAttributes("plan", Map.of("note", "n".repeat(Documents.MAX_ATTRIBUTE_TEXT)));
+        addWithAttributes("draft", Map.of("note", "draft"));
+        Filter noDraft = is("note", Comparison.NE, "draft");
 
-        assertThat(find(retrieval, CALLER, "hours", 10)).singleElement().returns(1, passage -> passage.attributes().size());
-        try {
-            assertThat(retrieval.find(CALLER, List.of(DEFAULT), endUsers.anonymous(CALLER), List.of(), checked("hours"), "", DataClass.PUBLIC, 10))
-                    .singleElement().returns("plan", Passage::externalId).returns(Map.of(), Passage::attributes);
-        } finally {
-            MDC.remove(LogContext.DATA_CLASS);
+        assertThat(fitting(byBoth, null, noDraft)).containsExactly("plan");
+        for (Retrieval search : List.of(retrieval, byBoth)) {
+            try {
+                assertThat(search.find(CALLER, List.of(DEFAULT), endUsers.anonymous(CALLER), List.of(), noDraft, checked("hours"), "hours",
+                        DataClass.PUBLIC, 10)).singleElement().returns("plan", Passage::externalId).returns(Map.of(), Passage::attributes);
+            } finally {
+                MDC.remove(LogContext.DATA_CLASS);
+            }
         }
     }
 
@@ -780,7 +785,7 @@ class RetrievalTest {
 
     private void addWithAttributes(String id, Map<String, Object> attributes) {
         meaning = text -> new float[] {1, 0};
-        addWithVectors(CALLER, id, new Content("Hours", "From 10 to 19.", null, null, DataClass.PUBLIC, List.of(Documents.PUBLIC), attributes),
+        addWithVectors(CALLER, id, new Content("Hours", "From 10 to 19.", null, null, DataClass.PUBLIC, List.of(Acl.PUBLIC), attributes),
                 embeddings);
     }
 
@@ -837,9 +842,9 @@ class RetrievalTest {
     void aQuestionToAnswerPassesByAKnowledgeBaseThatIsGone() {
         add(CALLER, "hours", "Hours", "From 10 to 19.");
         try {
-            assertThat(retrieval.find(CALLER, List.of("gone", DEFAULT), VISITOR, List.of(), checked("hours"), "", DataClass.PUBLIC, 10))
+            assertThat(retrieval.find(CALLER, List.of("gone", DEFAULT), VISITOR, List.of(), null, checked("hours"), "", DataClass.PUBLIC, 10))
                     .extracting(Passage::text).containsExactly("From 10 to 19.");
-            assertThat(retrieval.find(CALLER, List.of("gone"), VISITOR, List.of(), checked("hours"), "", DataClass.PUBLIC, 10)).isEmpty();
+            assertThat(retrieval.find(CALLER, List.of("gone"), VISITOR, List.of(), null, checked("hours"), "", DataClass.PUBLIC, 10)).isEmpty();
         } finally {
             MDC.remove(LogContext.DATA_CLASS);
         }
@@ -1184,7 +1189,7 @@ class RetrievalTest {
         Gateway.Checked checked = checked("too late?");
         asked.clear();
         try {
-            assertThat(byBoth.find(CALLER, List.of(DEFAULT), VISITOR, List.of(), checked, "", DataClass.PERSONAL, 10)).singleElement()
+            assertThat(byBoth.find(CALLER, List.of(DEFAULT), VISITOR, List.of(), null, checked, "", DataClass.PERSONAL, 10)).singleElement()
                     .extracting(Passage::externalId, Passage::dataClass).containsExactly("hours", DataClass.PUBLIC);
 
             assertThat(asked).singleElement().satisfies(question -> {
@@ -1205,7 +1210,7 @@ class RetrievalTest {
 
     private static List<String> follow(Retrieval retrieval, String before, String question, int limit) {
         try {
-            return retrieval.find(CALLER, List.of(DEFAULT), VISITOR, List.of(), checked(question), before, DataClass.PUBLIC, limit).stream()
+            return retrieval.find(CALLER, List.of(DEFAULT), VISITOR, List.of(), null, checked(question), before, DataClass.PUBLIC, limit).stream()
                     .map(Passage::text).toList();
         } finally {
             MDC.remove(LogContext.DATA_CLASS);

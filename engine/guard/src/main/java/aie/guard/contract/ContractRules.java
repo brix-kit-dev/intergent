@@ -23,8 +23,8 @@ public final class ContractRules {
     /** Blueprint 6.10. */
     static final Set<String> ERROR_CODES = Set.of(
             "invalid_request", "unauthorized", "budget_exceeded", "forbidden", "not_found", "idempotency_key_in_use",
-            "stream_expired", "idempotency_key_reused", "input_blocked", "no_eligible_model", "action_schema_invalid",
-            "knowledge_limit_exceeded",
+            "knowledge_base_in_use", "stream_expired", "idempotency_key_reused", "input_blocked", "no_eligible_model",
+            "action_schema_invalid", "knowledge_limit_exceeded",
             "rate_limited", "model_unavailable", "internal_error", "output_blocked", "model_failed", "stream_interrupted",
             "model_key_rejected");
     /** Blueprint 6.4. */
@@ -45,7 +45,8 @@ public final class ContractRules {
     private static final Pattern SNAKE_CASE = Pattern.compile("[a-z][a-z0-9]*(_[a-z0-9]+)*");
     private static final Pattern DATE_VERSION = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
     private static final Pattern ID_PATTERN = Pattern.compile("\\^[a-z]+_.*");
-    private static final Set<String> HOST_OWNED_IDS = Set.of("ExternalUserId", "ExternalKnowledgeBaseId", "ExternalDocumentId");
+    private static final Set<String> HOST_OWNED_IDS = Set.of("ExternalUserId", "ExternalAssistantId",
+            "ExternalKnowledgeBaseId", "ExternalDocumentId");
 
     private ContractRules() {
     }

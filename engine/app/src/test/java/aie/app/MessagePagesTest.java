@@ -77,7 +77,7 @@ class MessagePagesTest {
     }
 
     private static String newConversation(Owner caller) {
-        return conversations.start(caller, endUsers.resolve(caller, "user-1"), null).conversationId();
+        return conversations.start(caller, endUsers.resolve(caller, "user-1"), "default", null).conversationId();
     }
 
     /** A conversation of this many messages: questions, each followed by an answer that is still being written. */

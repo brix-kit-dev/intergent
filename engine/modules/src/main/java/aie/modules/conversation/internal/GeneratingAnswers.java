@@ -7,6 +7,7 @@ import aie.core.gateway.api.Gateway;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.trust.api.DataClass;
 import aie.modules.conversation.api.Answers;
+import aie.modules.conversation.api.Assistants;
 import aie.modules.conversation.api.Conversations;
 import aie.modules.conversation.api.Conversations.Conversation;
 import aie.modules.conversation.api.Messages;
@@ -19,7 +20,6 @@ import aie.modules.conversation.api.Messages.Renewal;
 import aie.modules.conversation.api.Messages.Role;
 import aie.modules.conversation.api.Messages.Usage;
 import aie.modules.conversation.api.Messages.Written;
-import aie.modules.knowledge.api.KnowledgeBases;
 import aie.modules.knowledge.api.Retrieval;
 import aie.modules.knowledge.api.Retrieval.Passage;
 import java.time.Duration;
@@ -107,8 +107,6 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
 
     /** How many passages of the documents a model is shown with a question, the best ones (V-5). */
     static final int PASSAGES = 10;
-    /** What is in another knowledge base is told to nobody, until an assistant may be set to draw on it (ADR-0007, rule 5). */
-    private static final List<String> SEARCHED = List.of(KnowledgeBases.DEFAULT);
 
     private static final String WENT_WRONG = "Answer {} went wrong before its end, so it ends as interrupted";
 
@@ -116,6 +114,7 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
 
     private final Messages messages;
     private final Conversations conversations;
+    private final Assistants assistants;
     private final Retrieval retrieval;
     private final Gateway gateway;
     private final int maxRunning;
@@ -140,34 +139,37 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
     /**
      * @param messages where the questions and the answers are written
      * @param conversations where an ask finds its conversation's end user first, whom the gateway's audit names
+     * @param assistants where an ask finds what the conversation's assistant answers from
      * @param retrieval where an ask finds what the business has said on its question
      * @param gateway the only way to a model
      */
-    public GeneratingAnswers(Messages messages, Conversations conversations, Retrieval retrieval, Gateway gateway) {
-        this(messages, conversations, retrieval, gateway, MAX_RUNNING, DRAIN);
+    public GeneratingAnswers(Messages messages, Conversations conversations, Assistants assistants, Retrieval retrieval,
+            Gateway gateway) {
+        this(messages, conversations, assistants, retrieval, gateway, MAX_RUNNING, DRAIN);
     }
 
     /** With another limit and drain, so that a test needs neither 64 answers nor 10 seconds. */
-    public GeneratingAnswers(Messages messages, Conversations conversations, Retrieval retrieval, Gateway gateway, int maxRunning, Duration drain) {
-        this(messages, conversations, retrieval, gateway, maxRunning, drain, RENEWAL);
+    public GeneratingAnswers(Messages messages, Conversations conversations, Assistants assistants, Retrieval retrieval,
+            Gateway gateway, int maxRunning, Duration drain) {
+        this(messages, conversations, assistants, retrieval, gateway, maxRunning, drain, RENEWAL);
     }
 
     /** With another renewal too, so that a test need not wait 5 seconds for one. It must be far inside the lease. */
-    public GeneratingAnswers(
-            Messages messages, Conversations conversations, Retrieval retrieval, Gateway gateway, int maxRunning, Duration drain, Duration renewal) {
-        this(messages, conversations, retrieval, gateway, maxRunning, drain, renewal, LONGEST);
+    public GeneratingAnswers(Messages messages, Conversations conversations, Assistants assistants, Retrieval retrieval,
+            Gateway gateway, int maxRunning, Duration drain, Duration renewal) {
+        this(messages, conversations, assistants, retrieval, gateway, maxRunning, drain, renewal, LONGEST);
     }
 
     /** With another time that an answer may be under way too, so that a test need not wait 5 minutes for one that hangs. */
-    public GeneratingAnswers(Messages messages, Conversations conversations, Retrieval retrieval, Gateway gateway, int maxRunning, Duration drain,
-            Duration renewal, Duration longest) {
-        this(messages, conversations, retrieval, gateway, maxRunning, drain, renewal, longest,
+    public GeneratingAnswers(Messages messages, Conversations conversations, Assistants assistants, Retrieval retrieval,
+            Gateway gateway, int maxRunning, Duration drain, Duration renewal, Duration longest) {
+        this(messages, conversations, assistants, retrieval, gateway, maxRunning, drain, renewal, longest,
                 Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("answer-", 0).factory()));
     }
 
     /** With other threads for the answers too, so that a test can have one that does not start. */
-    public GeneratingAnswers(Messages messages, Conversations conversations, Retrieval retrieval, Gateway gateway, int maxRunning, Duration drain,
-            Duration renewal, Duration longest, ExecutorService threads) {
+    public GeneratingAnswers(Messages messages, Conversations conversations, Assistants assistants, Retrieval retrieval,
+            Gateway gateway, int maxRunning, Duration drain, Duration renewal, Duration longest, ExecutorService threads) {
         if (maxRunning < 1) {
             throw new IllegalArgumentException("At least one answer must be able to run, not " + maxRunning);
         }
@@ -179,6 +181,7 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
         }
         this.messages = Objects.requireNonNull(messages, "Answers are written through Messages");
         this.conversations = Objects.requireNonNull(conversations, "An ask finds its conversation through Conversations");
+        this.assistants = Objects.requireNonNull(assistants, "An assistant says what its answers rest on");
         this.retrieval = Objects.requireNonNull(retrieval, "Answers rest on what the documents say");
         this.gateway = Objects.requireNonNull(gateway, "Answers come from the gateway");
         this.maxRunning = maxRunning;
@@ -232,6 +235,11 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
             if (conversation.isEmpty()) {
                 return new Start.NotFound();
             }
+            Optional<Assistants.Settings> assistant = assistants.open(
+                    caller, conversation.get().assistant(), conversation.get().endUserId(), groups);
+            if (assistant.isEmpty()) {
+                return new Start.NoAssistant(conversation.get().assistant());
+            }
             Gateway.Caller asking = new Gateway.Caller(
                     caller.tenantId(), caller.applicationId(), conversation.get().endUserId(), conversationId);
             switch (gateway.checkInput(asking, TASK, text)) {
@@ -252,7 +260,7 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
             }
             DataClass ceiling = gateway.ceiling(TASK);
             DataClass least = higher(question.dataClass(), floor);
-            List<Passage> passages = passages(caller, conversation.get(), groups, question,
+            List<Passage> passages = passages(caller, conversation.get(), assistant.get(), groups, question,
                     higher(least, conversation.get().watermark()), ceiling);
             for (Passage passage : passages) {
                 least = higher(least, passage.dataClass());
@@ -303,19 +311,19 @@ public final class GeneratingAnswers implements Answers, AutoCloseable {
     }
 
     /**
-     * What the documents say on the question that the conversation's end user may see, in these groups. None for a call that
-     * no model takes, as its question may go to the model of the search no more than to one that answers, nor for a question
-     * of spaces alone, which there is nothing to search by.
+     * What the documents say on the question that the conversation's end user may see, in these groups, and that the assistant
+     * answers from. None for a call that no model takes, as its question may go to the model of the search no more than to one
+     * that answers, nor for a question of spaces alone, which there is nothing to search by.
      */
-    private List<Passage> passages(Owner caller, Conversation conversation, List<String> groups, Gateway.Checked question,
-            DataClass dataClass, DataClass ceiling) {
+    private List<Passage> passages(Owner caller, Conversation conversation, Assistants.Settings assistant, List<String> groups,
+            Gateway.Checked question, DataClass dataClass, DataClass ceiling) {
         if (dataClass.compareTo(ceiling) > 0 || question.text().isBlank()) {
             return List.of();
         }
         Optional<Messages.Said> before = messages.lastSaid(caller, conversation.conversationId());
         DataClass whole = before.map(said -> higher(said.dataClass(), dataClass)).orElse(dataClass);
         return whole.compareTo(ceiling) > 0 ? List.of()
-                : retrieval.find(caller, SEARCHED, conversation.endUserId(), groups, question,
+                : retrieval.find(caller, assistant.knowledgeBases(), conversation.endUserId(), groups, assistant.filter(), question,
                         before.map(Messages.Said::text).orElse(""), whole, PASSAGES);
     }
 

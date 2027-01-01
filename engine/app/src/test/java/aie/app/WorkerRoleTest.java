@@ -10,6 +10,7 @@ import aie.adapters.storepg.PgRuntime;
 import aie.adapters.storepg.TestDatabase;
 import aie.core.jobs.api.Jobs;
 import aie.core.jobs.internal.DatabaseJobs;
+import aie.core.tenancy.api.Acl;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.internal.DatabaseApplications;
 import aie.core.tenancy.internal.DatabaseEndUsers;
@@ -88,7 +89,7 @@ class WorkerRoleTest {
         Owner caller = new Owner("key_a", "ten_a", "app_a");
         try (PgPool api = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, 2)) {
             Messages messages = new DatabaseMessages(api);
-            String conversation = new DatabaseConversations(api).start(caller, new DatabaseEndUsers(api).resolve(caller, "user-1"), null)
+            String conversation = new DatabaseConversations(api).start(caller, new DatabaseEndUsers(api).resolve(caller, "user-1"), "default", null)
                     .conversationId();
             String answer = messages.startAssistantMessage(caller, conversation).orElseThrow().messageId();
             TestDatabase.asAdmin(DATABASE, "UPDATE engine.conversation_answer_leases SET expires_at = now() - interval '1 minute'");
@@ -177,7 +178,7 @@ class WorkerRoleTest {
         Owner caller = new Owner("key_a", "ten_a", "app_a");
         try (PgPool api = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, 2)) {
             Messages messages = new DatabaseMessages(api);
-            String conversation = new DatabaseConversations(api).start(caller, new DatabaseEndUsers(api).resolve(caller, "user-2"), null)
+            String conversation = new DatabaseConversations(api).start(caller, new DatabaseEndUsers(api).resolve(caller, "user-2"), "default", null)
                     .conversationId();
             String answer = messages.startAssistantMessage(caller, conversation).orElseThrow().messageId();
             messages.fail(caller, conversation, answer, Messages.ErrorCode.MODEL_FAILED);
@@ -208,7 +209,7 @@ class WorkerRoleTest {
             assertThat(pieces).isGreaterThan(1);
             for (int i = 0; i < 20; i++) {
                 documents.push(caller, KnowledgeBases.DEFAULT, "faq-" + i, new Documents.Content("営業時間", text, null, "ja", null,
-                        List.of(Documents.PUBLIC), Map.of()));
+                        List.of(Acl.PUBLIC), Map.of()));
             }
 
             await().atMost(SOON).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE, """

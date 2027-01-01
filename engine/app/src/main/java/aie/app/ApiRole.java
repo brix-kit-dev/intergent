@@ -3,9 +3,9 @@ package aie.app;
 import aie.adapters.pagetext.PageText;
 import aie.adapters.secretsenv.EnvironmentSecrets;
 import aie.adapters.storepg.PgJobs;
-import aie.adapters.storepg.PgSearch;
 import aie.adapters.storepg.PgPool;
 import aie.adapters.storepg.PgRuntime;
+import aie.adapters.storepg.PgSearch;
 import aie.adapters.storepg.PgVectors;
 import aie.adapters.telemetryotel.OtelTelemetry;
 import aie.core.gateway.api.Embeddings;
@@ -14,8 +14,8 @@ import aie.core.jobs.api.Jobs;
 import aie.core.jobs.internal.DatabaseJobs;
 import aie.core.metering.api.Budgets;
 import aie.core.metering.api.Metering;
-import aie.core.metering.internal.DatabaseBudgets;
 import aie.core.metering.api.UsageReports;
+import aie.core.metering.internal.DatabaseBudgets;
 import aie.core.metering.internal.DatabaseMetering;
 import aie.core.metering.internal.DatabaseUsageReports;
 import aie.core.telemetry.api.Tracing;
@@ -49,9 +49,11 @@ import aie.core.trust.api.TaskGate;
 import aie.core.trust.internal.DatabaseAudit;
 import aie.http.StreamLimit;
 import aie.modules.conversation.api.Answers;
+import aie.modules.conversation.api.Assistants;
 import aie.modules.conversation.api.Conversations;
 import aie.modules.conversation.api.EventSignals;
 import aie.modules.conversation.api.Messages;
+import aie.modules.conversation.internal.DatabaseAssistants;
 import aie.modules.conversation.internal.DatabaseConversations;
 import aie.modules.conversation.internal.DatabaseMessages;
 import aie.modules.conversation.internal.GeneratingAnswers;
@@ -223,7 +225,10 @@ class ApiRole {
                 context.registerBean(Jobs.class, () -> jobs);
                 // A document that no model which answers may read could never be used, so it is refused as it comes.
                 DataClass ceiling = gateway.ceiling(Answers.TASK);
-                context.registerBean(KnowledgeBases.class, () -> new DatabaseKnowledgeBases(database));
+                KnowledgeBases knowledgeBases = new DatabaseKnowledgeBases(database);
+                context.registerBean(KnowledgeBases.class, () -> knowledgeBases);
+                Assistants assistants = new DatabaseAssistants(database, endUsers, knowledgeBases);
+                context.registerBean(Assistants.class, () -> assistants);
                 context.registerBean(Documents.class, () -> new DatabaseDocuments(database, jobs, applications, ceiling));
                 context.registerBean(PageReader.class, () -> PageText::of);
                 Retrieval retrieval = new IndexRetrieval(database, applications, endUsers, new PgSearch(database),
@@ -233,7 +238,8 @@ class ApiRole {
                 Messages messages = new DatabaseMessages(database, signals);
                 context.registerBean(EventSignals.class, () -> signals);
                 context.registerBean(Messages.class, () -> messages);
-                context.registerBean(GeneratingAnswers.class, () -> new GeneratingAnswers(messages, conversations, retrieval, gateway));
+                context.registerBean(GeneratingAnswers.class, () -> new GeneratingAnswers(
+                        messages, conversations, assistants, retrieval, gateway));
                 // Once the answers left after the drain are stopped, the database waits no longer than it must, so that
                 // writes that hang end and what their models used is metered before the instance goes (point 106).
                 context.registerBean(AnswersShutdown.class, () -> new AnswersShutdown(

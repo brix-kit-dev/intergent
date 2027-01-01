@@ -327,7 +327,7 @@ class ApiRoleTest {
         String tenant = provisioning.createTenant("jp1", null);
         Owner caller = new Owner("key_unused", tenant, provisioning.createApplication(tenant, "test", "internal"));
         String conversation = new DatabaseConversations(pool)
-                .start(caller, new DatabaseEndUsers(pool).resolve(caller, "user-1"), null).conversationId();
+                .start(caller, new DatabaseEndUsers(pool).resolve(caller, "user-1"), "default", null).conversationId();
         ConfigurableApplicationContext second =
                 ApiRole.start("--server.port=0", address(), password(TestDatabase.APP_PASSWORD), TestApi.SESSION_KEY_SETTING, TestApi.REGION_SETTING, TestApi.ANTHROPIC_ADDRESS_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING, TestApi.BUDGET_SETTING);
         try (Connection migration = TestDatabase.admin(DATABASE)) {
@@ -1976,11 +1976,76 @@ class ApiRoleTest {
 
     /** What the model gets with a question about the opening hours in a new conversation. */
     private static String shownToTheModel(String credential, String conversation, String more) throws Exception {
-        String id = JSON.readValue(startConversation(credential, UUID.randomUUID().toString(), conversation).body(), Conversation.class).getId();
-        HttpResponse<String> answered = sendMessage(credential, UUID.randomUUID().toString(), id,
-                "{\"text\":\"[fake echo=turns] opening hours\"" + more + "}");
+        HttpResponse<String> started = startConversation(credential, UUID.randomUUID().toString(), conversation);
+        assertThat(started.statusCode()).as(started.body()).isEqualTo(201);
+        HttpResponse<String> answered = askForHours(credential, JSON.readValue(started.body(), Conversation.class).getId(), more);
         assertThat(answered.statusCode()).as(answered.body()).isEqualTo(200);
         return JSON.readValue(answered.body(), Message.class).getText();
+    }
+
+    /** The fake model answers with what it was given. */
+    private static HttpResponse<String> askForHours(String credential, String conversationId, String more) throws Exception {
+        return sendMessage(credential, UUID.randomUUID().toString(), conversationId, "{\"text\":\"[fake echo=turns] opening hours\"" + more + "}");
+    }
+
+    /**
+     * Point 164, ADR-0007 rule 9, on the real api beside a worker: one application has an assistant for its customers and one for
+     * its staff, which draws on what is for staff too. Each of them is told only what they may see, and who leaves a group is told
+     * no more from the next question on.
+     */
+    @Test
+    void anApplicationHasAnAssistantForItsCustomersAndOneForItsStaff() throws Exception {
+        Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
+        String tenant = provisioning.createTenant("jp1", null);
+        String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "public")).key();
+        assertThat(modelKeys("PUT", "/v1/knowledge-bases/office", key, "{\"name\":\"Office\"}").statusCode()).isEqualTo(201);
+        for (List<String> document : List.of(List.of("default", "shop", "public"), List.of("office", "canteen", "group:staff"),
+                List.of("office", "payroll", "group:hr"), List.of("office", "draft", "group:staff"))) {
+            assertThat(modelKeys("PUT", "/v1/knowledge-bases/" + document.get(0) + "/documents/" + document.get(1), key,
+                    "{\"title\":\"Hours\",\"content\":\"Opening hours of the %1$s.\",\"acl\":[\"%2$s\"],\"attributes\":{\"is\":\"%1$s\"}}"
+                            .formatted(document.get(1), document.get(2))).statusCode()).isEqualTo(202);
+        }
+        try (ConfigurableApplicationContext worker = WorkerRole.start("--role=worker", address(), password(TestDatabase.APP_PASSWORD),
+                TestApi.REGION_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.BUDGET_SETTING)) {
+            await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE,
+                    "SELECT count(*) FROM engine.knowledge_vectors WHERE tenant_id = '" + tenant + "'")).containsExactly("4"));
+        }
+        String verified = "{\"external_user_id\":\"%s\",\"identity_level\":\"verified\",\"groups\":[%s]}";
+        String jane = sessionToken(key, verified.formatted("jane", "\"staff\",\"hr\""));
+        String john = sessionToken(key, verified.formatted("john", "\"staff\""));
+        String customer = sessionToken(key, "{\"external_user_id\":\"u1\"}");
+        assertThat(shownToTheModel(jane, "{}")).as("no answer draws on a knowledge base until an assistant does")
+                .contains("hours of the shop.").doesNotContain("canteen", "payroll");
+
+        HttpResponse<String> made = modelKeys("PUT", "/v1/assistants/staff", key,
+                "{\"knowledge_bases\":[\"default\",\"office\"],\"acl\":[\"group:staff\"],"
+                        + "\"filter\":{\"type\":\"ne\",\"key\":\"is\",\"value\":\"draft\"}}");
+
+        assertThat(made.statusCode()).as(made.body()).isEqualTo(201);
+        assertThat(modelKeys("GET", "/v1/assistants", key, null).body()).contains("\"assistant_id\":\"default\"", "\"assistant_id\":\"staff\"");
+        String staff = "{\"assistant\":\"staff\"}";
+        assertThat(shownToTheModel(jane, staff)).contains("hours of the shop.", "hours of the canteen.", "hours of the payroll.");
+        assertThat(shownToTheModel(john, staff)).contains("hours of the shop.", "hours of the canteen.").doesNotContain("payroll", "draft");
+        assertThat(shownToTheModel(key, "{\"external_user_id\":\"jane\",\"assistant\":\"staff\",\"groups\":[\"staff\"]}",
+                ",\"groups\":[\"staff\",\"hr\"]")).as("through the host's server").contains("hours of the payroll.");
+        HttpResponse<String> closed = startConversation(customer, UUID.randomUUID().toString(), staff);
+        HttpResponse<String> unknown = startConversation(customer, UUID.randomUUID().toString(), staff.replace("staff", "stuff"));
+        assertThat(closed.statusCode()).isEqualTo(404);
+        assertThat(closed.body().replace("staff", "stuff")).isEqualTo(unknown.body());
+        assertThat(shownToTheModel(customer, "{}")).contains("hours of the shop.").doesNotContain("canteen", "payroll");
+
+        String id = JSON.readValue(startConversation(jane, UUID.randomUUID().toString(), staff).body(), Conversation.class).getId();
+        assertThat(askForHours(jane, id, "").body()).contains("hours of the payroll.");
+        String moved = sessionToken(key, verified.formatted("jane", "\"staff\""));
+        assertThat(shownToTheModel(moved, staff)).as("once she opens the page after she has left the group")
+                .contains("hours of the canteen.").doesNotContain("payroll");
+        String left = sessionToken(key, verified.formatted("jane", ""));
+        assertThat(askForHours(left, id, "").statusCode()).as("no staff any more").isEqualTo(404);
+        assertThat(readConversation(left, id).body()).contains("\"assistant\":\"staff\"");
+        assertThat(modelKeys("DELETE", "/v1/knowledge-bases/office", key, null).body()).contains("\"knowledge_base_in_use\"");
+        assertThat(modelKeys("DELETE", "/v1/assistants/staff", key, null).statusCode()).isEqualTo(204);
+        assertThat(askForHours(jane, id, "").statusCode()).as("nobody answers in it now").isEqualTo(404);
+        assertThat(modelKeys("DELETE", "/v1/knowledge-bases/office", key, null).statusCode()).isEqualTo(204);
     }
 
     /**

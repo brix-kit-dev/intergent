@@ -12,8 +12,10 @@ import aie.http.SentRoom;
 import aie.http.api.model.MessageList;
 import aie.http.api.model.Problem;
 import aie.modules.conversation.api.Answers;
+import aie.modules.conversation.api.Assistants;
 import aie.modules.conversation.api.Messages;
 import aie.modules.knowledge.api.Documents;
+import aie.modules.knowledge.api.Filter;
 import aie.modules.knowledge.api.Retrieval;
 import java.io.IOException;
 import java.net.InetAddress;
@@ -78,6 +80,7 @@ class UnreadMessagesTest {
     private static final String PAGE = "https://shop.example.com";
     private static final String DOCUMENTS = "/v1/knowledge-bases/default/documents";
     private static final String FAQ = DOCUMENTS + "/faq";
+    private static final String STAFF = "/v1/assistants/staff";
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final TestApi.StandInConversations CONVERSATIONS = new TestApi.StandInConversations();
     private static final TestApi.StandInAnswers ANSWERS = new TestApi.StandInAnswers();
@@ -139,7 +142,7 @@ class UnreadMessagesTest {
 
     private static Reader reader(String of, List<String> headers) {
         Owner owner = new Owner("key_" + of, "ten_" + of, "app_" + of);
-        String conversation = CONVERSATIONS.start(owner, "eu_101", null).conversationId();
+        String conversation = CONVERSATIONS.start(owner, "eu_101", "default", null).conversationId();
         String history = "/v1/conversations/" + conversation + "/messages";
         return new Reader(owner.tenantId(), headers, history, history + "/" + asked(owner, conversation, LONG),
                 history + "/" + asked(owner, conversation, "Hi"));
@@ -220,7 +223,7 @@ class UnreadMessagesTest {
     void pagesOfShortMessagesTakeRoomToo() throws Exception {
         Reader visitor = visitor("a");
         Owner owner = new Owner("key_a", "ten_a", "app_a");
-        String conversation = CONVERSATIONS.start(owner, "eu_101", null).conversationId();
+        String conversation = CONVERSATIONS.start(owner, "eu_101", "default", null).conversationId();
         // Control characters are short in memory and long in JSON, so that the page does not fit into the connection's buffers.
         String brief = "\u0001".repeat(20);
         for (int i = 0; i < 50; i++) {
@@ -280,14 +283,15 @@ class UnreadMessagesTest {
     /**
      * Point 160: the groups of a user may take more than any question, so they take room as well, whether a server names them
      * or a browser's session has them. Without room, the request is refused before anything is asked or kept. And so does the
-     * filter of a search, and what is said of a document beside its text (point 162), read alone or on a page (point 163).
+     * filter of a search, and what is said of a document beside its text (point 162), read alone or on a page (point 163),
+     * and what an assistant is set to (point 164).
      */
     @Test
     void whatComesWithAQuestionOrATextTakesRoomToo() throws Exception {
         List<String> groups = IntStream.range(0, 200).mapToObj(number -> String.format("%0255d", number)).toList();
         Owner owner = new Owner("key_a", "ten_a", "app_a");
         String user = context.getBean(EndUsers.class).resolve(owner, "user-1");
-        String questions = "/v1/conversations/" + CONVERSATIONS.start(owner, user, null).conversationId() + "/messages";
+        String questions = "/v1/conversations/" + CONVERSATIONS.start(owner, user, "default", null).conversationId() + "/messages";
         TestApi.SESSION_GROUPS.keep(owner, "ses_160", groups, Instant.now().plusSeconds(60));
         List<String> browser = List.of("Authorization", "Bearer " + TestApi.SESSION_TOKENS.issue(new SessionTokens.Session("ten_a", "app_a",
                 user, SessionTokens.IdentityLevel.VERIFIED, List.of(), Map.of(), null, "ses_160")).token());
@@ -306,7 +310,8 @@ class UnreadMessagesTest {
         TestApi.DOCUMENTS.calls.clear();
         Map<String, String> bodies = Map.of(questions, "{\"text\":\"Hi\",\"groups\":%s}",
                 "/v1/retrieve", "{\"query\":\"Hi\",\"external_user_id\":\"user-1\",\"groups\":%s}",
-                "/v1/sessions", "{\"external_user_id\":\"user-1\",\"identity_level\":\"verified\",\"groups\":%s}");
+                "/v1/sessions", "{\"external_user_id\":\"user-1\",\"identity_level\":\"verified\",\"groups\":%s}",
+                "/v1/conversations", "{\"external_user_id\":\"user-1\",\"groups\":%s}");
 
         for (Map.Entry<String, String> body : bodies.entrySet()) {
             assertBusy(post(server.headers(), body.getKey(), body.getValue().formatted(JSON.writeValueAsString(groups))));
@@ -331,6 +336,15 @@ class UnreadMessagesTest {
                 Map.of("note", "n".repeat(4 * KIB))));
         assertBusy(get(server, FAQ));
         assertBusy(get(server, DOCUMENTS));
+        String assistant = "{\"knowledge_bases\":[\"default\"],\"acl\":[\"public\"],\"filter\":{\"type\":\"in\",\"key\":\"region\",\"value\":%s}}";
+        TestApi.ASSISTANTS.reset();
+        assertBusy(send(server.headers(), "PUT", STAFF, assistant.formatted(JSON.writeValueAsString(values))));
+        assertThat(TestApi.ASSISTANTS.calls).isEmpty();
+        TestApi.ASSISTANTS.put(owner, "staff", new Assistants.Settings(List.of("default"),
+                new Filter.Compared(Filter.Comparison.IN, "region", List.copyOf(values)), List.of("public")));
+        assertBusy(get(server, STAFF));
+        assertBusy(get(server, "/v1/assistants"));
+        TestApi.ASSISTANTS.reset();
 
         for (Map.Entry<String, String> body : bodies.entrySet()) {
             assertThat(post(server.headers(), body.getKey(), body.getValue().formatted("[\"staff\"]")).statusCode()).as(body.getKey())
@@ -340,6 +354,9 @@ class UnreadMessagesTest {
         assertThat(send(server.headers(), "PUT", FAQ, "{" + text + "\"acl\":[\"public\"]}").statusCode()).isBetween(200, 202);
         assertThat(send(server.headers(), "PATCH", FAQ, "{\"acl\":[\"group:staff\"]}").statusCode()).isEqualTo(200);
         assertThat(get(server, DOCUMENTS).statusCode()).isEqualTo(200);
+        assertThat(send(server.headers(), "PUT", STAFF, assistant.formatted("[\"jp\"]")).statusCode()).isEqualTo(201);
+        assertThat(get(server, STAFF).statusCode()).isEqualTo(200);
+        assertThat(get(server, "/v1/assistants").statusCode()).isEqualTo(200);
     }
 
     private static HttpResponse<String> post(List<String> headers, String path, String body) throws Exception {

@@ -438,7 +438,7 @@ class MessageControllerTest {
 
     /** A conversation of a browser's end user, in the stand-in the controller looks it up in. */
     private static String conversationOf(String endUserId) {
-        return CONVERSATIONS.start(TestApi.OWNER, endUserId, null).conversationId();
+        return CONVERSATIONS.start(TestApi.OWNER, endUserId, "default", null).conversationId();
     }
 
     /** A browser speaks in its own end user's conversation (M2-12-3), and the answer comes back as for a key. */
@@ -491,6 +491,19 @@ class MessageControllerTest {
         problem(other, 404, "not_found");
         assertThat(other.body()).isEqualTo(unknown.body());
         assertThat(ANSWERS.calls).isEmpty();
+    }
+
+    /** Point 164, ADR-0007 rule 9: whether the user may still use the assistant is asked with each question. */
+    @ParameterizedTest
+    @ValueSource(strings = {"application/json", "text/event-stream"})
+    void aQuestionToAnAssistantThatIsNotForTheUserAnyMoreIsRefused(String accept) throws Exception {
+        ANSWERS.outcome = Outcome.CLOSED;
+
+        HttpResponse<String> response = send("{\"text\":\"Hi\"}", "Accept", accept);
+
+        assertThat(response.statusCode()).isEqualTo(404);
+        assertThat(JSON.readValue(response.body(), Problem.class)).returns("not_found", Problem::getCode)
+                .returns("There is no assistant staff, or it is not for this user", Problem::getDetail);
     }
 
     /** Point 160, ADR-0007 rule 3: a server says with each question in which groups the user is, for a user it has checked. */

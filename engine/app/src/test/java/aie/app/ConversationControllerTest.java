@@ -2,19 +2,21 @@ package aie.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import aie.core.tenancy.api.SessionTokens;
 import aie.core.tenancy.api.SessionTokens.IdentityLevel;
+import aie.core.tenancy.api.SessionTokens;
 import aie.http.api.ConversationsApi;
 import aie.http.api.model.Conversation;
 import aie.http.api.model.Problem;
+import aie.modules.conversation.api.Assistants;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.lang.reflect.Parameter;
 import java.net.URI;
 import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
 import java.net.http.HttpRequest.BodyPublishers;
+import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -63,6 +65,14 @@ class ConversationControllerTest {
     void forgetCalls() {
         END_USERS.calls.clear();
         CONVERSATIONS.calls.clear();
+        TestApi.ASSISTANTS.reset();
+        TestApi.SESSION_GROUPS.kept.clear();
+    }
+
+    /** Sets an assistant of {@link TestApi#OWNER}'s application, for those of this acl. */
+    private static void assistant(String id, String... acl) {
+        TestApi.ASSISTANTS.put(TestApi.OWNER, id, new Assistants.Settings(List.of("default"), null, List.of(acl)));
+        TestApi.ASSISTANTS.calls.clear();
     }
 
     private static HttpRequest.Builder request(String path) {
@@ -167,6 +177,68 @@ class ConversationControllerTest {
 
         assertThat(second.getId()).isNotEqualTo(first.getId());
         assertThat(second.getEndUserId()).isEqualTo(first.getEndUserId());
+    }
+
+    /** Point 164, ADR-0007 rule 9: who answers is chosen at the start, and default when the host names none. */
+    @Test
+    void aConversationIsWithTheAssistantThatTheHostNames() throws Exception {
+        assistant("staff", "group:営業");
+
+        HttpResponse<String> named = start("{\"external_user_id\":\"u1\",\"assistant\":\"staff\",\"groups\":[\"hr\",\"営業\",\"hr\"]}");
+        HttpResponse<String> none = start("{\"external_user_id\":\"u1\",\"assistant\":null,\"groups\":null}");
+
+        assertThat(started(named).getAssistant()).isEqualTo("staff");
+        assertThat(read(started(named).getId()).body()).contains("\"assistant\":\"staff\"");
+        assertThat(started(none).getAssistant()).isEqualTo("default");
+        String user = started(named).getEndUserId();
+        assertThat(CONVERSATIONS.calls).contains("ten_test/app_test starts for " + user + " in null with staff",
+                "ten_test/app_test starts for " + user + " in null");
+        assertThat(TestApi.ASSISTANTS.calls).containsExactly("open ten_test/app_test staff for " + user + " in [hr, 営業]",
+                "open ten_test/app_test default for " + user);
+    }
+
+    /** Both read alike, so that no one learns of an assistant that is not for them. */
+    @Test
+    void anAssistantThatIsNotForTheUserReadsAsOneThatIsNotThere() throws Exception {
+        assistant("staff", "group:hr");
+        String detail = "There is no assistant %s, or it is not for this user";
+        for (String id : List.of("staff", "stuff")) {
+            HttpResponse<String> response = start("{\"external_user_id\":\"u1\",\"assistant\":\"" + id + "\",\"groups\":[\"sales\"]}");
+
+            assertProblem(response, 404, "not_found");
+            assertThat(JSON.readValue(response.body(), Problem.class).getDetail()).isEqualTo(detail.formatted(id));
+        }
+        assistant("default", "group:hr");
+        assertProblem(start("{\"external_user_id\":\"u1\"}"), 404, "not_found");
+        assertThat(CONVERSATIONS.calls).as("nothing is started").isEmpty();
+    }
+
+    /** A browser may name the assistant, but what it says of its groups counts for nothing. */
+    @Test
+    void aTokensGroupsAreThoseThatTheHostGaveIt() throws Exception {
+        assistant("staff", "group:hr");
+        SessionTokens.Session session = new SessionTokens.Session(TestApi.OWNER.tenantId(), TestApi.OWNER.applicationId(), "eu_browser1",
+                IdentityLevel.VERIFIED, List.of(), Map.of(), null, "ses_hr");
+        String token = TestApi.SESSION_TOKENS.issue(session).token();
+        for (String groups : List.of("[\"hr\"]", "[]")) {
+            assertRefused(startWithToken(token, "{\"assistant\":\"staff\",\"groups\":" + groups + "}"),
+                    "A session token has the groups that the host gave it, so leave groups out");
+        }
+        assertProblem(startWithToken(token, "{\"assistant\":\"staff\"}"), 404, "not_found");
+        assertProblem(startWithToken(TestApi.sessionToken("eu_browser1"), "{\"assistant\":\"staff\"}"), 404, "not_found");
+
+        TestApi.SESSION_GROUPS.keep(TestApi.OWNER, "ses_hr", List.of("hr"), Instant.now().plusSeconds(60));
+
+        assertThat(started(startWithToken(token, "{\"assistant\":\"staff\"}")).getAssistant()).isEqualTo("staff");
+    }
+
+    @Test
+    void anAssistantsIdAndTheGroupsFollowTheirRules() throws Exception {
+        for (String id : List.of("", "a/b", "..", "x".repeat(201))) {
+            assertRefused(start(body(Map.of("external_user_id", "u1", "assistant", id))),
+                    "assistant must be 1 to 200 letters, digits or . _ : -, and neither . nor ..");
+        }
+        assertRefused(start("{\"external_user_id\":\"u1\",\"groups\":[\"\"]}"), "each group must have 1 to 255 characters");
     }
 
     /** A server key names no user. The contract leaves the field optional, because a browser token names its own. */

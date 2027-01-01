@@ -109,7 +109,7 @@ class CancelRequestsTest {
     }
 
     private static String newConversation(Owner caller) {
-        return conversations.start(caller, endUsers.resolve(caller, "user-1"), null).conversationId();
+        return conversations.start(caller, endUsers.resolve(caller, "user-1"), "default", null).conversationId();
     }
 
     /** The messages on a database that is busy for whoever waits only a moment, and free for work under way (point 82). */

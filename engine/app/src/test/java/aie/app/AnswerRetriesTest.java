@@ -181,7 +181,7 @@ class AnswerRetriesTest {
 
     /** The messages path of a new conversation of this browser end user. */
     private static String messagesOf(String endUserId) {
-        return "/v1/conversations/" + CONVERSATIONS.start(TestApi.OWNER, endUserId, null).conversationId() + "/messages";
+        return "/v1/conversations/" + CONVERSATIONS.start(TestApi.OWNER, endUserId, "default", null).conversationId() + "/messages";
     }
 
     /**

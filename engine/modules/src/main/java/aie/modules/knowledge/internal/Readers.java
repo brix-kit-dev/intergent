@@ -1,7 +1,7 @@
 package aie.modules.knowledge.internal;
 
+import aie.core.tenancy.api.Acl;
 import aie.core.trust.api.DataClass;
-import aie.modules.knowledge.api.Documents;
 import aie.ports.Row;
 import aie.ports.Tx;
 import java.util.ArrayList;
@@ -116,7 +116,7 @@ final class Readers {
 
     /** Whether everyone whom the first list lets in is let in by the second too. */
     private static boolean isWithin(Set<String> first, Set<String> second) {
-        return second.contains(Documents.PUBLIC) || second.containsAll(first);
+        return second.contains(Acl.PUBLIC) || second.containsAll(first);
     }
 
     private static List<Set<String>> lists(List<Entry> entries) {

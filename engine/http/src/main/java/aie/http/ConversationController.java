@@ -18,6 +18,7 @@ import aie.http.api.model.Message;
 import aie.http.api.model.MessageList;
 import aie.http.api.model.Usage;
 import aie.modules.conversation.api.Answers;
+import aie.modules.conversation.api.Assistants;
 import aie.modules.conversation.api.Conversations;
 import aie.modules.conversation.api.EventSignals;
 import aie.modules.conversation.api.Messages;
@@ -105,6 +106,7 @@ class ConversationController implements ConversationsApi, StreamsApi {
     private final SessionGroups sessionGroups;
     private final Applications applications;
     private final Conversations conversations;
+    private final Assistants assistants;
     private final Answers answers;
     private final Messages messages;
     private final Duration wait;
@@ -121,12 +123,13 @@ class ConversationController implements ConversationsApi, StreamsApi {
      * role's messages ring. The slots for streams are as many as the role's limit, or 256 when none is registered.
      */
     ConversationController(EndUsers endUsers, SessionGroups sessionGroups, Applications applications, Conversations conversations,
-            Answers answers, Messages messages, EventSignals signals, ObjectProvider<AnswerWait> wait,
+            Assistants assistants, Answers answers, Messages messages, EventSignals signals, ObjectProvider<AnswerWait> wait,
             ObjectProvider<StreamLimit> streamLimit, SentMessagesFilter sent, TaskGate gate, HttpServletRequest request) {
         this.endUsers = endUsers;
         this.sessionGroups = sessionGroups;
         this.applications = applications;
         this.conversations = conversations;
+        this.assistants = assistants;
         this.answers = answers;
         this.messages = messages;
         this.wait = wait.getIfAvailable(() -> AnswerWait.CONTRACT).limit();
@@ -140,10 +143,11 @@ class ConversationController implements ConversationsApi, StreamsApi {
     /**
      * A conversation for an end user of the caller's application. A server key names no user, so external_user_id is
      * required, and the end user is made the first time the ID is seen; it is the one whom the host has checked
-     * (ADR-0005). For On-Behalf-Of, the caller is already the lower tenant's application. A browser's session token names its own end user, so it may not send external_user_id, and
-     * its language is the conversation's when the body gives none (M2-12-2). The body is checked before anything is
-     * made. Finding the end user and starting the conversation are two transactions, one per module (A-4). An end user
-     * left behind by a failed start does no harm, because the same ID finds it again.
+     * (ADR-0005). For On-Behalf-Of, the caller is already the lower tenant's application. A browser's session token names its
+     * own end user and has their groups, so it may send neither, and its language is the conversation's when the body gives
+     * none (M2-12-2). The body is checked before anything is made. Finding the end user, asking whether the assistant is for
+     * them and starting the conversation are transactions of their own, as none spans two modules (A-4). An end user left
+     * behind by a start that failed does no harm, because the same ID finds it again.
      */
     @Override
     public ResponseEntity<Conversation> createConversation(CreateConversationRequest body, @Nullable String idempotencyKey,
@@ -153,12 +157,21 @@ class ConversationController implements ConversationsApi, StreamsApi {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "A session token names its own end user, so leave external_user_id out");
         }
+        requireNoGroups(browser, body.getGroups());
         String externalId = browser == null ? externalId(body.getExternalUserId()) : null;
+        List<String> named = SessionRequests.groups(body.getGroups());
+        String assistant = body.getAssistant() == null ? Assistants.DEFAULT : HostIds.inBody("assistant", body.getAssistant());
         String locale = SessionRequests.locale(body.getLocale());
+        sent.hold(request, "", named);
         Owner caller = caller();
-        Conversations.Conversation started = browser == null
-                ? conversations.start(caller, endUsers.resolve(caller, externalId), locale)
-                : conversations.start(caller, browser.endUserId(), locale == null ? browser.locale() : locale);
+        String endUserId = browser == null ? endUsers.resolve(caller, externalId) : browser.endUserId();
+        List<String> groups = browser == null ? named : groups(caller, browser);
+        sent.hold(request, "", groups);
+        if (assistants.open(caller, assistant, endUserId, groups).isEmpty()) {
+            throw noAssistant(assistant);
+        }
+        Conversations.Conversation started = conversations.start(caller, endUserId, assistant,
+                locale == null && browser != null ? browser.locale() : locale);
         return ResponseEntity.status(HttpStatus.CREATED).body(answer(started));
     }
 
@@ -212,10 +225,7 @@ class ConversationController implements ConversationsApi, StreamsApi {
         String conversation = conversationId(conversationId);
         String text = messageText(body.getText());
         SessionRequests.locale(body.getLocale());
-        if (browser() != null && body.getGroups() != null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "A session token has the groups that the host gave it, so leave groups out");
-        }
+        requireNoGroups(browser(), body.getGroups());
         List<String> named = SessionRequests.groups(body.getGroups());
         sent.hold(request, text, named);
         Owner caller = caller();
@@ -257,7 +267,7 @@ class ConversationController implements ConversationsApi, StreamsApi {
     private List<String> groups(Owner caller, String conversationId, List<String> named) {
         SessionTokens.Session browser = browser();
         if (browser != null) {
-            return browser.sessionId() == null ? List.of() : sessionGroups.of(caller, browser.sessionId());
+            return groups(caller, browser);
         }
         if (!named.isEmpty() && conversations.find(caller, conversationId)
                 .filter(conversation -> endUsers.externalId(caller, conversation.endUserId()).isEmpty()).isPresent()) {
@@ -265,6 +275,23 @@ class ConversationController implements ConversationsApi, StreamsApi {
                     "groups needs a conversation of a user whom the host has verified, and this one is of another");
         }
         return named;
+    }
+
+    private List<String> groups(Owner caller, SessionTokens.Session browser) {
+        return browser.sessionId() == null ? List.of() : sessionGroups.of(caller, browser.sessionId());
+    }
+
+    private static void requireNoGroups(SessionTokens.@Nullable Session browser, @Nullable List<String> named) {
+        if (browser != null && named != null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "A session token has the groups that the host gave it, so leave groups out");
+        }
+    }
+
+    /** It does not tell which of the two it is, so that no one learns of an assistant that is not for them. */
+    private static ResponseStatusException noAssistant(String assistant) {
+        return new ResponseStatusException(HttpStatus.NOT_FOUND,
+                "There is no assistant " + assistant + ", or it is not for this user");
     }
 
     /**
@@ -277,6 +304,7 @@ class ConversationController implements ConversationsApi, StreamsApi {
             case Answers.Start.AlreadyAsked before -> null;
             case Answers.Start.Busy busy -> throw full();
             case Answers.Start.NotFound missing -> throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            case Answers.Start.NoAssistant closed -> throw noAssistant(closed.externalId());
             case Answers.Start.NoEligibleModel refused -> throw new NoEligibleModel(refused);
             case Answers.Start.InputBlocked blocked -> throw new InputBlocked(blocked);
             case Answers.Start.BudgetExceeded spent -> throw new BudgetExceeded();
@@ -961,7 +989,7 @@ class ConversationController implements ConversationsApi, StreamsApi {
     }
 
     private static Conversation answer(Conversations.Conversation conversation) {
-        return new Conversation(conversation.conversationId(), conversation.endUserId(),
+        return new Conversation(conversation.conversationId(), conversation.endUserId(), conversation.assistant(),
                         conversation.createdAt().atOffset(ZoneOffset.UTC))
                 .locale(conversation.locale());
     }

@@ -3,11 +3,11 @@ package aie.modules.knowledge.internal;
 import aie.core.LogContext;
 import aie.core.gateway.api.Embeddings;
 import aie.core.gateway.api.Gateway;
+import aie.core.tenancy.api.Acl;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.Applications;
 import aie.core.tenancy.api.EndUsers;
 import aie.core.trust.api.DataClass;
-import aie.modules.knowledge.api.Documents;
 import aie.modules.knowledge.api.Filter;
 import aie.modules.knowledge.api.KnowledgeBases;
 import aie.modules.knowledge.api.Retrieval;
@@ -15,8 +15,8 @@ import aie.ports.DatabaseException;
 import aie.ports.DatabasePort;
 import aie.ports.DocumentFilter;
 import aie.ports.Row;
-import aie.ports.SearchPort;
 import aie.ports.SearchPort.Hit;
+import aie.ports.SearchPort;
 import aie.ports.SearchScope;
 import aie.ports.VectorStorePort;
 import java.time.Duration;
@@ -129,20 +129,20 @@ public final class IndexRetrieval implements Retrieval {
     @Override
     public Result find(Owner caller, List<String> knowledgeBases, String externalUserId, List<String> groups, Filter filter,
             String question, int limit) {
-        List<String> readers = readers(Optional.ofNullable(externalUserId), groups);
+        List<String> readers = Acl.entriesFor(Optional.ofNullable(externalUserId), groups);
         List<Base> there = bases(caller, knowledgeBases, readers);
         // An application has the default one from the start, even while it has no row.
         Optional<String> missing = knowledgeBases.stream().filter(named -> !named.equals(KnowledgeBases.DEFAULT)
                 && there.stream().noneMatch(base -> base.externalId().equals(named))).findFirst();
         return missing.isPresent() ? new Result.NoKnowledgeBase(missing.get())
-                : new Result.Found(find(caller, there, readers, filter == null ? null : filter(filter), question, "", null, null, limit));
+                : new Result.Found(find(caller, there, readers, filter, question, "", null, null, limit));
     }
 
     @Override
-    public List<Passage> find(Owner caller, List<String> knowledgeBases, String endUserId, List<String> groups, Gateway.Checked question,
-            String before, DataClass dataClass, int limit) {
-        List<String> readers = readers(endUsers.externalId(caller, endUserId), groups);
-        return find(caller, bases(caller, knowledgeBases, readers), readers, null, question.text(), before, question, dataClass, limit)
+    public List<Passage> find(Owner caller, List<String> knowledgeBases, String endUserId, List<String> groups, Filter filter,
+            Gateway.Checked question, String before, DataClass dataClass, int limit) {
+        List<String> readers = Acl.entriesFor(endUsers.externalId(caller, endUserId), groups);
+        return find(caller, bases(caller, knowledgeBases, readers), readers, filter, question.text(), before, question, dataClass, limit)
                 .stream().map(IndexRetrieval::withoutAttributes).toList();
     }
 
@@ -151,26 +151,11 @@ public final class IndexRetrieval implements Retrieval {
                 passage.version(), passage.text(), passage.dataClass());
     }
 
-    /**
-     * The entries of an acl that let someone in: that for everyone, their own, and those of their groups.
-     *
-     * @param externalUserId the host's ID of them, or empty for one whom the host has not checked. That one is in no group
-     *     either, whatever anybody says
-     */
-    private static List<String> readers(Optional<String> externalUserId, List<String> groups) {
-        List<String> readers = new ArrayList<>(List.of(Documents.PUBLIC));
-        externalUserId.ifPresent(id -> {
-            readers.add(Documents.USER + id);
-            groups.forEach(group -> readers.add(Documents.GROUP + group));
-        });
-        return readers;
-    }
-
     /** As the indexes take it. */
-    private static DocumentFilter filter(Filter filter) {
+    private static DocumentFilter fitting(Filter filter) {
         return switch (filter) {
-            case Filter.All all -> new DocumentFilter.All(all.filters().stream().map(IndexRetrieval::filter).toList());
-            case Filter.Any any -> new DocumentFilter.Any(any.filters().stream().map(IndexRetrieval::filter).toList());
+            case Filter.All all -> new DocumentFilter.All(all.filters().stream().map(IndexRetrieval::fitting).toList());
+            case Filter.Any any -> new DocumentFilter.Any(any.filters().stream().map(IndexRetrieval::fitting).toList());
             case Filter.Compared compared -> switch (compared.comparison()) {
                 case EQ, IN -> new DocumentFilter.In(compared.attribute(), compared.values());
                 case NE, NIN -> new DocumentFilter.NotIn(compared.attribute(), compared.values());
@@ -196,8 +181,8 @@ public final class IndexRetrieval implements Retrieval {
      * @param checked the gateway's receipt for the question, or null for one that nobody has checked
      * @param asked the class of the question, or null for the application's default
      */
-    private List<Passage> find(Owner caller, List<Base> bases, List<String> readers, DocumentFilter filter, String text,
-            String before, Gateway.Checked checked, DataClass asked, int limit) {
+    private List<Passage> find(Owner caller, List<Base> bases, List<String> readers, Filter filter, String text, String before,
+            Gateway.Checked checked, DataClass asked, int limit) {
         // Many have nothing to see, as in an application without documents, and their questions need no model.
         if (bases.stream().noneMatch(Base::hasAny)) {
             return List.of();
@@ -207,11 +192,12 @@ public final class IndexRetrieval implements Retrieval {
         Embeddings.Question question = new Embeddings.Question(caller.tenantId(), caller.applicationId(), floor, text, before,
                 FOR_THE_VECTOR, checked);
         List<float[]> meanings = embeddings.map(made -> vectors(made, question)).orElse(List.of());
+        DocumentFilter fitting = filter == null ? null : fitting(filter);
         long start = System.nanoTime();
         List<Base> there = bases;
         for (int tries = 1; ; tries++) {
             List<String> searched = there.stream().filter(Base::hasAny).map(Base::id).toList();
-            SearchScope scope = new SearchScope(caller.applicationId(), searched, readers, dataClasses, filter);
+            SearchScope scope = new SearchScope(caller.applicationId(), searched, readers, dataClasses, fitting);
             List<List<Hit>> byWords = question.texts().stream().map(words -> index.find(caller.tenantId(),
                     new SearchPort.Question(scope, words, Math.max(limit, CANDIDATES)))).toList();
             List<List<Hit>> byMeaning = List.of();

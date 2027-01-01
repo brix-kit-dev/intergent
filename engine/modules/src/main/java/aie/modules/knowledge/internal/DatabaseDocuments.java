@@ -2,6 +2,7 @@ package aie.modules.knowledge.internal;
 
 import aie.core.Ids;
 import aie.core.jobs.api.Jobs;
+import aie.core.tenancy.api.Acl;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.Applications;
 import aie.core.trust.api.DataClass;
@@ -222,8 +223,8 @@ public final class DatabaseDocuments implements Documents {
     }
 
     private static void requireAcl(List<String> acl) {
-        if (acl.isEmpty() || acl.size() > MAX_READERS || !acl.stream().allMatch(reader -> READER.matcher(reader).matches())) {
-            throw new IllegalArgumentException("A document needs an acl of 1 to " + MAX_READERS + " entries, each " + READER);
+        if (!Acl.isOne(acl)) {
+            throw new IllegalArgumentException("A document needs an acl of 1 to " + Acl.MAX_ENTRIES + " entries, each " + Acl.ENTRY);
         }
     }
 

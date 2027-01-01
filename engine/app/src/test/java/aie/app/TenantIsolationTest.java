@@ -87,6 +87,10 @@ class TenantIsolationTest {
                     """, """
                     UPDATE tenancy_model_choices SET models = '{anthropic/other}', chosen_at = now() WHERE models = '{anthropic/claude}'
                     """),
+            new Sample("conversation_assistants", """
+                    INSERT INTO conversation_assistants (tenant_id, application_id, external_id, bases, filter, acl)
+                    VALUES ('{tenant}', 'app_{tenant}', 'default', '{default}', '{}', '{public}')
+                    """),
             new Sample("conversation_conversations", """
                     INSERT INTO conversation_conversations (conversation_id, tenant_id, application_id, end_user_id)
                     VALUES ('conv_{tenant}', '{tenant}', 'app_{tenant}', 'eu_{tenant}')

@@ -80,7 +80,7 @@ class ConversationRetentionTest {
     }
 
     private static String newConversation(Owner caller) {
-        return conversations.start(caller, new DatabaseEndUsers(database).resolve(caller, "user-1"), null).conversationId();
+        return conversations.start(caller, new DatabaseEndUsers(database).resolve(caller, "user-1"), "default", null).conversationId();
     }
 
     /** A question and its answer, both this long ago, and the ID of the answer. */

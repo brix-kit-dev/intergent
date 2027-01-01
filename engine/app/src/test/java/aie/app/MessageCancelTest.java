@@ -310,7 +310,7 @@ class MessageCancelTest {
 
     /** An answer still being written in a conversation of this browser end user: its conversation, then its ID. */
     private static String[] goingFor(String endUserId) {
-        String conversation = CONVERSATIONS.start(TestApi.OWNER, endUserId, null).conversationId();
+        String conversation = CONVERSATIONS.start(TestApi.OWNER, endUserId, "default", null).conversationId();
         ANSWERS.outcome = Outcome.NEVER_ENDS;
         return new String[] {conversation,
                 ((Answers.Start.Started) ANSWERS.ask(TestApi.OWNER, conversation, "Hi", DataClass.PUBLIC)).asked().answer().messageId()};

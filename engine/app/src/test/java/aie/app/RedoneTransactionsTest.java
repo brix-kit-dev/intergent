@@ -107,7 +107,7 @@ class RedoneTransactionsTest {
         String application = provisioning.createApplication(tenant, "test", "internal");
         caller = new Owner(provisioning.createKey(tenant, application).keyId(), tenant, application);
         conversation = new DatabaseConversations(database)
-                .start(caller, new DatabaseEndUsers(database).resolve(caller, "user-1"), null).conversationId();
+                .start(caller, new DatabaseEndUsers(database).resolve(caller, "user-1"), "default", null).conversationId();
         RUNG.clear();
     }
 

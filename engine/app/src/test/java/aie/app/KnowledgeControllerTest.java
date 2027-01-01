@@ -80,6 +80,7 @@ class KnowledgeControllerTest {
 
     @BeforeEach
     void startWithoutDocumentsAndJobs() {
+        TestApi.ASSISTANTS.reset();
         TestApi.KNOWLEDGE_BASES.reset();
         TestApi.DOCUMENTS.reset();
         TestApi.JOBS.reset();
@@ -620,6 +621,26 @@ class KnowledgeControllerTest {
                 .returns("default cannot be removed, as every application keeps it, but each of its documents can", Problem::getDetail);
         assertThat(TestApi.KNOWLEDGE_BASES.calls).containsExactly("put ten_test/app_test staff For staff", "remove ten_test/app_test staff",
                 "find ten_test/app_test staff", "remove ten_test/app_test staff");
+    }
+
+    /** Point 164: the host is told which assistants would lose it. One that is not there is not in use, whatever names it. */
+    @Test
+    void aKnowledgeBaseThatAssistantsAnswerFromStays() throws Exception {
+        String from = "{\"knowledge_bases\":[\"staff\",\"%s\"],\"acl\":[\"public\"]}";
+        send("PUT", "/v1/assistants/office", from.formatted("default"));
+        send("PUT", "/v1/assistants/it", from.formatted("default"));
+        assertThat(send("DELETE", STAFF, null).statusCode()).isEqualTo(404);
+        send("PUT", STAFF, "{\"name\":\"For staff\"}");
+
+        HttpResponse<String> kept = send("DELETE", STAFF, null);
+
+        assertThat(kept.statusCode()).isEqualTo(409);
+        assertThat(JSON.readValue(kept.body(), Problem.class)).returns("knowledge_base_in_use", Problem::getCode)
+                .returns("It was not removed, as these assistants answer from it: it, office", Problem::getDetail);
+        assertThat(send("GET", STAFF, null).statusCode()).isEqualTo(200);
+        send("DELETE", "/v1/assistants/it", null);
+        send("DELETE", "/v1/assistants/office", null);
+        assertThat(send("DELETE", STAFF, null).statusCode()).isEqualTo(204);
     }
 
     @Test

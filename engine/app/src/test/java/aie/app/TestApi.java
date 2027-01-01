@@ -11,20 +11,21 @@ import aie.core.metering.api.UsageReports;
 import aie.core.metering.internal.DatabaseBudgets;
 import aie.core.telemetry.api.Tracing;
 import aie.core.telemetry.internal.PortTracing;
-import aie.core.tenancy.api.ApiKeyLookup;
+import aie.core.tenancy.api.Acl;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
-import aie.core.tenancy.api.ApiKeyManagement;
+import aie.core.tenancy.api.ApiKeyLookup;
 import aie.core.tenancy.api.ApiKeyManagement.CreatedKey;
+import aie.core.tenancy.api.ApiKeyManagement;
 import aie.core.tenancy.api.Applications;
 import aie.core.tenancy.api.EndUsers;
 import aie.core.tenancy.api.IdempotencyKeys;
-import aie.core.tenancy.api.LowerTenants;
 import aie.core.tenancy.api.LowerTenants.Acting;
-import aie.core.tenancy.api.ModelKey;
+import aie.core.tenancy.api.LowerTenants;
 import aie.core.tenancy.api.ModelChoices;
+import aie.core.tenancy.api.ModelKey;
 import aie.core.tenancy.api.ModelKeyProviders;
-import aie.core.tenancy.api.ModelKeys;
 import aie.core.tenancy.api.ModelKeys.PlacedKey;
+import aie.core.tenancy.api.ModelKeys;
 import aie.core.tenancy.api.ModelOffers;
 import aie.core.tenancy.api.SessionGroups;
 import aie.core.tenancy.api.SessionTokens;
@@ -36,6 +37,7 @@ import aie.http.AnswerWait;
 import aie.http.BodyLimits;
 import aie.http.StreamLimit;
 import aie.modules.conversation.api.Answers;
+import aie.modules.conversation.api.Assistants;
 import aie.modules.conversation.api.Conversations;
 import aie.modules.conversation.api.EventSignals;
 import aie.modules.conversation.api.Messages;
@@ -62,6 +64,7 @@ import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -70,9 +73,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListMap;
@@ -343,6 +346,86 @@ final class TestApi {
         }
     }
 
+    /** The assistants of the web layer without a database (point 164). */
+    static final StandInAssistants ASSISTANTS = new StandInAssistants();
+    /** Of an application that has set none, so everyone may use its default one. */
+    static final Assistants DEFAULT_ASSISTANT = new StandInAssistants();
+
+    /**
+     * Keeps the assistants that a test sets in memory, by application and ID, and remembers every call. Every application has each
+     * knowledge base, but for one whose ID begins with no. The acl of an assistant lets in who is in one of its groups, and by no
+     * host's ID of a user, as nobody knows any here.
+     */
+    static final class StandInAssistants implements Assistants {
+
+        static final Instant SET_AT = Instant.parse("2027-01-01T00:00:00Z");
+
+        final List<String> calls = new CopyOnWriteArrayList<>();
+        /** Whether every application has as many as it may. */
+        volatile boolean full;
+        private final Map<String, Assistant> kept = new ConcurrentSkipListMap<>();
+
+        @Override
+        public Put put(Owner caller, String externalId, Settings settings) {
+            calls.add("put " + at(caller, externalId) + " " + settings);
+            Optional<String> missing = settings.knowledgeBases().stream().filter(base -> base.startsWith("no")).findFirst();
+            if (missing.isPresent()) {
+                return new Put.NoKnowledgeBase(missing.get());
+            }
+            if (full) {
+                return new Put.OverLimit();
+            }
+            Assistant assistant = new Assistant(externalId, settings, SET_AT, SET_AT);
+            return kept.put(at(caller, externalId), assistant) == null && !externalId.equals(DEFAULT) ? new Put.Made(assistant)
+                    : new Put.Changed(assistant);
+        }
+
+        @Override
+        public Optional<Assistant> find(Owner caller, String externalId) {
+            calls.add("find " + at(caller, externalId));
+            return Optional.ofNullable(kept.get(at(caller, externalId))).or(() -> externalId.equals(DEFAULT)
+                    ? Optional.of(new Assistant(DEFAULT, DEFAULT_SETTINGS, SET_AT, SET_AT)) : Optional.empty());
+        }
+
+        @Override
+        public List<Assistant> list(Owner caller, String after, int limit) {
+            calls.add("list " + at(caller, after) + " " + limit);
+            return kept.entrySet().stream().filter(each -> each.getKey().startsWith(at(caller, "")))
+                    .filter(each -> each.getKey().compareTo(at(caller, after)) > 0).limit(limit).map(Map.Entry::getValue).toList();
+        }
+
+        @Override
+        public boolean remove(Owner caller, String externalId) {
+            calls.add("remove " + at(caller, externalId));
+            return kept.remove(at(caller, externalId)) != null;
+        }
+
+        @Override
+        public List<String> answeringFrom(Owner caller, String knowledgeBase) {
+            return kept.entrySet().stream().filter(each -> each.getKey().startsWith(at(caller, ""))).map(Map.Entry::getValue)
+                    .filter(each -> each.settings().knowledgeBases().contains(knowledgeBase)).map(Assistant::externalId).toList();
+        }
+
+        @Override
+        public Optional<Settings> open(Owner caller, String externalId, String endUserId, List<String> groups) {
+            calls.add("open " + at(caller, externalId) + " for " + endUserId + (groups.isEmpty() ? "" : " in " + groups));
+            List<String> entries = Acl.entriesFor(Optional.of(endUserId), groups);
+            return Optional.ofNullable(kept.get(at(caller, externalId))).map(Assistant::settings)
+                    .or(() -> externalId.equals(DEFAULT) ? Optional.of(DEFAULT_SETTINGS) : Optional.empty())
+                    .filter(settings -> !Collections.disjoint(settings.acl(), entries));
+        }
+
+        private static String at(Owner caller, String externalId) {
+            return caller.tenantId() + "/" + caller.applicationId() + " " + externalId;
+        }
+
+        void reset() {
+            calls.clear();
+            kept.clear();
+            full = false;
+        }
+    }
+
     /** The documents and jobs of the web layer without a database (point 144). */
     static final StandInKnowledgeBases KNOWLEDGE_BASES = new StandInKnowledgeBases();
     static final StandInDocuments DOCUMENTS = new StandInDocuments();
@@ -372,9 +455,9 @@ final class TestApi {
         }
 
         @Override
-        public List<Passage> find(Owner caller, List<String> knowledgeBases, String endUserId, List<String> groups,
+        public List<Passage> find(Owner caller, List<String> knowledgeBases, String endUserId, List<String> groups, Filter filter,
                 Gateway.Checked question, String before, DataClass dataClass, int limit) {
-            find(caller, knowledgeBases, null, groups, null, question.text() + " (" + dataClass.wireName() + ")", limit);
+            find(caller, knowledgeBases, null, groups, filter, question.text() + " (" + dataClass.wireName() + ")", limit);
             return passages;
         }
 
@@ -403,6 +486,12 @@ final class TestApi {
             }
             KnowledgeBase base = new KnowledgeBase(externalId, name, MADE_AT);
             return kept.put(at(caller, externalId), base) == null ? new Put.Made(base) : new Put.Named(base);
+        }
+
+        /** Every application has each, but for one whose ID begins with no. */
+        @Override
+        public Optional<String> missing(Owner caller, List<String> externalIds) {
+            return externalIds.stream().filter(named -> named.startsWith("no")).findFirst();
         }
 
         @Override
@@ -849,6 +938,7 @@ final class TestApi {
             context.registerBean(SiteKeyLookup.class, () -> SITE_KEYS);
             context.registerBean(SessionTokens.class, () -> SESSION_TOKENS);
             context.registerBean(Conversations.class, () -> conversations);
+            context.registerBean(Assistants.class, () -> ASSISTANTS);
             context.registerBean(Answers.class, () -> answers);
             context.registerBean(Messages.class, () -> new StandInMessages(answers));
             context.registerBean(EventSignals.class, () -> EventSignals.NONE);
@@ -995,10 +1085,10 @@ final class TestApi {
         private final AtomicInteger made = new AtomicInteger();
 
         @Override
-        public Conversation start(Owner caller, String endUserId, String locale) {
+        public Conversation start(Owner caller, String endUserId, String assistant, String locale) {
             String application = caller.tenantId() + "/" + caller.applicationId();
-            calls.add(application + " starts for " + endUserId + " in " + locale);
-            Conversation conversation = new Conversation("conv_stand" + made.incrementAndGet(), endUserId, locale, STARTED_AT,
+            calls.add(application + " starts for " + endUserId + " in " + locale + (assistant.equals("default") ? "" : " with " + assistant));
+            Conversation conversation = new Conversation("conv_stand" + made.incrementAndGet(), endUserId, assistant, locale, STARTED_AT,
                     DataClass.PUBLIC);
             started.put(application + " " + conversation.conversationId(), conversation);
             return conversation;
@@ -1040,6 +1130,8 @@ final class TestApi {
             BUSY,
             /** No such conversation. */
             MISSING,
+            /** The conversation's assistant, staff, is not for this user, or not there any more (point 164). */
+            CLOSED,
             /** The input check blocks what was said, by the rule instruction_override (M3-4-1). */
             BLOCKED,
             /** The tenant has spent its monthly budget (M3-6-2). */
@@ -1145,6 +1237,9 @@ final class TestApi {
             }
             if (now == Outcome.MISSING) {
                 return new Start.NotFound();
+            }
+            if (now == Outcome.CLOSED) {
+                return new Start.NoAssistant("staff");
             }
             if (now == Outcome.BLOCKED) {
                 return new Start.InputBlocked("instruction_override");

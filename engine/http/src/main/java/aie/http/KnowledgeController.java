@@ -45,14 +45,7 @@ import org.springframework.web.server.ResponseStatusException;
 @RestController
 class KnowledgeController implements KnowledgeApi {
 
-    private static final String BASES_RULE = "knowledge_bases must be a list of 1 to " + KnowledgeBases.MOST_SEARCHED
-            + " IDs of knowledge bases";
     private static final String URL_RULE = "url must be an http or https address of at most " + Documents.MAX_URL + " characters";
-    private static final String ACL_RULE = "acl must say who may see the document, in a list of 1 to " + Documents.MAX_READERS
-            + " entries, such as [\"" + Documents.PUBLIC + "\"]";
-    private static final String READER_RULE = "each entry of acl must be public, or user: or group: followed by an ID of 1 to "
-            + SessionRequests.MAX_EXTERNAL_ID + " characters";
-
     private static final Change NOTHING = new Change(null, null, null, null, null);
 
     /** How many passages a search returns when it does not say. */
@@ -84,13 +77,13 @@ class KnowledgeController implements KnowledgeApi {
         String base = knowledgeBase(knowledgeBase);
         String id = externalId(externalId);
         Content content = new Content(title(body.getTitle()), text(body.getContent(), body.getFormat()), url(body.getUrl()),
-                SessionRequests.locale(body.getLocale()), dataClass(body.getDataClass()), acl(body.getAcl()),
+                SessionRequests.locale(body.getLocale()), dataClass(body.getDataClass()), AclRequests.acl(body.getAcl(), "who may see the document"),
                 AttributeRequests.attributes(body.getAttributes()));
         sent.hold(request, content.text(), texts(content.acl(), content.attributes()));
         return switch (documents.push(caller(), base, id, content)) {
             case Pushed.Taken taken -> ResponseEntity.status(taken.document().isSearchable() ? HttpStatus.OK : HttpStatus.ACCEPTED)
                     .body(shown(taken.document()));
-            case Pushed.NoKnowledgeBase none -> throw new ResponseStatusException(HttpStatus.NOT_FOUND, noKnowledgeBase(base)
+            case Pushed.NoKnowledgeBase none -> throw new ResponseStatusException(HttpStatus.NOT_FOUND, HostIds.noKnowledgeBase(base)
                     + ". Make it first");
             case Pushed.AboveCeiling refused -> throw new NotTaken("no_eligible_model", "The document is "
                     + refused.dataClass().wireName() + ", but the models that answer take data up to "
@@ -108,7 +101,7 @@ class KnowledgeController implements KnowledgeApi {
         String base = knowledgeBase(knowledgeBase);
         String id = externalId(externalId);
         Change change = new Change(url(body.getUrl()), SessionRequests.locale(body.getLocale()), dataClass(body.getDataClass()),
-                body.getAcl() == null ? null : acl(body.getAcl()),
+                body.getAcl() == null ? null : AclRequests.acl(body.getAcl(), "who may see the document"),
                 body.getAttributes() == null ? null : AttributeRequests.attributes(body.getAttributes()));
         if (change.equals(NOTHING)) {
             throw refused("the body must have at least one of acl, attributes, data_class, url and locale");
@@ -132,7 +125,7 @@ class KnowledgeController implements KnowledgeApi {
             @Nullable String engineVersion, @Nullable String traceparent, @Nullable String onBehalfOf) {
         String base = knowledgeBase(knowledgeBase);
         List<Document> found = documents.list(caller(), base, HostIds.after(limit, cursor), limit + 1)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, noKnowledgeBase(base)));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, HostIds.noKnowledgeBase(base)));
         sent.hold(request, found.size(), found.stream().flatMap(KnowledgeController::texts));
         List<Document> page = found.subList(0, Math.min(limit, found.size()));
         return ResponseEntity.ok(new DocumentList(page.stream().map(KnowledgeController::shown).toList(),
@@ -158,7 +151,8 @@ class KnowledgeController implements KnowledgeApi {
 
     /** Who slipped in the name of a knowledge base is told so, and does not take it that the document is gone. */
     private ResponseStatusException notIn(String base) {
-        return new ResponseStatusException(HttpStatus.NOT_FOUND, bases.find(caller(), base).isPresent() ? null : noKnowledgeBase(base));
+        return new ResponseStatusException(HttpStatus.NOT_FOUND,
+                bases.find(caller(), base).isPresent() ? null : HostIds.noKnowledgeBase(base));
     }
 
     /** It changes nothing, so an Idempotency-Key is passed by ({@link IdempotencyFilter}). */
@@ -180,31 +174,16 @@ class KnowledgeController implements KnowledgeApi {
         }
         Filter filter = AttributeRequests.filter(body.getFilter());
         sent.hold(request, query, Stream.concat(groups.stream(), AttributeRequests.texts(filter)).toList());
-        return switch (retrieval.find(caller(), searched(body.getKnowledgeBases()), user, groups, filter, withoutNul("query", query),
-                limit)) {
+        List<String> searched = body.getKnowledgeBases() == null ? List.of(KnowledgeBases.DEFAULT)
+                : HostIds.knowledgeBases(body.getKnowledgeBases());
+        return switch (retrieval.find(caller(), searched, user, groups, filter, withoutNul("query", query), limit)) {
             case Retrieval.Result.NoKnowledgeBase none -> throw new ResponseStatusException(HttpStatus.NOT_FOUND,
-                    noKnowledgeBase(none.externalId()));
+                    HostIds.noKnowledgeBase(none.externalId()));
             case Retrieval.Result.Found found -> {
                 sent.holdPassages(request, found.passages());
                 yield ResponseEntity.ok(new RetrieveResponse(found.passages().stream().map(KnowledgeController::shown).toList()));
             }
         };
-    }
-
-    /** Those that a search names, or the default one. One that is named twice is searched once. */
-    private static List<String> searched(@Nullable List<String> named) {
-        if (named == null) {
-            return List.of(KnowledgeBases.DEFAULT);
-        }
-        if (named.isEmpty() || named.size() > KnowledgeBases.MOST_SEARCHED
-                || named.stream().anyMatch(id -> id == null || !Documents.EXTERNAL_ID.matcher(id).matches())) {
-            throw refused(BASES_RULE);
-        }
-        return named.stream().distinct().toList();
-    }
-
-    private static String noKnowledgeBase(String externalId) {
-        return "There is no knowledge base " + externalId;
     }
 
     private static aie.http.api.model.Passage shown(Passage passage) {
@@ -308,20 +287,6 @@ class KnowledgeController implements KnowledgeApi {
 
     private static @Nullable DataClass dataClass(PatchDocumentRequest.@Nullable DataClassEnum named) {
         return named == null ? null : DataClass.fromWireName(named.getValue()).orElseThrow();
-    }
-
-    /** It has no default, so that nothing is public because somebody forgot to say who may see it (ADR-0007, rule 2). */
-    private static List<String> acl(@Nullable List<@Nullable String> acl) {
-        if (acl == null || acl.isEmpty() || acl.size() > Documents.MAX_READERS) {
-            throw refused(ACL_RULE);
-        }
-        for (String reader : acl) {
-            if (reader == null || !Documents.READER.matcher(reader).matches()) {
-                throw refused(READER_RULE);
-            }
-            withoutNul("acl", reader);
-        }
-        return acl;
     }
 
     private static ResponseStatusException refused(String rule) {

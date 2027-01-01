@@ -66,12 +66,12 @@ class EventStreamDatabaseTest {
                 .isZero();
         pool = PgRuntime.pool(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD, 4);
         messages = new DatabaseMessages(pool);
-        answers = new GeneratingAnswers(messages, new DatabaseConversations(pool), TestApi.NO_DOCUMENTS, new RoutingGateway(Map.of(FakeModel.MODEL, new RoutingGateway.Model(new FakeModel(), DataClass.SENSITIVE, ModelSpec.Price.FREE)),
+        answers = new GeneratingAnswers(messages, new DatabaseConversations(pool), TestApi.DEFAULT_ASSISTANT, TestApi.NO_DOCUMENTS, new RoutingGateway(Map.of(FakeModel.MODEL, new RoutingGateway.Model(new FakeModel(), DataClass.SENSITIVE, ModelSpec.Price.FREE)),
                 Map.of(Answers.TASK, new Route(List.of(FakeModel.MODEL), Duration.ofSeconds(30), CheckMode.SENTENCE, TestApi.prompts(List.of(FakeModel.MODEL)))), Models.checks(), new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool), TestApi.budgets(pool), TestApi.TELEMETRY, TestApi.TENANT_CALLS, pool::insideTx));
         DatabaseProvisioning provisioning = new DatabaseProvisioning(pool);
         String tenant = provisioning.createTenant("jp1", null);
         caller = new Owner("key_unused", tenant, provisioning.createApplication(tenant, "test", "internal"));
-        conversation = new DatabaseConversations(pool).start(caller, new DatabaseEndUsers(pool).resolve(caller, "user-1"), null)
+        conversation = new DatabaseConversations(pool).start(caller, new DatabaseEndUsers(pool).resolve(caller, "user-1"), "default", null)
                 .conversationId();
     }
 
@@ -113,7 +113,7 @@ class EventStreamDatabaseTest {
     void theSignalsOfTheWritesWakeTheStream() {
         LocalEventSignals signals = new LocalEventSignals();
         Messages ringing = new DatabaseMessages(pool, signals);
-        try (GeneratingAnswers ringingAnswers = new GeneratingAnswers(ringing, new DatabaseConversations(pool), TestApi.NO_DOCUMENTS, new RoutingGateway(Map.of(FakeModel.MODEL, new RoutingGateway.Model(new FakeModel(), DataClass.SENSITIVE, ModelSpec.Price.FREE)),
+        try (GeneratingAnswers ringingAnswers = new GeneratingAnswers(ringing, new DatabaseConversations(pool), TestApi.DEFAULT_ASSISTANT, TestApi.NO_DOCUMENTS, new RoutingGateway(Map.of(FakeModel.MODEL, new RoutingGateway.Model(new FakeModel(), DataClass.SENSITIVE, ModelSpec.Price.FREE)),
                 Map.of(Answers.TASK, new Route(List.of(FakeModel.MODEL), Duration.ofSeconds(30), CheckMode.SENTENCE, TestApi.prompts(List.of(FakeModel.MODEL)))), Models.checks(), new DatabaseAudit(pool, TestApi.AUDIT_MASTER_KEY), new DatabaseMetering(pool), TestApi.budgets(pool), TestApi.TELEMETRY, TestApi.TENANT_CALLS, pool::insideTx))) {
             Started started = (Started) ringingAnswers.ask(caller, conversation, "[fake pieces=3 delay=200ms] Quick", DataClass.PUBLIC);
 
@@ -148,7 +148,7 @@ class EventStreamDatabaseTest {
      */
     @Test
     void aStreamEndsTheAnswerOfAWriterThatHasGone() throws SQLException {
-        String alone = new DatabaseConversations(pool).start(caller, new DatabaseEndUsers(pool).resolve(caller, "user-1"), null)
+        String alone = new DatabaseConversations(pool).start(caller, new DatabaseEndUsers(pool).resolve(caller, "user-1"), "default", null)
                 .conversationId();
         String answer = TestApi.asked(messages.ask(caller, alone, "Anyone there?", DataClass.PUBLIC, DataClass.SENSITIVE)).answer().messageId();
         assertThat(messages.addDelta(caller, alone, answer, "Hal")).isEqualTo(new Messages.Written.Added(2));

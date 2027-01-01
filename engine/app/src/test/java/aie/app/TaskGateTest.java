@@ -156,7 +156,7 @@ class TaskGateTest {
      */
     @Test
     void theGateStandsAfterIdentity() throws Exception {
-        String conversation = CONVERSATIONS.start(TestApi.OWNER, "eu_1", null).conversationId();
+        String conversation = CONVERSATIONS.start(TestApi.OWNER, "eu_1", "default", null).conversationId();
 
         assertThat(send(null, "conv_1", "{\"text\":\"Hi\"}").statusCode()).isEqualTo(401);
         assertThat(send("Bearer " + TestApi.sessionToken("eu_2"), conversation, "{\"text\":\"Hi\"}").statusCode()).isEqualTo(404);

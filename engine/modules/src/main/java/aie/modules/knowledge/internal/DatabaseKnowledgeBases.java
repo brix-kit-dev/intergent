@@ -23,6 +23,10 @@ public final class DatabaseKnowledgeBases implements KnowledgeBases {
             SELECT knowledge_base_id, external_id, name, created_at FROM knowledge_bases
             WHERE tenant_id = ? AND application_id = ? AND external_id = ? AND removed_at IS NULL
             """;
+    private static final String THERE = """
+            SELECT external_id FROM knowledge_bases
+            WHERE tenant_id = ? AND application_id = ? AND external_id = ANY (?) AND removed_at IS NULL
+            """;
     private static final String LIST = """
             SELECT external_id, name, created_at FROM knowledge_bases
             WHERE tenant_id = ? AND application_id = ? AND external_id > ? AND removed_at IS NULL ORDER BY external_id LIMIT ?
@@ -83,6 +87,14 @@ public final class DatabaseKnowledgeBases implements KnowledgeBases {
     @Override
     public Optional<KnowledgeBase> find(Owner caller, String externalId) {
         return database.inTenantTx(caller.tenantId(), tx -> find(tx, caller, externalId)).map(Found::base);
+    }
+
+    @Override
+    public Optional<String> missing(Owner caller, List<String> externalIds) {
+        List<String> there = database.inTenantTx(caller.tenantId(), tx -> tx.query(THERE, row -> row.string("external_id"),
+                caller.tenantId(), caller.applicationId(), externalIds));
+        // An application has the default one from the start, even while it has no row.
+        return externalIds.stream().filter(named -> !named.equals(DEFAULT) && !there.contains(named)).findFirst();
     }
 
     @Override

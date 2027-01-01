@@ -87,7 +87,7 @@ class MessagesTest {
     }
 
     private static String newConversation(Owner caller) {
-        return conversations.start(caller, endUsers.resolve(caller, "user-1"), null).conversationId();
+        return conversations.start(caller, endUsers.resolve(caller, "user-1"), "default", null).conversationId();
     }
 
     /** What is really in the table, whatever row-level security lets the engine see. */

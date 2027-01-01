@@ -42,12 +42,13 @@ public interface Retrieval {
      *
      * @param endUserId who asks, as tenancy's EndUsers gave it. One whom the host has not checked sees what is for everyone,
      *     whatever groups they come with (ADR-0007, rule 4)
+     * @param filter which documents by their attributes, or null for all
      * @param before what was said just before the question in its conversation, of the call's class at most, or empty
      * @param dataClass the class of the call that is to answer it, as far as it is known, and at least the application's
      *     default: no model gets the question that may not read that (blueprint 7.3)
      */
-    List<Passage> find(Owner caller, List<String> knowledgeBases, String endUserId, List<String> groups, Gateway.Checked question,
-            String before, DataClass dataClass, int limit);
+    List<Passage> find(Owner caller, List<String> knowledgeBases, String endUserId, List<String> groups, Filter filter,
+            Gateway.Checked question, String before, DataClass dataClass, int limit);
 
     sealed interface Result {
 

@@ -12,16 +12,17 @@ import aie.adapters.storepg.TestDatabase;
 import aie.core.jobs.api.JobHandler;
 import aie.core.jobs.api.Jobs;
 import aie.core.jobs.internal.DatabaseJobs;
+import aie.core.tenancy.api.Acl;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.internal.DatabaseApplications;
 import aie.core.trust.api.DataClass;
-import aie.modules.knowledge.api.Documents;
 import aie.modules.knowledge.api.Documents.Content;
 import aie.modules.knowledge.api.Documents.Document;
 import aie.modules.knowledge.api.Documents.Pushed;
-import aie.modules.knowledge.api.KnowledgeBases;
+import aie.modules.knowledge.api.Documents;
 import aie.modules.knowledge.api.KnowledgeBases.KnowledgeBase;
 import aie.modules.knowledge.api.KnowledgeBases.Put;
+import aie.modules.knowledge.api.KnowledgeBases;
 import aie.modules.knowledge.internal.DatabaseDocuments;
 import aie.modules.knowledge.internal.DatabaseKnowledgeBases;
 import aie.modules.knowledge.internal.DocumentIngestion;
@@ -102,7 +103,7 @@ class KnowledgeBasesTest {
     }
 
     private static Content content(String text) {
-        return new Content("Title", text, null, null, null, List.of(Documents.PUBLIC), Map.of());
+        return new Content("Title", text, null, null, null, List.of(Acl.PUBLIC), Map.of());
     }
 
     /** Pushes a document and takes it in. */

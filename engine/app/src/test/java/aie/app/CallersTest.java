@@ -52,7 +52,7 @@ class CallersTest {
     private static final Set<String> METHODS = Set.of("get", "put", "post", "delete", "patch", "head", "options", "trace");
     /** A well-formed value for each path parameter of the contract. */
     private static final Map<String, String> PATH_VALUES = Map.of("conversation_id", "conv_1", "message_id", "msg_1", "key_id", "key_1",
-            "provider", "anthropic", "task", "customer_chat", "knowledge_base", "default", "external_id", "faq-1", "job_id", "job_1");
+            "provider", "anthropic", "task", "customer_chat", "assistant", "staff", "knowledge_base", "default", "external_id", "faq-1", "job_id", "job_1");
     private static final Pattern PATH_PARAMETER = Pattern.compile("\\{([^}]+)}");
     /** An origin a page on a host's site may have. */
     private static final String PAGE = "https://shop.example.com";
@@ -252,7 +252,7 @@ class CallersTest {
     @ParameterizedTest
     @MethodSource("conversationOperations")
     void anotherEndUsersConversationIsMissingToEveryBrowserOperation(Operation operation) throws Exception {
-        String conversation = CONVERSATIONS.start(TestApi.OWNER, "eu_owner", null).conversationId();
+        String conversation = CONVERSATIONS.start(TestApi.OWNER, "eu_owner", "default", null).conversationId();
         String answer = ((Answers.Start.Started) ANSWERS.ask(TestApi.OWNER, conversation, "Hi", DataClass.PUBLIC)).asked().answer().messageId();
         ANSWERS.calls.clear();
         String stranger = "Bearer " + TestApi.sessionToken("eu_stranger");

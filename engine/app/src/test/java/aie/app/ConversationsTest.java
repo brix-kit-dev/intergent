@@ -87,7 +87,7 @@ class ConversationsTest {
         Owner caller = newApplication();
         String endUser = endUsers.resolve(caller, "user-1");
 
-        Conversation started = conversations.start(caller, endUser, "ja-JP");
+        Conversation started = conversations.start(caller, endUser, "default", "ja-JP");
 
         assertThat(started.conversationId()).matches("conv_[0-9A-HJKMNP-TV-Z]{26}");
         assertThat(started.endUserId()).isEqualTo(endUser);
@@ -96,13 +96,24 @@ class ConversationsTest {
         assertThat(conversations.find(caller, started.conversationId())).contains(started);
     }
 
+    /** Point 164: who answers in it stays as it was at the start, whatever becomes of that assistant. */
+    @Test
+    void aConversationKeepsItsAssistant() {
+        Owner caller = newApplication();
+
+        Conversation started = conversations.start(caller, endUsers.resolve(caller, "user-1"), "staff", null);
+
+        assertThat(started.assistant()).isEqualTo("staff");
+        assertThat(conversations.find(caller, started.conversationId())).contains(started);
+    }
+
     @Test
     void theRowKeepsTheTenantTheApplicationAndTheEndUser() throws SQLException {
         Owner caller = newApplication();
         String endUser = endUsers.resolve(caller, "user-1");
 
-        conversations.start(caller, endUser, "en");
-        conversations.start(caller, endUser, null);
+        conversations.start(caller, endUser, "default", "en");
+        conversations.start(caller, endUser, "default", null);
 
         assertThat(rows()).containsExactly(
                 caller.tenantId() + " " + caller.applicationId() + " " + endUser + " en",
@@ -113,7 +124,7 @@ class ConversationsTest {
     void aConversationWithoutALocaleHasNone() {
         Owner caller = newApplication();
 
-        Conversation started = conversations.start(caller, endUsers.resolve(caller, "user-1"), null);
+        Conversation started = conversations.start(caller, endUsers.resolve(caller, "user-1"), "default", null);
 
         assertThat(started.locale()).isNull();
         assertThat(conversations.find(caller, started.conversationId())).hasValueSatisfying(found -> assertThat(found.locale()).isNull());
@@ -124,8 +135,8 @@ class ConversationsTest {
         Owner caller = newApplication();
         String endUser = endUsers.resolve(caller, "user-1");
 
-        Conversation first = conversations.start(caller, endUser, null);
-        Conversation second = conversations.start(caller, endUser, null);
+        Conversation first = conversations.start(caller, endUser, "default", null);
+        Conversation second = conversations.start(caller, endUser, "default", null);
 
         assertThat(first.conversationId()).isNotEqualTo(second.conversationId());
         assertThat(conversations.find(caller, first.conversationId())).contains(first);
@@ -136,7 +147,7 @@ class ConversationsTest {
     @Test
     void anotherApplicationOfTheTenantDoesNotFindIt() {
         Owner caller = newApplication();
-        Conversation started = conversations.start(caller, endUsers.resolve(caller, "user-1"), null);
+        Conversation started = conversations.start(caller, endUsers.resolve(caller, "user-1"), "default", null);
 
         assertThat(conversations.find(anotherApplicationOf(caller), started.conversationId())).isEmpty();
     }
@@ -145,7 +156,7 @@ class ConversationsTest {
     @Test
     void anotherTenantDoesNotFindIt() {
         Owner caller = newApplication();
-        Conversation started = conversations.start(caller, endUsers.resolve(caller, "user-1"), null);
+        Conversation started = conversations.start(caller, endUsers.resolve(caller, "user-1"), "default", null);
         Owner stranger = new Owner("key_unused", newApplication().tenantId(), caller.applicationId());
 
         assertThat(conversations.find(stranger, started.conversationId())).isEmpty();
@@ -154,7 +165,7 @@ class ConversationsTest {
     @Test
     void anUnknownOrMalformedIdIsNotFound() {
         Owner caller = newApplication();
-        conversations.start(caller, endUsers.resolve(caller, "user-1"), null);
+        conversations.start(caller, endUsers.resolve(caller, "user-1"), "default", null);
 
         assertThat(conversations.find(caller, "conv_00000000000000000000000000")).isEmpty();
         assertThat(conversations.find(caller, "not an id")).isEmpty();
@@ -167,7 +178,7 @@ class ConversationsTest {
     void aConversationNeedsAWellFormedEndUserId(String endUserId) throws SQLException {
         Owner caller = newApplication();
 
-        assertThatThrownBy(() -> conversations.start(caller, endUserId, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> conversations.start(caller, endUserId, "default", null)).isInstanceOf(IllegalArgumentException.class);
         assertThat(rows()).isEmpty();
     }
 
@@ -178,7 +189,7 @@ class ConversationsTest {
         Owner caller = newApplication();
         String endUser = endUsers.resolve(caller, "user-1");
 
-        assertThatThrownBy(() -> conversations.start(caller, endUser, locale)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> conversations.start(caller, endUser, "default", locale)).isInstanceOf(IllegalArgumentException.class);
         assertThat(rows()).isEmpty();
     }
 

@@ -59,7 +59,8 @@ class PathIdsTest {
                     + ModelKeysControllerTest.ATTESTATION_VERSION + "\"}",
             "putModelChoice", "{\"models\":[\"anthropic/claude-haiku-5-5\"]}",
             "putKnowledgeBase", "{\"name\":\"Staff\"}", "putDocument", "{\"title\":\"t\",\"content\":\"c\",\"acl\":[\"public\"]}",
-            "patchDocument", "{\"acl\":[\"public\"]}");
+            "patchDocument", "{\"acl\":[\"public\"]}",
+            "putAssistant", "{\"knowledge_bases\":[\"default\"],\"acl\":[\"public\"]}");
 
     private static final TestApi.StandInKeys KEYS = new TestApi.StandInKeys();
     private static final TestApi.StandInEndUsers END_USERS = new TestApi.StandInEndUsers();
@@ -246,6 +247,7 @@ class PathIdsTest {
         TestApi.MODEL_KEYS.reset();
         TestApi.MODEL_CHOICES.reset();
         TestApi.KNOWLEDGE_BASES.reset();
+        TestApi.ASSISTANTS.reset();
         TestApi.DOCUMENTS.reset();
         TestApi.JOBS.reset();
         ANSWERS.outcome = TestApi.StandInAnswers.Outcome.MISSING;
@@ -375,7 +377,7 @@ class PathIdsTest {
                 "deleteModelKey", "getModelChoice", "putModelChoice");
         assertThat(operations).flatExtracting(Operation::ids).contains(new PathId("key_id", "key_", 64),
                 new PathId("conversation_id", "conv_", 64), new PathId("message_id", "msg_", 64),
-                new PathName("provider", 32), new PathTask("task", 64), new PathOfTheHost("knowledge_base", 200),
+                new PathName("provider", 32), new PathTask("task", 64), new PathOfTheHost("assistant", 200), new PathOfTheHost("knowledge_base", 200),
                 new PathOfTheHost("external_id", 200), new PathId("job_id", "job_", 64));
     }
 
@@ -398,20 +400,23 @@ class PathIdsTest {
         assertThat(TestApi.MODEL_KEYS.calls).isEmpty();
         assertThat(TestApi.MODEL_CHOICES.calls).isEmpty();
         assertThat(TestApi.KNOWLEDGE_BASES.calls).isEmpty();
+        assertThat(TestApi.ASSISTANTS.calls).isEmpty();
         assertThat(TestApi.DOCUMENTS.calls).isEmpty();
         assertThat(TestApi.JOBS.calls).isEmpty();
     }
 
     /**
      * The longest ID or name the schema allows passes the rule and is looked up; none of these exists, so each is missing,
-     * but for a document that is pushed, or a knowledge base that is made, under one. The documents' stand-in lists those of any.
+     * but for a document that is pushed, or a knowledge base or an assistant that is made, under one. The documents' stand-in
+     * lists those of any.
      */
     @ParameterizedTest
     @MethodSource("longestIds")
     void theLongestIdIsLookedUp(Call call) throws Exception {
         HttpResponse<String> response = send(call);
 
-        Integer taken = Map.of("putDocument", 202, "putKnowledgeBase", 201, "listDocuments", 200).get(call.operation().operationId());
+        Integer taken = Map.of("putDocument", 202, "putKnowledgeBase", 201, "putAssistant", 201, "listDocuments", 200)
+                .get(call.operation().operationId());
         if (taken != null) {
             assertThat(response.statusCode()).isEqualTo(taken);
             return;

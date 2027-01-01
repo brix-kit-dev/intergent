@@ -25,6 +25,9 @@ public interface KnowledgeBases {
     /** The caller's application's knowledge base, or empty. */
     Optional<KnowledgeBase> find(Owner caller, String externalId);
 
+    /** The first of these that the caller's application does not have, or empty when it has all. */
+    Optional<String> missing(Owner caller, List<String> externalIds);
+
     /**
      * The caller's application's knowledge bases in the order of their IDs, compared byte by byte.
      *

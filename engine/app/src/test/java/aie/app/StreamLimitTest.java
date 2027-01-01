@@ -117,7 +117,7 @@ class StreamLimitTest {
 
         /** A conversation of this caller's own. */
         String conversation() {
-            return CONVERSATIONS.start(owner, endUserId, null).conversationId();
+            return CONVERSATIONS.start(owner, endUserId, "default", null).conversationId();
         }
     }
 

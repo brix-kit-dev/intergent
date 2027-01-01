@@ -185,6 +185,7 @@ components:
         - forbidden
         - not_found
         - idempotency_key_in_use
+        - knowledge_base_in_use
         - stream_expired
         - idempotency_key_reused
         - input_blocked

@@ -307,7 +307,7 @@ class MessageHistoryTest {
     /** A browser reads its own end user's history (M2-12-3), as a key does. */
     @Test
     void aTokenReadsTheHistoryOfItsOwnConversation() throws Exception {
-        String conversation = CONVERSATIONS.start(TestApi.OWNER, "eu_browser1", null).conversationId();
+        String conversation = CONVERSATIONS.start(TestApi.OWNER, "eu_browser1", "default", null).conversationId();
         List<String> all = ids(talk(conversation, 1, Outcome.COMPLETED));
 
         MessageList page = page(historyOf(conversation, "", "Authorization", "Bearer " + TestApi.sessionToken("eu_browser1")));
@@ -321,7 +321,7 @@ class MessageHistoryTest {
      */
     @Test
     void aTokenCannotReadAnotherEndUsersHistory() throws Exception {
-        String conversation = CONVERSATIONS.start(TestApi.OWNER, "eu_browser1", null).conversationId();
+        String conversation = CONVERSATIONS.start(TestApi.OWNER, "eu_browser1", "default", null).conversationId();
         String going = talk(conversation, 1, Outcome.NEVER_ENDS).getFirst().answer().messageId();
         ANSWERS.gone.add(going);
         String token = "Bearer " + TestApi.sessionToken("eu_browser2");

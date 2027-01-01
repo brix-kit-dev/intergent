@@ -88,7 +88,7 @@ class DataClassesTest {
     }
 
     private static String newConversation(Owner caller) {
-        return conversations.start(caller, endUsers.resolve(caller, "user-1"), null).conversationId();
+        return conversations.start(caller, endUsers.resolve(caller, "user-1"), "default", null).conversationId();
     }
 
     private static Asked ask(Owner caller, String conversation, DataClass floor) {

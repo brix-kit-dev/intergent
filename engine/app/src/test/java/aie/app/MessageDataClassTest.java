@@ -122,7 +122,7 @@ class MessageDataClassTest {
     @Test
     void aBrowsersCallTakesItsApplicationsDefault() throws Exception {
         APPLICATIONS.defaultClass = DataClass.PERSONAL;
-        String conversation = CONVERSATIONS.start(TestApi.OWNER, "eu_1", null).conversationId();
+        String conversation = CONVERSATIONS.start(TestApi.OWNER, "eu_1", "default", null).conversationId();
 
         HttpResponse<String> response = send("Bearer " + TestApi.sessionToken("eu_1"), conversation, "{\"text\":\"Hi\"}");
 
