@@ -45,6 +45,7 @@ class PageTextTest {
 
                 店舗
                 店 | 時間
+                --- | ---
                 本店 | 10時 – 19時
                 駅前店 |
 
@@ -77,6 +78,25 @@ class PageTextTest {
     void aRowThatHoldsMoreThanALineStaysAsItIs() {
         assertThat(PageText.of("<table><tr><td>Menu</td><td><h2>Hours</h2><p>From 10.</p><table><tr><td>Mon</td><td>Tue</td></tr></table>"
                 + "</td></tr></table>")).isEqualTo("Menu\n\n## Hours\n\nFrom 10.\n\nMon | Tue");
+    }
+
+    /** The line below the header is how pieces of a long table know it (point 167). Only the first row can be one. */
+    @Test
+    void theHeaderOfATableIsMarked() {
+        assertThat(PageText.of("<table><tr><th>Plan</th><th>Price</th></tr><tr><td>Basic</td><td>10</td></tr>"
+                + "<tr><th>Pro</th><th>20</th></tr></table><table><tr><th>Day</th><td>Mon</td></tr></table>"))
+                .isEqualTo("Plan | Price\n--- | ---\nBasic | 10\nPro | 20\n\nDay | Mon");
+        assertThat(PageText.of("<table><thead><tr><td>A</td><td>B</td></tr></thead><tr><td>1</td><td>2</td></tr></table>"))
+                .isEqualTo("A | B\n--- | ---\n1 | 2");
+        assertThat(PageText.of("<table><tr><th>Hours</th></tr><tr><td>10 to 19</td></tr></table>")).isEqualTo("Hours\n10 to 19");
+    }
+
+    /** What is said in the third column must not seem to be in the second. */
+    @Test
+    void anEmptyCellKeepsItsColumn() {
+        assertThat(PageText.of("<table><tr><th></th><th>Basic</th><th>Pro</th></tr><tr><td>Seats</td><td></td><td>5</td></tr>"
+                + "<tr><td> </td><td></td><td>10</td></tr><tr><td></td><td> </td><td></td></tr><tr><td>Price</td><td>1</td><td>2</td></tr></table>"))
+                .isEqualTo("| | Basic | Pro\n--- | --- | ---\nSeats | | 5\n| | | 10\nPrice | 1 | 2");
     }
 
     @ParameterizedTest

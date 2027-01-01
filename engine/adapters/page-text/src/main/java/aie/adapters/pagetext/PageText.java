@@ -14,7 +14,8 @@ import org.jsoup.select.NodeFilter;
 
 /**
  * The text of a web page as its readers see it (point 150), so that a host pushes its pages as they are. What the layout says
- * stays, in the signs that Markdown has for it: headings, lists, and the rows of tables, of which each is a line.
+ * stays, in the signs that Markdown has for it: headings, lists, and tables, of which each row is a line, with a line of
+ * dashes below the header.
  *
  * <p>What a reader does not see is left out, such as scripts, comments and what is hidden, and so is what is no part of what
  * the page says: menus, buttons, and how a word is read. Of a page that marks its main part, only that counts. An address
@@ -82,6 +83,13 @@ public final class PageText {
         private int marked = -1;
         /** The row that is written as one line, or null. */
         private Element row;
+        /** Where that line starts, and its last cell, how many cells it has so far, and whether one of them says anything. */
+        private int rowStart;
+        private int cellStart;
+        private int cells;
+        private boolean filled;
+        /** Whether no row of the table has ended yet. */
+        private boolean firstRow;
         private int preformatted;
 
         @Override
@@ -108,7 +116,11 @@ public final class PageText {
                     open(2);
                     text.append("#".repeat(element.normalName().charAt(1) - '0')).append(' ');
                 }
-                case "p", "table" -> open(2);
+                case "p" -> open(2);
+                case "table" -> {
+                    open(2);
+                    firstRow = true;
+                }
                 case "ul", "ol" -> {
                     open(lists.isEmpty() ? 2 : 1);
                     lists.push(new int[] {element.normalName().equals("ol") ? 0 : -1});
@@ -126,14 +138,17 @@ public final class PageText {
                     open(1);
                     if (row == null && element.selectFirst(LONG) == null) {
                         row = element;
+                        rowStart = text.length();
+                        cellStart = rowStart;
+                        cells = 0;
+                        filled = false;
                     }
                 }
                 case "td", "th" -> {
                     if (row == null) {
                         open(1);
-                    } else if (!text.isEmpty() && text.charAt(text.length() - 1) != '\n') {
-                        trim();
-                        text.append(" | ");
+                    } else if (cells++ > 0) {
+                        cell();
                     }
                 }
                 case "pre" -> {
@@ -166,8 +181,9 @@ public final class PageText {
                 }
                 case "tr" -> {
                     if (row == element) {
-                        row = null;
+                        endRow();
                     }
+                    firstRow = false;
                     lines(1);
                 }
                 case "pre" -> {
@@ -180,6 +196,40 @@ public final class PageText {
                     }
                 }
             }
+        }
+
+        /** Between two cells. A row whose first one is empty starts with a sign more, so that the others stay in their columns. */
+        private void cell() {
+            endCell();
+            if (filled || cells > 2) {
+                trim();
+                text.append(" | ");
+            } else {
+                text.setLength(rowStart);
+                text.append("| | ");
+            }
+            cellStart = text.length();
+        }
+
+        private void endCell() {
+            filled = filled || text.length() > cellStart && !text.substring(cellStart).isBlank();
+        }
+
+        /** A row of empty cells says nothing. */
+        private void endRow() {
+            endCell();
+            if (!filled) {
+                text.setLength(rowStart);
+            } else if (firstRow && cells > 1 && isHeader(row)) {
+                trim();
+                text.append('\n').append("--- | ".repeat(cells - 1)).append("---");
+            }
+            row = null;
+        }
+
+        private static boolean isHeader(Element row) {
+            return row.parent() != null && row.parent().normalName().equals("thead")
+                    || row.children().stream().allMatch(cell -> cell.normalName().equals("th"));
         }
 
         /** Adds words that follow what is there, with one space at most between them. */
