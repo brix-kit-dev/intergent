@@ -25,6 +25,7 @@ import aie.modules.conversation.internal.ConversationRetention;
 import aie.modules.conversation.internal.DatabaseMessages;
 import aie.modules.knowledge.internal.DocumentIngestion;
 import aie.modules.knowledge.internal.DocumentVectors;
+import aie.modules.knowledge.internal.RemovedKnowledgeBases;
 import aie.ports.DatabaseException;
 import aie.ports.EmbeddingPort;
 import aie.ports.SecretPort;
@@ -63,6 +64,8 @@ class WorkerRole {
     private static final Duration VISITORS_EVERY = Duration.ofHours(1);
     /** A conversation is kept for days, so an hour more is little. */
     private static final Duration CONVERSATIONS_EVERY = Duration.ofHours(1);
+    /** What a removed one held must be gone soon, and until it is, searches go through it for nothing. */
+    private static final Duration KNOWLEDGE_BASES_EVERY = Duration.ofMinutes(1);
     /** Whoever reads an answer ends it as soon as its writer has gone, so this is for the others alone. */
     private static final Duration ANSWERS_EVERY = Duration.ofMinutes(1);
 
@@ -107,6 +110,7 @@ class WorkerRole {
             DatabaseMessages messages = new DatabaseMessages(database);
             DatabaseEndUsers endUsers = new DatabaseEndUsers(database);
             ConversationRetention retention = new ConversationRetention(database, keys);
+            RemovedKnowledgeBases removedBases = new RemovedKnowledgeBases(database);
             PgScheduler scheduler = PgScheduler.of(address, password, List.of(
                     new Recurring("remove-expired-idempotency-keys", KEYS_EVERY, () -> removed(keys.removeExpired())),
                     new Recurring("end-unattended-answers", ANSWERS_EVERY,
@@ -116,7 +120,9 @@ class WorkerRole {
                     new Recurring("remove-anonymous-end-users", VISITORS_EVERY,
                             () -> visitorsRemoved(tenants.sum("anonymous end users", endUsers::removeAnonymous))),
                     new Recurring("remove-old-conversations", CONVERSATIONS_EVERY,
-                            () -> conversationsRemoved(tenants.sum("old conversations", retention::removeOld)))),
+                            () -> conversationsRemoved(tenants.sum("old conversations", retention::removeOld))),
+                    new Recurring("delete-removed-knowledge-bases", KNOWLEDGE_BASES_EVERY,
+                            () -> documentsDeleted(tenants.sum("removed knowledge bases", removedBases::delete)))),
                     AT_ONCE, new JobRunner(database, handlers(database, embeddings)));
             opened.push(scheduler);
             ConfigurableApplicationContext worker = new SpringApplicationBuilder(WorkerRole.class)
@@ -179,6 +185,12 @@ class WorkerRole {
     private static void conversationsRemoved(int conversations) {
         if (conversations > 0) {
             LOG.info("Removed {} conversations that were kept long enough", conversations);
+        }
+    }
+
+    private static void documentsDeleted(int documents) {
+        if (documents > 0) {
+            LOG.info("Deleted {} documents of removed knowledge bases", documents);
         }
     }
 

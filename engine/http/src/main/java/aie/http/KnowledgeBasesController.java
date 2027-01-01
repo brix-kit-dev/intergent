@@ -30,6 +30,8 @@ class KnowledgeBasesController implements KnowledgeBasesApi {
 
     private static final String NAME_RULE = "name must have 1 to " + KnowledgeBases.MAX_NAME + " characters, and not spaces alone,"
             + " nor a NUL character";
+    private static final String KEPT_RULE = KnowledgeBases.DEFAULT + " cannot be removed, as every application keeps it, but each of"
+            + " its documents can";
     private static final int MAX_PAGE = 100;
     private static final String LIMIT_RULE = "limit must be a whole number from 1 to " + MAX_PAGE;
     /** A cursor is the next_cursor of a page before: the ID of its last knowledge base. */
@@ -73,6 +75,19 @@ class KnowledgeBasesController implements KnowledgeBasesApi {
         List<KnowledgeBase> page = found.subList(0, Math.min(limit, found.size()));
         return ResponseEntity.ok(new KnowledgeBaseList(page.stream().map(KnowledgeBasesController::shown).toList(),
                 found.size() > limit ? page.getLast().externalId() : null));
+    }
+
+    @Override
+    public ResponseEntity<Void> deleteKnowledgeBase(String knowledgeBase, @Nullable String engineVersion, @Nullable String traceparent,
+            @Nullable String onBehalfOf) {
+        String id = id(knowledgeBase);
+        if (id.equals(KnowledgeBases.DEFAULT)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, KEPT_RULE);
+        }
+        if (!bases.remove(caller(), id)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        return ResponseEntity.noContent().build();
     }
 
     /** A limit that is no whole number never reaches listKnowledgeBases, since Spring cannot make it an Integer. */

@@ -52,6 +52,7 @@ public final class IndexRetrieval implements Retrieval {
             JOIN knowledge_documents d ON d.document_id = hit.document_id AND d.searchable_version = hit.version
             JOIN knowledge_bases b
                 ON b.tenant_id = d.tenant_id AND b.application_id = d.application_id AND b.knowledge_base_id = d.knowledge_base_id
+                    AND b.removed_at IS NULL
             JOIN knowledge_document_versions v
                 ON v.tenant_id = d.tenant_id AND v.document_id = d.document_id AND v.version = d.searchable_version
             JOIN knowledge_chunks c
@@ -71,13 +72,16 @@ public final class IndexRetrieval implements Retrieval {
                     WHERE d.tenant_id = ? AND d.application_id = ? AND d.knowledge_base_id = b.knowledge_base_id
                         AND d.searchable_version IS NOT NULL) AS has_any
             FROM knowledge_bases b
-            WHERE b.tenant_id = ? AND b.application_id = ? AND b.external_id = ANY (string_to_array(?, ' '))
+            WHERE b.tenant_id = ? AND b.application_id = ? AND b.external_id = ANY (string_to_array(?, ' ')) AND b.removed_at IS NULL
             """;
     /** The versions that these documents have searchable now. */
     private static final String SEARCHABLE = """
-            SELECT document_id, searchable_version FROM knowledge_documents
-            WHERE tenant_id = ? AND application_id = ? AND document_id = ANY (string_to_array(?, ' '))
-                AND searchable_version IS NOT NULL
+            SELECT d.document_id, d.searchable_version FROM knowledge_documents d
+            JOIN knowledge_bases b
+                ON b.tenant_id = d.tenant_id AND b.application_id = d.application_id AND b.knowledge_base_id = d.knowledge_base_id
+                    AND b.removed_at IS NULL
+            WHERE d.tenant_id = ? AND d.application_id = ? AND d.document_id = ANY (string_to_array(?, ' '))
+                AND d.searchable_version IS NOT NULL
             """;
     /** How many of the best pieces of each search count. */
     private static final int CANDIDATES = 50;

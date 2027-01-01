@@ -33,6 +33,14 @@ public interface KnowledgeBases {
      */
     List<KnowledgeBase> list(Owner caller, String after, int limit);
 
+    /**
+     * Removes a knowledge base of the caller's application with all that is in it, and returns whether it was there. Nothing
+     * finds any of it from then on, and its ID may name a new one. The worker deletes the documents a little later.
+     *
+     * @throws IllegalArgumentException for {@link #DEFAULT}, which every application keeps
+     */
+    boolean remove(Owner caller, String externalId);
+
     record KnowledgeBase(String externalId, String name, Instant createdAt) {
     }
 

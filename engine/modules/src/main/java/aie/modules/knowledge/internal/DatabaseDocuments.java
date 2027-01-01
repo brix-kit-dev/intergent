@@ -38,10 +38,13 @@ public final class DatabaseDocuments implements Documents {
                 ON v.tenant_id = d.tenant_id AND v.document_id = d.document_id AND v.version = d.version
             WHERE d.tenant_id = ? AND d.application_id = ? AND d.knowledge_base_id = ? AND d.external_id = ?
             """;
-    /** How many pieces the application's other documents have, in all of its knowledge bases. */
+    /** How many pieces the application's other documents have, in all of its knowledge bases but the removed ones. */
     private static final String PIECES = """
-            SELECT coalesce(sum(pieces), 0) AS pieces FROM knowledge_documents
-            WHERE tenant_id = ? AND application_id = ? AND NOT (knowledge_base_id = ? AND external_id = ?)
+            SELECT coalesce(sum(d.pieces), 0) AS pieces FROM knowledge_documents d
+            JOIN knowledge_bases b
+                ON b.tenant_id = d.tenant_id AND b.application_id = d.application_id AND b.knowledge_base_id = d.knowledge_base_id
+            WHERE d.tenant_id = ? AND d.application_id = ? AND NOT (d.knowledge_base_id = ? AND d.external_id = ?)
+                AND b.removed_at IS NULL
             """;
     /** The text that was pushed last for the document. */
     private static final String TEXT = """
@@ -125,7 +128,10 @@ public final class DatabaseDocuments implements Documents {
         }
         int seen = before.map(found -> found.document().version()).orElse(0);
         String jobId = jobs.start(caller, DocumentIngestion.TYPE);
-        Written written = database.inTenantTx(caller.tenantId(), tx -> {
+        Optional<Written> done = database.inTenantTx(caller.tenantId(), tx -> {
+            if (!place(tx, caller, knowledgeBase, externalId).equals(there)) {
+                return Optional.empty(); // The knowledge base was removed in between.
+            }
             String documentId = Ids.next("doc");
             long version = 1;
             Document overtaken = null;
@@ -136,7 +142,7 @@ public final class DatabaseDocuments implements Documents {
                 }
                 Found now = find(tx, place).orElseThrow();
                 if (now.document().version() > seen && now.hash().equals(hash)) {
-                    return new Written(now.document(), jobId); // The same push came twice at once, and the other was first.
+                    return Optional.of(new Written(now.document(), jobId)); // The same push came twice at once, and the other was first.
                 }
                 documentId = held.getFirst();
                 version = tx.query(NEXT_VERSION, row -> row.number("version"), pieces, documentId).getFirst();
@@ -146,13 +152,14 @@ public final class DatabaseDocuments implements Documents {
             tx.update(REMOVE_OVERTAKEN, documentId);
             tx.update(ADD_VERSION, caller.tenantId(), caller.applicationId(), documentId, version, jobId, content.title(), content.url(),
                     content.locale(), dataClass.wireName(), String.join(" ", content.acl()), content.text(), hash);
-            return new Written(find(tx, place).orElseThrow().document(),
-                    overtaken == null || overtaken.isSearchable() ? null : overtaken.jobId());
+            return Optional.of(new Written(find(tx, place).orElseThrow().document(),
+                    overtaken == null || overtaken.isSearchable() ? null : overtaken.jobId()));
         });
-        if (written.needless() != null) {
-            cancel(caller, written.needless());
+        String needless = done.isPresent() ? done.get().needless() : jobId;
+        if (needless != null) {
+            cancel(caller, needless);
         }
-        return new Pushed.Taken(written.document());
+        return done.<Pushed>map(written -> new Pushed.Taken(written.document())).orElseGet(Pushed.NoKnowledgeBase::new);
     }
 
     /**

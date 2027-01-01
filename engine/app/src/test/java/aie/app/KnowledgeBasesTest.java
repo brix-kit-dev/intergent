@@ -4,6 +4,7 @@ import static aie.modules.knowledge.api.KnowledgeBases.DEFAULT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.awaitility.Awaitility.await;
 
 import aie.adapters.storepg.PgDatabase;
 import aie.adapters.storepg.PgSearch;
@@ -24,11 +25,14 @@ import aie.modules.knowledge.api.KnowledgeBases.Put;
 import aie.modules.knowledge.internal.DatabaseDocuments;
 import aie.modules.knowledge.internal.DatabaseKnowledgeBases;
 import aie.modules.knowledge.internal.DocumentIngestion;
+import aie.modules.knowledge.internal.RemovedKnowledgeBases;
 import aie.ports.DatabasePort;
 import aie.ports.Tx;
 import java.io.IOException;
 import java.lang.reflect.Proxy;
+import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -51,7 +55,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-/** Knowledge bases on the real scripts as engine_app (point 158-2), and the documents in them. */
+/** Knowledge bases on the real scripts as engine_app (point 158), and the documents in them. */
 @Testcontainers
 class KnowledgeBasesTest {
 
@@ -68,6 +72,7 @@ class KnowledgeBasesTest {
     private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead) -> { });
     private final Documents documents = new DatabaseDocuments(database, jobs, new DatabaseApplications(database), DataClass.INTERNAL);
     private final DocumentIngestion ingestion = new DocumentIngestion(database, new PgSearch(database), String::length, Optional.empty());
+    private final RemovedKnowledgeBases removed = new RemovedKnowledgeBases(database);
 
     @BeforeAll
     static void createRolesAndMigrate() throws IOException, InterruptedException {
@@ -175,8 +180,11 @@ class KnowledgeBasesTest {
             assertThat(documents.push(other, "staff", "hours", content("no"))).isEqualTo(new Pushed.NoKnowledgeBase());
             assertThat(documents.find(other, "staff", "hours")).isEmpty();
             assertThat(documents.remove(other, "staff", "hours")).isFalse();
+            assertThat(bases.remove(other, "staff")).isFalse();
             assertThat(bases.put(other, "staff", "Another")).isInstanceOf(Put.Made.class);
             assertThat(documents.find(other, "staff", "hours")).isEmpty();
+            assertThat(bases.remove(other, "staff")).isTrue();
+            removed.delete(other.tenantId());
         }
         assertThat(bases.find(CALLER, "staff")).get().extracting(KnowledgeBase::name).isEqualTo("For staff");
         assertThat(searchable()).containsExactly("app_a staff hours From 9.");
@@ -237,6 +245,9 @@ class KnowledgeBasesTest {
 
         assertThat(documents.push(CALLER, DEFAULT, "post-13", content("does not"))).isEqualTo(new Pushed.OverLimit(10_001));
         assertThat(add(CALLER, "blog", "post-12", "in place of 9,999").version()).isEqualTo(2);
+        TestDatabase.asAdmin(DATABASE, "UPDATE engine.knowledge_documents SET pieces = 9999 WHERE version = 2");
+        bases.remove(CALLER, "blog");
+        assertThat(add(CALLER, DEFAULT, "post-13", "fits, as blog counts no more").version()).isEqualTo(1);
     }
 
     @Test
@@ -254,6 +265,187 @@ class KnowledgeBasesTest {
         assertThat(bases.put(SAME_TENANT, "b-100", "Of another application")).isInstanceOf(Put.Made.class);
         assertThat(bases.put(CALLER, DEFAULT, "There from the start")).isInstanceOf(Put.Named.class);
         assertThat(bases.list(CALLER, "", 200)).hasSize(KnowledgeBases.MOST);
+        bases.remove(CALLER, "b-99");
+        assertThat(bases.put(CALLER, "b-100", "In its place")).isInstanceOf(Put.Made.class);
+    }
+
+    /** From the moment the removal returns, though the worker has deleted nothing yet. */
+    @Test
+    void aRemovedKnowledgeBaseIsGoneAtOnceWithItsDocuments() throws SQLException {
+        bases.put(CALLER, "staff", "For staff");
+        add(CALLER, "staff", "hours", "From 9.");
+
+        assertThat(bases.remove(CALLER, "staff")).isTrue();
+
+        assertThat(searchable()).as("still there").hasSize(1);
+        assertThat(bases.find(CALLER, "staff")).isEmpty();
+        assertThat(ids(bases.list(CALLER, "", 10))).containsExactly("default");
+        assertThat(documents.find(CALLER, "staff", "hours")).isEmpty();
+        assertThat(documents.remove(CALLER, "staff", "hours")).isFalse();
+        assertThat(documents.push(CALLER, "staff", "hours", content("From 8."))).isEqualTo(new Pushed.NoKnowledgeBase());
+        assertThat(bases.remove(CALLER, "staff")).isFalse();
+    }
+
+    @Test
+    void theIdOfARemovedKnowledgeBaseNamesANewEmptyOne() throws SQLException {
+        bases.put(CALLER, "staff", "For staff");
+        add(CALLER, "staff", "hours", "From 9.");
+        bases.remove(CALLER, "staff");
+
+        assertThat(bases.put(CALLER, "staff", "Made anew")).isInstanceOf(Put.Made.class);
+        assertThat(documents.find(CALLER, "staff", "hours")).isEmpty();
+        assertThat(add(CALLER, "staff", "hours", "From 8.").version()).isEqualTo(1);
+        assertThat(removed.delete("ten_a")).isEqualTo(1);
+
+        assertThat(searchable()).containsExactly("app_a staff hours From 8.");
+        assertThat(bases.find(CALLER, "staff")).get().extracting(KnowledgeBase::name).isEqualTo("Made anew");
+    }
+
+    /** All that it held goes, a few documents at a time, and nothing of any other one. */
+    @Test
+    void theWorkerDeletesWhatARemovedKnowledgeBaseHeld() throws SQLException {
+        for (Owner caller : List.of(CALLER, SAME_TENANT, OTHER_TENANT)) {
+            bases.put(caller, "staff", "For staff");
+            add(caller, "staff", "hours", "From 9.");
+        }
+        add(CALLER, DEFAULT, "hours", "From 10.");
+        for (int i = 0; i < 20; i++) {
+            add(CALLER, "staff", "more-" + i, "More.");
+        }
+        bases.put(CALLER, "new", "Nothing in it yet");
+        bases.remove(CALLER, "staff");
+        bases.remove(OTHER_TENANT, "staff");
+
+        assertThat(removed.delete("ten_a")).isEqualTo(21);
+
+        assertThat(removed.delete("ten_a")).isZero();
+        for (String table : List.of("documents", "document_versions", "chunks", "search_terms")) {
+            assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.knowledge_" + table)).as(table).containsExactly("3");
+        }
+        assertThat(TestDatabase.firstColumn(DATABASE, """
+                SELECT application_id || ' ' || external_id || ' ' || (removed_at IS NULL) FROM engine.knowledge_bases ORDER BY 1
+                """)).containsExactly("app_a default true", "app_a new true", "app_a2 staff true", "app_b staff false");
+    }
+
+    /** As when one of them stood still for so long that the other took over. */
+    @Test
+    void twoWorkersMayDeleteItTogether() throws Exception {
+        bases.put(CALLER, "staff", "For staff");
+        for (int i = 0; i < 25; i++) {
+            add(CALLER, "staff", "hours-" + i, "From 9.");
+        }
+        bases.remove(CALLER, "staff");
+
+        assertThat(atOnce(() -> removed.delete("ten_a"), () -> removed.delete("ten_a")).stream().mapToInt(Integer::intValue).sum())
+                .isEqualTo(25);
+
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT external_id FROM engine.knowledge_bases")).isEmpty();
+    }
+
+    /** Its document would be in a knowledge base that is gone, so that one stays until the document is there to be deleted. */
+    @Test
+    void aKnowledgeBaseStaysWhileAPushIsAddingToIt() throws Exception {
+        bases.put(CALLER, "staff", "For staff");
+        try (Connection push = TestDatabase.admin(DATABASE); Statement statement = push.createStatement()) {
+            push.setAutoCommit(false);
+            statement.execute("""
+                    INSERT INTO engine.knowledge_documents
+                        (document_id, tenant_id, application_id, knowledge_base_id, external_id, version, pieces)
+                    SELECT 'doc_1', tenant_id, application_id, knowledge_base_id, 'hours', 1, 1 FROM engine.knowledge_bases
+                    """);
+            assertThat(bases.remove(CALLER, "staff")).isTrue();
+
+            assertThat(removed.delete("ten_a")).isZero();
+
+            push.commit();
+        }
+        assertThat(removed.delete("ten_a")).isEqualTo(1);
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT external_id FROM engine.knowledge_bases")).isEmpty();
+    }
+
+    /** What is removed is not read any more, not even to be taken in. */
+    @Test
+    void theJobOfARemovedDocumentDoesNothing() throws SQLException {
+        bases.put(CALLER, "staff", "For staff");
+        Document pushed = ((Pushed.Taken) documents.push(CALLER, "staff", "hours", content("From 9."))).document();
+        bases.remove(CALLER, "staff");
+
+        assertThat(ingestion.run("ten_a", pushed.jobId())).isEqualTo(JobHandler.Outcome.MISSING);
+
+        assertThat(searchable()).isEmpty();
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.knowledge_search_terms")).containsExactly("0");
+    }
+
+    /** A worker that is told to stop leaves the rest to another. */
+    @Test
+    void aWorkerThatIsStoppedLeavesTheRest() throws SQLException {
+        bases.put(CALLER, "staff", "For staff");
+        for (int i = 0; i < 11; i++) {
+            add(CALLER, "staff", "hours-" + i, "From 9.");
+        }
+        bases.remove(CALLER, "staff");
+
+        Thread.currentThread().interrupt();
+        int deleted = removed.delete("ten_a");
+
+        assertThat(Thread.interrupted()).isTrue();
+        assertThat(deleted).isEqualTo(10);
+        assertThat(removed.delete("ten_a")).isEqualTo(1);
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT external_id FROM engine.knowledge_bases")).isEmpty();
+    }
+
+    @Test
+    void defaultIsNotRemoved() {
+        assertThatThrownBy(() -> bases.remove(CALLER, DEFAULT)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /** It was there when the push came, and is gone when the document would be written. */
+    @Test
+    void aPushKeepsNothingInAKnowledgeBaseThatIsRemovedMeanwhile() throws SQLException {
+        bases.put(CALLER, "staff", "For staff");
+        Jobs removing = new Jobs() {
+
+            @Override
+            public String start(Owner caller, String type) {
+                bases.remove(CALLER, "staff");
+                return jobs.start(caller, type);
+            }
+
+            @Override
+            public void cancel(Owner caller, String jobId) {
+                jobs.cancel(caller, jobId);
+            }
+
+            @Override
+            public Optional<Job> find(Owner caller, String jobId) {
+                return jobs.find(caller, jobId);
+            }
+        };
+
+        assertThat(new DatabaseDocuments(database, removing, new DatabaseApplications(database), DataClass.INTERNAL)
+                .push(CALLER, "staff", "hours", content("From 9."))).isEqualTo(new Pushed.NoKnowledgeBase());
+
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT document_id FROM engine.knowledge_documents")).isEmpty();
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT status FROM engine.jobs_jobs")).containsExactly("canceled");
+    }
+
+    /** Whoever names it while it is removed comes after the removal, and so makes a new one. */
+    @Test
+    void oneThatIsNamedWhileItIsRemovedIsMadeAnew() throws Exception {
+        bases.put(CALLER, "staff", "For staff");
+        try (Connection removal = TestDatabase.admin(DATABASE); Statement statement = removal.createStatement();
+                ExecutorService callers = Executors.newSingleThreadExecutor()) {
+            removal.setAutoCommit(false);
+            statement.execute("UPDATE engine.knowledge_bases SET removed_at = now() WHERE external_id = 'staff'");
+            Future<Put> put = callers.submit(() -> bases.put(CALLER, "staff", "Another name"));
+            await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE, """
+                    SELECT count(*) FROM pg_stat_activity WHERE usename = 'engine_app' AND wait_event_type = 'Lock'
+                    """)).containsExactly("1"));
+
+            removal.commit();
+
+            assertThat(put.get()).isInstanceOfSatisfying(Put.Made.class, made -> assertThat(made.base().name()).isEqualTo("Another name"));
+        }
     }
 
     /** Two instances may be asked for one at the same moment, or be the first that need default. */

@@ -410,6 +410,12 @@ final class TestApi {
                     .filter(each -> each.getKey().compareTo(at(caller, after)) > 0).limit(limit).map(Map.Entry::getValue).toList();
         }
 
+        @Override
+        public boolean remove(Owner caller, String externalId) {
+            calls.add("remove " + at(caller, externalId));
+            return kept.remove(at(caller, externalId)) != null;
+        }
+
         private static String at(Owner caller, String externalId) {
             return caller.tenantId() + "/" + caller.applicationId() + " " + externalId;
         }

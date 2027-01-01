@@ -32,6 +32,9 @@ public final class DocumentVectors implements JobHandler {
             FROM knowledge_vector_jobs j
             JOIN knowledge_documents d
                 ON d.tenant_id = j.tenant_id AND d.document_id = j.document_id AND d.searchable_version = j.version
+            JOIN knowledge_bases b
+                ON b.tenant_id = d.tenant_id AND b.application_id = d.application_id AND b.knowledge_base_id = d.knowledge_base_id
+                    AND b.removed_at IS NULL
             JOIN knowledge_document_versions v
                 ON v.tenant_id = j.tenant_id AND v.document_id = j.document_id AND v.version = j.version
             WHERE j.tenant_id = ? AND j.job_id = ?

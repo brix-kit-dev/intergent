@@ -934,6 +934,34 @@ paths:
           $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/RateLimited"
+    delete:
+      operationId: deleteKnowledgeBase
+      summary: Remove a knowledge base with all of its documents.
+      description: |
+        Searches find nothing of it from the answer on, and its documents no longer count towards the application's limit. The
+        documents themselves are deleted within minutes. Jobs that were still to take one of them in do nothing more, and end
+        as `canceled`, also within minutes. Answers already given stay as they are. The identifier is free again, and names an
+        empty knowledge base once it is made anew.
+
+        `default` stays, as `invalid_request` says. Repeat a removal that got no answer: `not_found` says it is done.
+      tags: [knowledge-bases]
+      x-callers: [server]
+      responses:
+        "204":
+          description: The knowledge base is gone.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /v1/knowledge-bases/{knowledge_base}/documents/{external_id}:
     parameters:

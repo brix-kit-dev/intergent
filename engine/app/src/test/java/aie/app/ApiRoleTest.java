@@ -1849,6 +1849,11 @@ class ApiRoleTest {
                 .contains("hours for staff.", "hours for default.");
         assertThat(postJson("/v1/retrieve", key, "{\"query\":\"opening hours\",\"knowledge_bases\":[\"stuff\"]}").statusCode()).isEqualTo(404);
         assertThat(modelKeys("PUT", "/v1/knowledge/documents/hours", key, body.formatted("nobody")).statusCode()).isEqualTo(404);
+
+        // Point 158-3: once it is removed, nothing finds what was in it.
+        assertThat(modelKeys("DELETE", "/v1/knowledge-bases/staff", key, null).statusCode()).isEqualTo(204);
+        assertThat(modelKeys("GET", documents.formatted("staff"), key, null).statusCode()).isEqualTo(404);
+        assertThat(postJson("/v1/retrieve", key, "{\"query\":\"opening hours\",\"knowledge_bases\":[\"staff\"]}").statusCode()).isEqualTo(404);
     }
 
     /**

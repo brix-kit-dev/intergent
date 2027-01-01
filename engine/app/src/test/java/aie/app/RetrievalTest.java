@@ -405,6 +405,24 @@ class RetrievalTest {
         }
     }
 
+    /** Point 158-3: a knowledge base is removed between the search and the reading of what it found. */
+    @Test
+    void nothingIsFoundOfAKnowledgeBaseThatIsRemovedDuringTheSearch() {
+        KnowledgeBases bases = new DatabaseKnowledgeBases(database);
+        bases.put(CALLER, "staff", "For staff");
+        ingestion.run("ten_a", push(CALLER, "staff", ID, content("Returns", "returns, for staff", DataClass.PUBLIC)).jobId());
+        add(CALLER, ID, "Parcels", "returns");
+        assertThat(find(retrieval, CALLER, List.of("staff", DEFAULT), "returns", 1)).extracting(Passage::knowledgeBase)
+                .containsExactly("staff");
+        Between slow = new Between(index, () -> { }, () -> { });
+        slow.afterFind = () -> bases.remove(CALLER, "staff");
+
+        assertThat(find(byWords(slow, DataClass.INTERNAL), CALLER, List.of("staff", DEFAULT), "returns", 1))
+                .extracting(Passage::knowledgeBase).containsExactly(DEFAULT);
+
+        assertThat(retrieval.find(CALLER, List.of("staff", DEFAULT), "returns", 1)).isEqualTo(new Retrieval.Result.NoKnowledgeBase("staff"));
+    }
+
     /**
      * Right after many documents came, PostgreSQL has counted none of them. A search must not go through all of them for
      * each piece then, which took half a minute for as many as these.

@@ -361,6 +361,24 @@ class KnowledgeControllerTest {
     }
 
     @Test
+    void aKnowledgeBaseIsRemovedButDefaultIsNot() throws Exception {
+        send("PUT", STAFF, "{\"name\":\"For staff\"}");
+
+        HttpResponse<String> removed = send("DELETE", STAFF, null);
+
+        assertThat(removed.statusCode()).isEqualTo(204);
+        assertThat(removed.body()).isEmpty();
+        assertThat(send("GET", STAFF, null).statusCode()).isEqualTo(404);
+        assertThat(send("DELETE", STAFF, null).statusCode()).isEqualTo(404);
+        HttpResponse<String> kept = send("DELETE", "/v1/knowledge-bases/default", null);
+        assertThat(kept.statusCode()).isEqualTo(400);
+        assertThat(JSON.readValue(kept.body(), Problem.class)).returns("invalid_request", Problem::getCode)
+                .returns("default cannot be removed, as every application keeps it, but each of its documents can", Problem::getDetail);
+        assertThat(TestApi.KNOWLEDGE_BASES.calls).containsExactly("put ten_test/app_test staff For staff", "remove ten_test/app_test staff",
+                "find ten_test/app_test staff", "remove ten_test/app_test staff");
+    }
+
+    @Test
     void knowledgeBasesAreListedPageByPage() throws Exception {
         for (String id : List.of("c", "a", "b")) {
             send("PUT", "/v1/knowledge-bases/" + id, "{\"name\":\"" + id + "\"}");

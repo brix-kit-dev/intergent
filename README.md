@@ -97,7 +97,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_OWNER_PASSWO
 | 数据库里缺 `engine` schema | 报错。它由 `create-roles.sql` 创建，`migrate` 不建 |
 | 数据库里缺 pgvector，或者缺 `extensions` schema | `knowledge` 的 V4 出错。也由 `create-roles.sql` 创建，见[开发数据库](#开发数据库) |
 | 表被别的事务锁住 | 等 10 秒就失败，否则请求会排在 `ALTER TABLE` 后面堵住 |
-| 库里已经有数据，`api` 或 `worker` 还开着 | 先停掉它们，`migrate` 返回 0 再启动新版本；中途失败就再跑到返回 0，不要退回旧版本。引擎还没有部署过，有几个脚本（`knowledge` 的 V5 到 V11）不管旧版本能不能接着用；有了真实流量以后，这样的改动分两次发布 |
+| 库里已经有数据，`api` 或 `worker` 还开着 | 先停掉它们，`migrate` 返回 0 再启动新版本；中途失败就再跑到返回 0，不要退回旧版本。引擎还没有部署过，有几个脚本（`knowledge` 的 V5 到 V12）不管旧版本能不能接着用；有了真实流量以后，这样的改动分两次发布 |
 | 同时跑两个 `migrate` | 后一个等前一个，最多 10 秒，等不到就失败。重跑即可 |
 | 数据库接受了连接却一直不回应 | 登录等 30 秒就失败，退出码 1，地址里的参数改不了这个时限。它只管登录，已经开始的 `ALTER TABLE` 再慢也不会被打断 |
 
@@ -393,6 +393,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 | `remove-old-events` | 1 小时 | 删掉结束满 3 天的回答的事件（第 155 点），一个租户一个租户地做，每个事务最多 10 条回答 |
 | `remove-anonymous-end-users` | 1 小时 | 删掉建了满 31 天的匿名终端用户（第 27 点），一个租户一个租户地做，每个事务最多 1,000 个 |
 | `remove-old-conversations` | 1 小时 | 删掉过了保留期的会话（第 156 点），见“会话”里的保留期 |
+| `delete-removed-knowledge-bases` | 1 分钟 | 把已经删掉的库和里面的文档真的删干净（第 158 点），一个租户一个租户地做，每个事务最多 10 份文档 |
 
 - **调度：** 用 [db-scheduler](https://github.com/kagkarlsson/db-scheduler)（Apache-2.0），每个任务下次什么时候做，记在系统表 `jobs_scheduled_tasks` 里。第一次启动马上做一遍。
 - **作业：** 每个作业在 `jobs_scheduled_tasks` 里占一行，只有租户号和作业号，做完就删；内容和状态在租户自己的表里。`worker` 每秒看一次有没有新的，一个 `worker` 同时最多做 6 件事，作业和上面的任务合起来算，手里有空才去拿下一个。
@@ -1746,6 +1747,7 @@ curl -s -X PUT http://127.0.0.1:18080/v1/knowledge-bases/staff -H "Authorization
 - **要先建再用：** 推、查、删文档或者检索时库号写错，都回 404，`detail` 写明是哪个库，不会悄悄新建一个谁也不查的库。
 - **回答现在只照 `default` 说：** 别的库里的内容，只有宿主的服务器用 `POST /v1/retrieve` 点名查得到，不会出现在给访客的回答里。以后由助手决定照哪几个库回答（第 164 点）。
 - **最多 100 个：** `default` 也算一个。满了回 422 `knowledge_limit_exceeded`，已经有的照样能改名。
+- **删：** `DELETE` 同一个地址，回 204。从这时起，这个库和里面的文档都查不到，也不再占额度；数据由 `worker` 在几分钟内删干净；还没开始的作业不再读它们，也不再送给模型算向量，十来分钟后变成 `canceled`。同一个号马上可以再建，是一个空的新库。`default` 删不掉，回 400，里面的文档可以一份一份删。已经给出的回答不变。
 
 **推送文档（第 144 点，[ADR-0006](docs/adr/0006-knowledge-rules.md)）：** 宿主用自己的文档号，把回答要照着说的内容推进来。推进 `default` 库的内容都可能出现在给任何访客的回答里，所以只推谁都能看的。能推、能删、能查进度、能检索；回答客户时也照着它们说（第 151 点，见[会话](#会话)里的“根据资料回答”）。
 

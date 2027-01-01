@@ -19,7 +19,9 @@ import aie.core.trust.api.DataClass;
 import aie.modules.knowledge.api.Documents;
 import aie.modules.knowledge.api.Documents.Content;
 import aie.modules.knowledge.api.Documents.Pushed;
+import aie.modules.knowledge.api.KnowledgeBases;
 import aie.modules.knowledge.internal.DatabaseDocuments;
+import aie.modules.knowledge.internal.DatabaseKnowledgeBases;
 import aie.modules.knowledge.internal.DocumentIngestion;
 import aie.modules.knowledge.internal.DocumentVectors;
 import aie.ports.DatabaseException;
@@ -294,7 +296,21 @@ class DocumentVectorsTest {
         assertThat(stored()).containsExactly("faq:opening-hours v2 #1 " + SPACE + " app_a public public [24,1]");
     }
 
-    /** The document is removed or replaced while the model works: nothing is kept, and the job ends. */
+    /** No model reads its text any more, though a worker has yet to delete it. */
+    @Test
+    void aDocumentInARemovedKnowledgeBaseGetsNone() throws SQLException {
+        KnowledgeBases bases = new DatabaseKnowledgeBases(database);
+        bases.put(CALLER, "staff", "For staff");
+        documents.push(CALLER, "staff", ID, new Content("Hours", "Open from nine.", null, "en", DataClass.PUBLIC, List.of("public")));
+        runNext();
+        bases.remove(CALLER, "staff");
+
+        assertThat(runNext()).as("it looks again, as for a document that is not there").isPresent();
+
+        assertThat(asked).isEmpty();
+        assertThat(stored()).isEmpty();
+    }
+
     /** The job of its vectors starts before it is told which version it is for, and the document may go in between. */
     @Test
     void aDocumentThatGoesAsItsJobStartsLeavesNoneBehind() throws SQLException {
@@ -325,6 +341,7 @@ class DocumentVectorsTest {
         assertThat(asked).isEmpty();
     }
 
+    /** The document is removed or replaced while the model works: nothing is kept, and the job ends. */
     @Test
     void vectorsOfAVersionThatIsGoneAreNotKept() throws SQLException {
         push("Open from nine.", DataClass.PUBLIC);

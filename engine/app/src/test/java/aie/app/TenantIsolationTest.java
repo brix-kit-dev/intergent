@@ -106,7 +106,7 @@ class TenantIsolationTest {
                     INSERT INTO jobs_jobs (job_id, tenant_id, application_id, type)
                     VALUES ('job_{tenant}', '{tenant}', 'app_{tenant}', 'document_ingestion')
                     """),
-            Sample.keptAndChanged("knowledge_bases", """
+            new Sample("knowledge_bases", """
                     INSERT INTO knowledge_bases (knowledge_base_id, tenant_id, application_id, external_id, name)
                     VALUES ('kb_{tenant}', '{tenant}', 'app_{tenant}', 'default', 'FAQ')
                     """),

@@ -126,6 +126,24 @@ class WorkerRoleTest {
         }
     }
 
+    /** Point 158-3: beside one that has the same ID now. */
+    @Test
+    void aWorkerDeletesRemovedKnowledgeBases(CapturedOutput output) throws SQLException {
+        TestDatabase.asAdmin(DATABASE, """
+                INSERT INTO engine.knowledge_bases (knowledge_base_id, tenant_id, application_id, external_id, name, removed_at)
+                VALUES ('kb_old', 'ten_a', 'app_a', 'staff', 'Staff', now()), ('kb_new', 'ten_a', 'app_a', 'staff', 'Staff', NULL);
+                INSERT INTO engine.knowledge_documents (document_id, tenant_id, application_id, knowledge_base_id, external_id, version)
+                VALUES ('doc_old', 'ten_a', 'app_a', 'kb_old', 'faq', 1), ('doc_new', 'ten_a', 'app_a', 'kb_new', 'faq', 1)
+                """);
+        try (ConfigurableApplicationContext worker = WorkerRole.start(arguments())) {
+            await().atMost(SOON).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE,
+                    "SELECT knowledge_base_id FROM engine.knowledge_bases WHERE external_id = 'staff'")).containsExactly("kb_new"));
+            assertThat(TestDatabase.firstColumn(DATABASE, "SELECT document_id FROM engine.knowledge_documents WHERE external_id = 'faq'"))
+                    .containsExactly("doc_new");
+            await().atMost(SOON).untilAsserted(() -> assertThat(output).contains("Deleted 1 documents of removed knowledge bases"));
+        }
+    }
+
     /** Each of the worker's own tasks has run at once, and comes again after its time. */
     @Test
     void theWorkersTasksComeAgain() throws SQLException {
@@ -133,7 +151,8 @@ class WorkerRoleTest {
             await().atMost(SOON).untilAsserted(() -> assertThat(TestDatabase.firstColumn(DATABASE, """
                     SELECT task_name || ' ' || round(extract(epoch FROM execution_time - last_success) / 60) || ' min'
                     FROM engine.jobs_scheduled_tasks WHERE last_success IS NOT NULL ORDER BY 1
-                    """)).containsExactly("end-unattended-answers 1 min", "remove-anonymous-end-users 60 min",
+                    """)).containsExactly("delete-removed-knowledge-bases 1 min", "end-unattended-answers 1 min",
+                    "remove-anonymous-end-users 60 min",
                     "remove-expired-idempotency-keys 60 min", "remove-old-conversations 60 min",
                     "remove-old-events 60 min"));
         }

@@ -26,6 +26,9 @@ public final class DocumentIngestion implements JobHandler {
             SELECT v.document_id, v.version, v.title, v.content, v.data_class, array_to_string(v.acl, ' ') AS acl, d.application_id
             FROM knowledge_document_versions v
             JOIN knowledge_documents d ON d.tenant_id = v.tenant_id AND d.document_id = v.document_id
+            JOIN knowledge_bases b
+                ON b.tenant_id = d.tenant_id AND b.application_id = d.application_id AND b.knowledge_base_id = d.knowledge_base_id
+                    AND b.removed_at IS NULL
             WHERE v.tenant_id = ? AND v.job_id = ?
             """;
     /** Holds the document until the transaction ends, as a push does, so neither comes between the other's statements. */
