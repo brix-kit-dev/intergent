@@ -313,7 +313,9 @@ class ModelsTest {
                 assertThat(body.get("stream").asBoolean()).isTrue();
                 assertThat(body.get("system").asString())
                         .isEqualTo(RegionPacks.read("jp").routes().get(Answers.TASK).prompts().get(CLAUDE).text());
-                assertThat(body.get("messages")).isEqualTo(json.readTree("[{\"role\":\"user\",\"content\":\"Hello\"}]"));
+                assertThat(body.get("messages")).as("the prompt's way to put a question without documents").isEqualTo(json.readTree(
+                        "[{\"role\":\"user\",\"content\":\"<documents>\\n(none)\\n</documents>\\n\\nThe customer's question:\\nHello"
+                                + "\\n\\nAnswer in the language of that question.\"}]"));
             });
             assertThat(metered).extracting(Metering.Use::model, Metering.Use::inputTokens, Metering.Use::outputTokens)
                     .containsExactly(tuple(GPT, 0L, 0L), tuple(CLAUDE, StandInAnthropic.INPUT_TOKENS, StandInAnthropic.OUTPUT_TOKENS));

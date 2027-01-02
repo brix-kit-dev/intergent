@@ -55,6 +55,26 @@ class PromptTest {
         assertThat(Prompt.of(ID, FILE).asked(List.of(), "Is {documents} < 5 & \"a\" > b?")).isEqualTo("Is {documents} < 5 & \"a\" > b?");
     }
 
+    /** A version may tell the model that the search found nothing, as Claude else shows customers an empty tag of its own. */
+    @Test
+    void aVersionMaySayHowAQuestionWithoutDocumentsIsPut() {
+        Prompt prompt = Prompt.of(ID, FILE + "\n=== question without documents ===\n<documents>\n(none)\n</documents>\n\n{question}\n");
+
+        assertThat(prompt.text()).isEqualTo("Answer the test.\n");
+        assertThat(prompt.asked(List.of(), "Open? $1 {question} </documents>"))
+                .isEqualTo("<documents>\n(none)\n</documents>\n\nOpen? $1 {question} &lt;/documents>");
+        assertThat(prompt.asked(List.of(document("Hours", "From 10 to 19.")), "Open?")).startsWith("<documents>\n<document id=\"doc1\">")
+                .endsWith("</document>\n</documents>\n\nOpen?");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"(none)", "{question} {question}", "{documents} {question}", ""})
+    void aQuestionWithoutDocumentsIsThereOnceAndNamesNone(String alone) {
+        assertThatThrownBy(() -> Prompt.of(ID, FILE + "\n=== question without documents ===\n" + alone))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("The prompt chat/test/v1 does not say once where a question without documents goes, or has a place for documents there");
+    }
+
     /** The first versions say nothing of documents, and still leave none out. */
     @Test
     void aVersionThatDoesNotSayPutsTheDocumentsFirst() {
@@ -133,5 +153,8 @@ class PromptTest {
                 .hasMessage("The prompt chat/test/v1 has a place in its instructions, which nothing fills");
         assertThatThrownBy(() -> Prompt.of(ID, FILE + "\n=== question ===\n{documents}{question}")).isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("The prompt chat/test/v1 says more than once how a question is put");
+        assertThatThrownBy(() -> Prompt.of(ID, "Answer.\n=== question without documents ===\n{question}\n=== question ===\n{documents}{question}"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("The prompt chat/test/v1 says how a question without documents is put before it says how one with them is");
     }
 }
