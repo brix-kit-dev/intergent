@@ -1,6 +1,7 @@
 package aie.ports;
 
 import java.io.InputStream;
+import java.util.List;
 
 /**
  * Reads files that take a program of their own to read, such as PDF, in a place apart from the engine (ADR-0007 rule 8). Such
@@ -19,11 +20,29 @@ public interface ParserPort {
      */
     Parsed parse(String format, InputStream file, long size);
 
+    /**
+     * Reads the letters in the pictures of some pages of a PDF, which takes seconds for each.
+     *
+     * @param pages which ones, from 1. The answer has them in this order, or only the first ones of them when these took long
+     * @throws ParserException when the parser broke off, for which the file may be the reason
+     */
+    Parsed recognize(InputStream file, long size, List<Integer> pages);
+
     /** What came of a file. */
     sealed interface Parsed {
 
-        /** The file as a web page, with its headings, lists and tables. */
-        record Page(String html) implements Parsed {
+        /**
+         * The file as web pages, with its headings, lists and tables.
+         *
+         * @param html one for each page of a PDF, and one in all for any other file
+         * @param pictures which pages of a PDF are pictures, as a scanner makes them, or cannot be read but by their looks, from 1
+         */
+        record Pages(List<String> html, List<Integer> pictures) implements Parsed {
+
+            public Pages {
+                html = List.copyOf(html);
+                pictures = List.copyOf(pictures);
+            }
         }
 
         /** The file cannot be read, now or later. */

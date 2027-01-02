@@ -11,6 +11,7 @@ import com.github.kagkarlsson.scheduler.task.helper.Tasks;
 import com.github.kagkarlsson.scheduler.task.schedule.FixedDelay;
 import com.zaxxer.hikari.HikariDataSource;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
@@ -52,6 +53,8 @@ public final class PgScheduler implements AutoCloseable {
     private static final Duration KEEPS_UNKNOWN = Duration.ofDays(36_500);
     /** Below this share of its threads at work, a worker looks for more before its time. */
     private static final double RUNNING_LOW = 0.5;
+
+    private static final String STEP_BACK = "UPDATE " + TABLE + " SET priority = priority - 1 WHERE task_name = ? AND task_instance = ?";
 
     private final HikariDataSource connections;
     private final Scheduler scheduler;
@@ -96,7 +99,7 @@ public final class PgScheduler implements AutoCloseable {
 
     private static Scheduler scheduler(HikariDataSource connections, JobPort.Line line, List<RecurringTask<Void>> tasks, int atOnce,
             JobPort.Runner jobs) {
-        return Scheduler.create(connections, job(line, jobs))
+        return Scheduler.create(connections, job(connections, line, jobs))
                 .startTasks(tasks)
                 .tableName(TABLE)
                 .threads(atOnce)
@@ -145,7 +148,7 @@ public final class PgScheduler implements AutoCloseable {
         return Tasks.recurring(task.name(), FixedDelay.of(task.every())).execute((instance, context) -> task.work().run());
     }
 
-    private static CustomTask<Void> job(JobPort.Line line, JobPort.Runner jobs) {
+    private static CustomTask<Void> job(HikariDataSource connections, JobPort.Line line, JobPort.Runner jobs) {
         return Tasks.custom(task(line), Void.class)
                 .onFailure(new FailureHandler.OnFailureRetryLater<>(AFTER_A_FAILURE))
                 .onDeadExecutionRevive()
@@ -153,9 +156,25 @@ public final class PgScheduler implements AutoCloseable {
                     String id = instance.getId();
                     int tenantEnds = id.indexOf(AFTER_TENANT);
                     return jobs.run(id.substring(0, tenantEnds), id.substring(tenantEnds + 1))
-                            .<CompletionHandler<Void>>map(wait -> (done, operations) -> operations.reschedule(done, Instant.now().plus(wait)))
+                            .<CompletionHandler<Void>>map(wait -> (done, operations) -> {
+                                if (wait.isZero()) {
+                                    stepBack(connections, line, id);
+                                }
+                                operations.reschedule(done, Instant.now().plus(wait));
+                            })
                             .orElseGet(CompletionHandler.OnCompleteRemove::new);
                 });
+    }
+
+    /** Or a job of many parts would be done before all those that came with a lower priority, as the library leaves it its own. */
+    private static void stepBack(HikariDataSource connections, JobPort.Line line, String id) {
+        try (Connection connection = connections.getConnection(); PreparedStatement update = connection.prepareStatement(STEP_BACK)) {
+            update.setString(1, task(line));
+            update.setString(2, id);
+            update.executeUpdate();
+        } catch (SQLException e) {
+            throw new DatabaseException("A job cannot be put behind others: " + e.getMessage(), e);
+        }
     }
 
     private static void check(HikariDataSource connections) {

@@ -16,7 +16,7 @@ jobs:
   verify:
     name: Engine
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       JDK_SHA256: 760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0 # Temurin 25.0.5.1, released 2026-11-18
       MAVEN_VERSION: 3.8.7

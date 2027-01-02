@@ -36,4 +36,4 @@ if ! grep -q '^ENGINE_FILES_SECRET_KEY=' .env; then
   echo "ENGINE_FILES_SECRET_KEY=$(openssl rand -hex 24)" >> .env
 fi
 
-docker compose up -d --wait
+docker compose up -d --wait --build

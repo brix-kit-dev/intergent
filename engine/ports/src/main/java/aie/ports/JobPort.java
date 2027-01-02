@@ -33,7 +33,10 @@ public interface JobPort {
     @FunctionalInterface
     interface Runner {
 
-        /** Runs the job once. Returns how long to wait before it runs again, or empty when it is over. */
+        /**
+         * Runs the job once. Returns how long to wait before it runs again, or empty when it is over. No wait at all is for one that
+         * did a part of its work: it waits for its turn alone, which comes later with each part, as if its tenant had started one more.
+         */
         Optional<Duration> run(String tenantId, String jobId);
     }
 }

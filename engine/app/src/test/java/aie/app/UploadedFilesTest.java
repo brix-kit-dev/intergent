@@ -52,6 +52,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.IntPredicate;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -517,11 +519,140 @@ class UploadedFilesTest {
         pushed("pdf", "Hours", uploaded("%PDF-1.7"));
         assertThat(scheduled).extracting(job -> job[2]).containsExactly("ORDINARY", "ORDINARY", "FILES", "FILES");
 
-        parser.answer = new Parsed.Page("<h1>Hours</h1><p>Open from twelve.</p>");
+        parser.answer = StandInParser.page("<h1>Hours</h1><p>Open from twelve.</p>");
         runJobs();
 
         assertThat(parser.asked).containsExactly("html 35", "pdf 8");
         assertThat(searchable()).contains("pdf v1: # Hours\n\nOpen from twelve.", "text v1: Open from ten.").hasSize(4);
+    }
+
+    /** What is under way, each run's wait. */
+    private List<Optional<Duration>> runUntilItEnds(Document document) {
+        List<Optional<Duration>> runs = new ArrayList<>();
+        do {
+            runs.add(runner.run("ten_a", document.jobId()));
+        } while (runs.getLast().isPresent() && runs.size() < 50);
+        return runs;
+    }
+
+    private static Parsed.Pages pdf(int pages, IntPredicate isPicture) {
+        List<Integer> all = IntStream.rangeClosed(1, pages).boxed().toList();
+        return new Parsed.Pages(all.stream().map(page -> isPicture.test(page) ? "" : "<p>Said on " + page + "</p>").toList(),
+                all.stream().filter(isPicture::test).toList());
+    }
+
+    /** Each run reads 20 of them, so that other files have their turn in between, and a new title needs none of it again. */
+    @Test
+    void thePicturesInAPdfAreReadSomeAtATime() throws SQLException {
+        parser.answer = pdf(45, page -> page > 3);
+        String file = uploaded("%PDF-1.7");
+        Document document = pushed("rules", "Rules", file);
+
+        assertThat(runUntilItEnds(document)).hasSize(5).startsWith(Optional.of(Duration.ZERO));
+        assertThat(parser.asked).containsExactly("pdf 8", "pages 4 to 23", "pages 24 to 43", "pages 44 to 45", "pdf 8");
+        assertThat(String.join("", searchable())).startsWith("rules v1: Said on 1\n\nSaid on 2\n\nSaid on 3\n\nSeen on 4\n\nSeen on 5").endsWith("Seen on 45");
+
+        parser.asked.clear();
+        runUntilItEnds(pushed("rules", "The rules", file));
+        assertThat(parser.asked).containsExactly("pdf 8");
+        assertThat(String.join("", searchable())).startsWith("rules v2: ").endsWith("Seen on 45");
+    }
+
+    /** What the file itself says is exact, such as a price, or what somebody typed into its form. It stays, and is not said twice. */
+    @Test
+    void whatTheFileSaysStaysBesideWhatOneSees() throws SQLException {
+        parser.answer = new Parsed.Pages(List.of("<p>- 1 -</p>", "<p>- 2 -</p>", "<p>4,800 yen</p>", "<p>- 4 -</p><p>Name: Sato</p>"), List.of(1, 2, 3, 4));
+        parser.recognized = new Parsed.Pages(List.of("<p>Open from ten.</p><p>-1 -</p>", "", "<p>4,300 yen</p>", "<p>Your name</p><p>- 4 -</p>"), List.of());
+
+        assertThat(job(ended(pushed("faq", "Hours", uploaded("%PDF-1.7")))).status()).isEqualTo(Status.SUCCEEDED);
+        assertThat(searchable()).containsExactly(
+                "faq v1: Open from ten.\n\n-1 -\n\n- 2 -\n\n4,300 yen\n\n4,800 yen\n\nYour name\n\n- 4 -\n\nName: Sato");
+    }
+
+    /** On a slow machine, or when the pages are full of letters, the parser stops early, and the next run begins where it did. */
+    @Test
+    void theParserMayReadFewerPagesThanItIsAskedFor() throws SQLException {
+        parser.answer = pdf(3, page -> true);
+        parser.recognized = new Parsed.Pages(List.of("<p>Seen.</p>"), List.of());
+
+        assertThat(job(ended(pushed("faq", "Hours", uploaded("%PDF-1.7")))).status()).isEqualTo(Status.SUCCEEDED);
+        assertThat(parser.asked).containsExactly("pdf 8", "pages 1 to 3", "pages 2 to 3", "pages 3 to 3", "pdf 8");
+        assertThat(searchable()).containsExactly("faq v1: Seen.\n\nSeen.\n\nSeen.");
+    }
+
+    /** A page of nothing but tags takes a hundred times its length in memory, so it is refused before anybody reads it. */
+    @Test
+    void whatIsSeenIsNotReadWhenItIsTooLong() {
+        parser.answer = pdf(1, page -> true);
+        parser.recognized = new Parsed.Pages(List.of("<p>Open from ten.</p>" + "<i></i>".repeat(50_000)), List.of());
+
+        assertThat(job(ended(pushed("tags", "Hours", uploaded("%PDF-1.7"))))).returns("file_too_large", Jobs.Job::errorCode);
+    }
+
+    /** All pages together may not say more than those of any other file. */
+    @Test
+    void whatIsSeenCountsForHowMuchAFileMaySay() {
+        parser.answer = pdf(600, page -> true);
+        parser.recognized = new Parsed.Pages(Collections.nCopies(20, "<p>" + "a".repeat(20_000) + "</p>"), List.of());
+
+        assertThat(job(ended(pushed("long", "Hours", uploaded("%PDF-1.7"))))).returns("file_too_large", Jobs.Job::errorCode);
+    }
+
+    private Document ended(Document document) {
+        runUntilItEnds(document);
+        return document;
+    }
+
+    @Test
+    void picturesThatSayNothingOrTooMuchFailTheJob() {
+        parser.answer = pdf(2, page -> true);
+        parser.recognized = new Parsed.Pages(List.of("", ""), List.of());
+        assertThat(job(ended(pushed("empty", "Hours", uploaded("%PDF-1.7"))))).returns("file_unreadable", Jobs.Job::errorCode);
+
+        parser.recognized = new Parsed.Pages(List.of("", "<p>" + "a".repeat(20_001)), List.of());
+        assertThat(job(ended(pushed("much", "Hours", uploaded("%PDF-1.7 "))))).returns("file_too_large", Jobs.Job::errorCode);
+
+        parser.recognized = new Parsed.Refused(Reason.TOO_LARGE);
+        assertThat(job(ended(pushed("long", "Hours", uploaded("%PDF-1.7  "))))).returns("file_too_large", Jobs.Job::errorCode);
+    }
+
+    /** What was read before the parser broke off, or was another's, stays. */
+    @Test
+    void picturesWaitForTheParserToo() {
+        parser.answer = pdf(25, page -> true);
+        Document document = pushed("rules", "Rules", uploaded("%PDF-1.7"));
+        runner.run("ten_a", document.jobId());
+        runner.run("ten_a", document.jobId());
+
+        parser.recognized = new Parsed.Busy();
+        assertThat(runner.run("ten_a", document.jobId())).contains(Duration.ofSeconds(10));
+        parser.broken = true;
+        assertThat(runner.run("ten_a", document.jobId())).contains(Duration.ofSeconds(10));
+        parser.broken = false;
+        parser.recognized = null;
+        parser.asked.clear();
+
+        assertThat(job(ended(document)).status()).isEqualTo(Status.SUCCEEDED);
+        assertThat(parser.asked).containsExactly("pages 21 to 25", "pdf 8");
+    }
+
+    /** They are of no more use, and nothing of the file is to stay. */
+    @Test
+    void thePicturesOfADocumentThatIsRemovedAreNotReadAndGoWithItsFile() throws SQLException {
+        parser.answer = pdf(25, page -> true);
+        Document document = pushed("rules", "Rules", uploaded("%PDF-1.7"));
+        runner.run("ten_a", document.jobId());
+        runner.run("ten_a", document.jobId());
+        assertThat(rows("SELECT count(*) || ' ' || count(content) FROM engine.knowledge_file_pages")).containsExactly("25 20");
+
+        documents.remove(CALLER, DEFAULT, "rules");
+        parser.asked.clear();
+        runUntilItEnds(document);
+        files.removeUnused("ten_a");
+
+        assertThat(parser.asked).isEmpty();
+        assertThat(rows("SELECT page::text FROM engine.knowledge_file_pages")).isEmpty();
+        assertNothingIsKept();
     }
 
     @ParameterizedTest
@@ -550,7 +681,7 @@ class UploadedFilesTest {
         sql("UPDATE engine.jobs_jobs SET created_at = now() - interval '5 hours'");
         parser.answer = new Parsed.Absent();
         assertThat(runner.run("ten_a", document.jobId())).as("when one runs again that waits for long").contains(Duration.ofMinutes(1));
-        parser.answer = new Parsed.Page("Open from ten.");
+        parser.answer = StandInParser.page("Open from ten.");
         runJobs();
 
         assertThat(job(document).status()).isEqualTo(Status.SUCCEEDED);
@@ -565,7 +696,7 @@ class UploadedFilesTest {
         assertThat(job(document).status().underWay()).isTrue();
 
         parser.broken = false;
-        parser.answer = new Parsed.Page("Open from ten.");
+        parser.answer = StandInParser.page("Open from ten.");
         runJobs();
 
         assertThat(job(document).status()).isEqualTo(Status.SUCCEEDED);

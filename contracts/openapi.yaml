@@ -1197,9 +1197,9 @@ paths:
         The text comes as `content`, or in a file of createFile's that `file_id` names. A file that is not there, or that another
         document has taken, is `not_found`. What a file holds shows only once it is read, so its job ends as `failed`, with
         `knowledge_limit_exceeded` when the document is too much, with `file_encrypted` when the file has a password, and with
-        `file_unreadable` when it is broken or there is nothing to read in it, as in a scan. `file_too_large` is one of more than
-        1,000 pages, one that takes too long or too much memory to read, and a web page of more than 10 million characters, the
-        pictures inside it not counted.
+        `file_unreadable` when it is broken or there is nothing to read in it. `file_too_large` is one of more than
+        1,000 pages, one that takes too long or too much memory to read, one with the picture of a page that has more than 20,000
+        letters, and a web page of more than 10 million characters, the pictures inside it not counted.
         Searches go on finding the version before then.
       tags: [knowledge]
       x-callers: [server]

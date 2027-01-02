@@ -21,6 +21,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import javax.tools.ToolProvider;
 
 /**
@@ -30,13 +31,16 @@ import javax.tools.ToolProvider;
  * and all it left is removed, and if anything stays, this program ends, and the container with it.
  *
  * <p>It looks at neither the file nor the answer, and passes them on. {@code PUT /pdf}, {@code /docx} and {@code /html} with
- * the file answer 200 with the page that the file makes, 422 with one of the words {@code encrypted}, {@code unreadable} and
- * {@code too_large}, or 503 while another file is being read.
+ * the file answer 200 with the pages that the file makes, 422 with one of the words {@code encrypted}, {@code unreadable} and
+ * {@code too_large}, or 503 while another file is being read. {@code PUT /scan?pages=3,4} with a PDF answers what one sees on
+ * those pages, or on the first ones of them.
  */
 public final class Keeper {
 
     private static final int PORT = 9998;
     private static final Set<String> FORMATS = Set.of("/pdf", "/docx", "/xlsx", "/pptx", "/csv", "/html");
+    /** Pages of a PDF that are pictures. */
+    private static final Pattern SCAN = Pattern.compile("/scan\\?pages=\\d{1,4}(,\\d{1,4}){0,99}");
     /** As much as a host may upload, and as much as the engine reads of an answer. */
     private static final long MOST_IN = 50L * 1024 * 1024;
     private static final int MOST_OUT = 32 * 1024 * 1024;
@@ -63,7 +67,7 @@ public final class Keeper {
     private static final String LIBRARIES = System.getProperty("java.class.path");
 
     private final String heap;
-    /** How long a page may take, as the answer grows page by page, and how long a file may. */
+    /** How long a page may take, as the answer grows page by page, and how long a file may. One that is a picture has all that time. */
     private final Duration page;
     private final Duration file;
     /** One file at a time, so that what one reader may use is not taken from another. */
@@ -104,8 +108,8 @@ public final class Keeper {
             if (isFromHere(exchange.getRemoteAddress().getAddress())) {
                 return;
             }
-            String format = exchange.getRequestURI().getPath();
-            if (!exchange.getRequestMethod().equals("PUT") || !FORMATS.contains(format)) {
+            String asked = exchange.getRequestURI().toString();
+            if (!exchange.getRequestMethod().equals("PUT") || !FORMATS.contains(asked) && !SCAN.matcher(asked).matches()) {
                 send(exchange, new Answer(404, "not_found"));
                 return;
             }
@@ -115,7 +119,7 @@ public final class Keeper {
             }
             Answer answer;
             try {
-                answer = read(format.substring(1), exchange.getRequestBody());
+                answer = read(asked.substring(1).replace("?pages=", " "), exchange.getRequestBody());
             } finally {
                 // The next one starts while this one's answer is on its way.
                 Thread.ofPlatform().start(this::next);
@@ -133,7 +137,7 @@ public final class Keeper {
 
     private Answer read(String format, InputStream file) throws InterruptedException {
         long start = System.nanoTime();
-        Passing passing = new Passing(reader, user);
+        Passing passing = new Passing(reader, user, format.startsWith("scan") ? this.file : page);
         Thread in = Thread.ofVirtual().start(() -> passing.in(format, file));
         Thread.ofVirtual().start(passing::limit);
         passing.out();
@@ -155,6 +159,7 @@ public final class Keeper {
 
         private final Process reader;
         private final int user;
+        private final Duration silence;
         /** In pieces, as this program has little memory for the whole of it twice. */
         private final List<byte[]> said = new ArrayList<>();
         private final long start = System.nanoTime();
@@ -163,9 +168,11 @@ public final class Keeper {
         private volatile boolean tooMuch;
         private volatile boolean over;
 
-        Passing(Process reader, int user) {
+        /** @param silence for how long it may say nothing */
+        Passing(Process reader, int user, Duration silence) {
             this.reader = reader;
             this.user = user;
+            this.silence = silence;
         }
 
         /** A reader that stops reading has seen enough, and says why. */
@@ -212,7 +219,7 @@ public final class Keeper {
 
         void limit() {
             try {
-                while (since(moved).compareTo(page) < 0 && since(start).compareTo(file) < 0) {
+                while (since(moved).compareTo(silence) < 0 && since(start).compareTo(file) < 0) {
                     Thread.sleep(500);
                     if (over) {
                         return;

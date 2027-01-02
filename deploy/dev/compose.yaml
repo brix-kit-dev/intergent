@@ -43,12 +43,13 @@ services:
 
   # Reads the files that hosts upload, apart from everything (point 171, ADR-0007 rule 8). It has no secrets, and its network
   # leads nowhere. Keeper.java reads each file in a process of its own, as a user of its own, and needs these few rights for
-  # that; its reader has none. `init` takes away what a reader leaves running. 1,000 pages take some 30 seconds.
+  # that; its reader has none. `init` takes away what a reader leaves running. 1,000 pages take some 30 seconds,
+  # and one that is a picture takes as long as 200 of them.
   parser:
-    image: apache/tika:4.3.0@sha256:12c38d08541b5cfc5b2da7c1da8f561444fefed96a34ced42d3241c98f073864 # released 2026-12-09
+    build: ../parser
     container_name: aie-parser
     entrypoint: [java, -Xmx128m, -XX:+UseSerialGC, -XX:+ExitOnOutOfMemoryError, -XX:-UsePerfData, -cp, /opt/tika-server/lib/*, /parser/Keeper.java]
-    # The reader, its memory, and how many seconds it has for a page and for a file.
+    # The reader, its memory, and how many seconds it has for a page and for a file. Pages that are pictures have those of a file.
     command: [/parser/Reader.java, 640m, "60", "300"]
     user: "0:0"
     init: true
@@ -57,8 +58,8 @@ services:
     cap_drop: [ALL]
     cap_add: [CHOWN, KILL, SETGID, SETUID]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 1g
-    memswap_limit: 1g
+    mem_limit: 1536m
+    memswap_limit: 1536m
     cpus: 2
     pids_limit: 512
     restart: unless-stopped

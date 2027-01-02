@@ -8,13 +8,17 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Enumeration;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
+import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.poi.openxml4j.opc.OPCPackage;
@@ -23,6 +27,8 @@ import org.apache.tika.exception.EncryptedDocumentException;
 import org.apache.tika.extractor.EmbeddedDocumentExtractor;
 import org.apache.tika.io.TikaInputStream;
 import org.apache.tika.metadata.Metadata;
+import org.apache.tika.metadata.PDF;
+import org.apache.tika.metadata.Property;
 import org.apache.tika.metadata.TikaCoreProperties;
 import org.apache.tika.parser.ParseContext;
 import org.apache.tika.parser.Parser;
@@ -37,6 +43,7 @@ import org.jsoup.nodes.Document;
 import org.xml.sax.Attributes;
 import org.xml.sax.ContentHandler;
 import org.xml.sax.SAXException;
+import org.xml.sax.helpers.DefaultHandler;
 
 /**
  * Reads one file, whose format and bytes come on its standard input, and writes the page that it makes on its standard output.
@@ -53,6 +60,11 @@ public final class Reader {
     private static final int MOST_PAGES = 1_000;
     /** How much the parts of a file of Office may be together, once unpacked. */
     private static final long MOST_UNPACKED = 300L * 1024 * 1024;
+    /**
+     * Stands after each page of a PDF, and after the whole of any other file. Once more after the last of them, there are the
+     * numbers of the pages that have to be read as pictures, with spaces between them.
+     */
+    static final char END_OF_PAGE = '\f';
     /** How long a web page may be without the pictures inside it, in characters. */
     private static final int MOST_OF_A_PAGE = 10 * 1024 * 1024;
     /** A picture inside a page, as some programs write them. It may be most of the page, and says nothing. */
@@ -90,11 +102,22 @@ public final class Reader {
         Runtime.getRuntime().halt(how);
     }
 
-    private static int read(String format, Path file, OutputStream out) throws IOException {
-        ContentHandler page = new ToHTMLContentHandler(out, "UTF-8");
+    private static int read(String asked, Path file, OutputStream out) throws IOException {
+        String[] format = asked.split(" ", 2);
+        ContentHandler page = new Html(out);
         try {
-            switch (format) {
-                case "pdf" -> parse(pdf(), file, new Pages(page, true));
+            switch (format[0]) {
+                case "pdf" -> {
+                    Metadata metadata = new Metadata();
+                    try (PdfPages pages = new PdfPages(out, file, metadata)) {
+                        parse(pdf(), file, pages, metadata);
+                        return pages.number == 0 ? UNREADABLE : DONE;
+                    }
+                }
+                case "scan" -> {
+                    Scans.read(file, Stream.of(format[1].split(",")).map(Integer::valueOf).toList(), out);
+                    return DONE;
+                }
                 case "docx", "xlsx", "pptx" -> {
                     if (!isZip(file)) {
                         return ENCRYPTED; // Office puts a document with a password into a file of its old kind.
@@ -102,11 +125,11 @@ public final class Reader {
                     if (unpacked(file) > MOST_UNPACKED) {
                         return TOO_LARGE;
                     }
-                    office(format, file, page);
+                    office(format[0], file, page);
                 }
                 case "csv" -> Sheets.values(file, page);
                 case "html" -> {
-                    String text = PICTURE.matcher(Files.readString(file)).replaceAll("");
+                    String text = PICTURE.matcher(Files.readString(file)).replaceAll("").replace(END_OF_PAGE, ' ');
                     if (text.length() > MOST_OF_A_PAGE) {
                         return TOO_LARGE;
                     }
@@ -114,8 +137,9 @@ public final class Reader {
                     read.outputSettings().prettyPrint(false);
                     out.write(read.outerHtml().getBytes(StandardCharsets.UTF_8));
                 }
-                default -> throw new IOException("No such format: " + format);
+                default -> throw new IOException("No such format: " + asked);
             }
+            out.write(END_OF_PAGE);
             return DONE;
         } catch (EncryptedDocumentException e) {
             return ENCRYPTED;
@@ -141,14 +165,14 @@ public final class Reader {
      */
     private static void office(String format, Path file, ContentHandler page) throws Exception {
         Metadata metadata = switch (format) {
-            case "docx" -> parse(new OOXMLParser(), file, new Pages(page, false));
+            case "docx" -> parse(new OOXMLParser(), file, new Pages(page, false), new Metadata());
             case "xlsx" -> Sheets.workbook(file, page, context());
             default -> {
                 Slides slides;
                 try (OPCPackage deck = OPCPackage.open(file.toFile(), PackageAccess.READ)) {
                     slides = new Slides(page, deck, MOST_PAGES);
                 }
-                yield parse(new OOXMLParser(), file, slides);
+                yield parse(new OOXMLParser(), file, slides, new Metadata());
             }
         };
         if (metadata.get(TikaCoreProperties.TIKA_META_EXCEPTION_WARNING) != null) {
@@ -156,8 +180,7 @@ public final class Reader {
         }
     }
 
-    private static Metadata parse(Parser parser, Path file, ContentHandler page) throws Exception {
-        Metadata metadata = new Metadata();
+    private static Metadata parse(Parser parser, Path file, ContentHandler page, Metadata metadata) throws Exception {
         try (TikaInputStream in = TikaInputStream.get(file, metadata)) {
             parser.parse(in, page, metadata, context());
         }
@@ -222,15 +245,17 @@ public final class Reader {
             pdf.addPage(new PDPage());
             pdf.save(file.toFile());
         }
-        ContentHandler page = new ToHTMLContentHandler(new ByteArrayOutputStream(), "UTF-8");
-        parse(pdf(), file, new Pages(page, true));
+        Metadata metadata = new Metadata();
+        try (PdfPages pages = new PdfPages(OutputStream.nullOutputStream(), file, metadata)) {
+            parse(pdf(), file, pages, metadata);
+        }
         try (ZipOutputStream word = new ZipOutputStream(Files.newOutputStream(file))) {
             for (Map.Entry<String, String> part : LEAST_OF_WORD.entrySet()) {
                 word.putNextEntry(new ZipEntry(part.getKey()));
                 word.write(part.getValue().getBytes(StandardCharsets.UTF_8));
             }
         }
-        parse(new OOXMLParser(), file, new Pages(page, false));
+        parse(new OOXMLParser(), file, new Pages(new Html(OutputStream.nullOutputStream()), false), new Metadata());
         Files.delete(file);
     }
 
@@ -248,6 +273,159 @@ public final class Reader {
         }
     }
 
+    /** A web page, in which nothing looks like the end of one. */
+    static final class Html extends ToHTMLContentHandler {
+
+        Html(OutputStream out) throws IOException {
+            super(out, "UTF-8");
+        }
+
+        @Override
+        public void characters(char[] text, int from, int length) throws SAXException {
+            super.characters(new String(text, from, length).replace(END_OF_PAGE, ' ').toCharArray(), 0, length);
+        }
+    }
+
+    /**
+     * Writes each page of a PDF by itself, and sees which ones are pictures of a page, as a scanner makes them, or say something
+     * else than one sees.
+     */
+    private static final class PdfPages extends DefaultHandler implements AutoCloseable {
+
+        /** How many letters a page has that has no text. */
+        private static final int NONE = 10;
+        /** How many a picture of a page may have beside it, such as a number that was put on each page later. */
+        private static final int FEW = 100;
+        /** Of how many letters one may have no meaning in the file, so that nobody can tell what they say but by their looks. */
+        private static final int UNKNOWN = 5;
+
+        private final OutputStream out;
+        private final Path file;
+        private final Metadata metadata;
+        private final ByteArrayOutputStream page = new ByteArrayOutputStream();
+        private final List<String> pictures = new ArrayList<>();
+        private ContentHandler to = new DefaultHandler();
+        private PDDocument pdf;
+        private int number;
+        private boolean inBody;
+        /** How deep in the page, or 0. What a form in the file says comes after the last one, and stays with it. */
+        private int depth;
+
+        /** @param metadata in which the library counts the letters of each page */
+        PdfPages(OutputStream out, Path file, Metadata metadata) {
+            this.out = out;
+            this.file = file;
+            this.metadata = metadata;
+        }
+
+        @Override
+        public void startElement(String uri, String name, String qName, Attributes attributes) throws SAXException {
+            if (!inBody) {
+                inBody = name.equals("body");
+                return;
+            }
+            if (depth == 0 && name.equals("div") && "page".equals(attributes.getValue("class"))) {
+                end();
+                if (++number > MOST_PAGES) {
+                    throw new TooManyPages();
+                }
+                depth = 1;
+                try {
+                    to = new Pages(new Html(page), true);
+                } catch (IOException e) {
+                    throw new SAXException(e);
+                }
+                to.startPrefixMapping("", uri);
+            } else if (depth > 0) {
+                depth++;
+            }
+            to.startElement(uri, name, qName, attributes);
+        }
+
+        @Override
+        public void endElement(String uri, String name, String qName) throws SAXException {
+            if (depth == 0 && name.equals("body")) {
+                inBody = false;
+            }
+            if (!inBody) {
+                return;
+            }
+            to.endElement(uri, name, qName);
+            if (depth > 0 && --depth == 0) {
+                int unknown = last(PDF.UNMAPPED_UNICODE_CHARS_PER_PAGE);
+                int known = last(PDF.CHARACTERS_PER_PAGE) - unknown;
+                if (unknown * UNKNOWN > known) {
+                    to.endDocument();
+                    page.reset(); // What is known of it makes no sense without the rest.
+                    pictures.add(Integer.toString(number));
+                } else if (known < NONE || known < FEW && isPicture()) {
+                    pictures.add(Integer.toString(number));
+                }
+            }
+        }
+
+        private int last(Property counted) {
+            int[] all = metadata.getIntValues(counted);
+            return all.length == 0 ? 0 : all[all.length - 1];
+        }
+
+        private boolean isPicture() throws SAXException {
+            try {
+                if (pdf == null) {
+                    pdf = Loader.loadPDF(file.toFile());
+                }
+                return Scans.isPicture(pdf.getPage(number - 1));
+            } catch (IOException e) {
+                throw new SAXException(e);
+            }
+        }
+
+        @Override
+        public void characters(char[] text, int from, int length) throws SAXException {
+            if (inBody) {
+                to.characters(text, from, length);
+            }
+        }
+
+        @Override
+        public void ignorableWhitespace(char[] text, int from, int length) throws SAXException {
+            characters(text, from, length);
+        }
+
+        /** Of the page before, or of nothing yet. */
+        private void end() throws SAXException {
+            if (number == 0) {
+                return;
+            }
+            to.endDocument();
+            try {
+                page.writeTo(out);
+                out.write(END_OF_PAGE);
+                out.flush();
+            } catch (IOException e) {
+                throw new SAXException(e);
+            }
+            page.reset();
+        }
+
+        @Override
+        public void endDocument() throws SAXException {
+            end();
+            try {
+                out.write(String.join(" ", pictures).getBytes(StandardCharsets.US_ASCII));
+            } catch (IOException e) {
+                throw new SAXException(e);
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (pdf != null) {
+                pdf.close();
+            }
+        }
+    }
+
     /**
      * Leaves out what a PDF or a Word file itself marks as no part of its text, such as the numbers of its pages and the comments
      * of whoever worked on it, what its links lead to, and what its pictures are called.
@@ -260,7 +438,6 @@ public final class Reader {
         private static final Set<String> NOT_TEXT = Set.of("artifact", "annotation", "comment");
 
         private final boolean joins;
-        private int pages;
         /** How deep in what is left out, or 0. */
         private int left;
         private char last;
@@ -277,9 +454,6 @@ public final class Reader {
             if (left > 0 || name.equals("img") || kind != null && NOT_TEXT.contains(kind)) {
                 left++;
                 return;
-            }
-            if ("page".equals(kind) && ++pages > MOST_PAGES) {
-                throw new TooManyPages();
             }
             between(name);
             super.startElement(uri, name, qName, attributes);
@@ -318,13 +492,13 @@ public final class Reader {
             StringBuilder kept = new StringBuilder(length + 1);
             for (int i = from; i < from + length; i++) {
                 char c = text[i];
-                if (joins && c == '\n' && !lineEnds && isUnspaced(last)) {
+                if (joins && c == '\n' && !lineEnds && Letters.isUnspaced(last)) {
                     lineEnds = true;
                     continue;
                 }
                 if (lineEnds) {
                     lineEnds = false;
-                    if (!isUnspaced(c)) {
+                    if (!Letters.isUnspaced(c)) {
                         kept.append('\n');
                     }
                 }
@@ -339,17 +513,6 @@ public final class Reader {
             if (left == 0) {
                 characters(text, from, length);
             }
-        }
-
-        private static boolean isUnspaced(char c) {
-            return switch (Character.UnicodeBlock.of(c)) {
-                case Character.UnicodeBlock b when b == Character.UnicodeBlock.CJK_SYMBOLS_AND_PUNCTUATION
-                        || b == Character.UnicodeBlock.HALFWIDTH_AND_FULLWIDTH_FORMS -> true;
-                case null, default -> switch (Character.UnicodeScript.of(c)) {
-                    case HAN, HIRAGANA, KATAKANA -> true;
-                    default -> false;
-                };
-            };
         }
     }
 }

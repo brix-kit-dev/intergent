@@ -60,6 +60,11 @@ public final class JobRunner implements JobPort.Runner {
             UPDATE jobs_jobs SET status = 'queued', failures = failures - 1
             WHERE job_id = ? AND attempts = ? AND finished_at IS NULL
             """;
+    /** What went wrong before does not count any more, as the job gets on. */
+    private static final String PART = """
+            UPDATE jobs_jobs SET status = 'queued', failures = 0
+            WHERE job_id = ? AND attempts = ? AND finished_at IS NULL
+            """;
     private static final String END = """
             UPDATE jobs_jobs SET status = ?, error_code = ?, finished_at = now()
             WHERE job_id = ? AND attempts = ? AND finished_at IS NULL
@@ -112,7 +117,7 @@ public final class JobRunner implements JobPort.Runner {
         Duration age = begun.get().age();
         return switch (outcome) {
             case DONE -> end(tenantId, jobId, attempt, Status.SUCCEEDED, null);
-            case MORE -> again(LOOK, tenantId, jobId, attempt, Duration.ZERO);
+            case MORE -> again(PART, tenantId, jobId, attempt, Duration.ZERO);
             case LATER -> again(LOOK, tenantId, jobId, attempt, within(LATER_SOONEST, age, LATER_LATEST));
             case BUSY -> again(LOOK, tenantId, jobId, attempt, within(TURN_SOONEST, age, TURN_LATEST));
             case MISSING -> age.compareTo(MISSING_FOR) >= 0

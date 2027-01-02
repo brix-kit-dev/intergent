@@ -16,14 +16,18 @@ import java.util.regex.Pattern;
 import org.testcontainers.containers.BindMode;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
-import org.testcontainers.utility.DockerImageName;
+import org.testcontainers.images.builder.ImageFromDockerfile;
 
 /** The container that reads files, as deploy/dev/compose.yaml has it. */
 public final class TestParser {
 
     private static final int PORT = 9998;
     private static final String LOCALHOST = "127.0.0.1";
-    private static final long MEMORY = 1024L * 1024 * 1024;
+    private static final long MEMORY = 1536L * 1024 * 1024;
+
+    /** It stays, as it takes minutes to build, and is built anew only when its file changes. */
+    private static final ImageFromDockerfile IMAGE = new ImageFromDockerfile("aie-parser-test", false)
+            .withDockerfile(repository().resolve("deploy/parser/Dockerfile"));
 
     private TestParser() {
     }
@@ -40,7 +44,7 @@ public final class TestParser {
      * @param file how many seconds it may take for a file
      */
     static GenericContainer<?> container(Path reader, String page, String file) {
-        return new GenericContainer<>(DockerImageName.parse(inCompose("image: (apache/tika:\\S+)")))
+        return new GenericContainer<>(IMAGE)
                 .withFileSystemBind(repository().resolve("deploy/parser").toString(), "/parser", BindMode.READ_ONLY)
                 .withFileSystemBind(reader.toAbsolutePath().toString(), "/parser/Reader.java", BindMode.READ_ONLY)
                 .withTmpFs(Map.of("/tmp", "size=256m,mode=755"))
@@ -64,7 +68,7 @@ public final class TestParser {
 
     /** The list of the parser's under this name. */
     private static String[] list(String name) {
-        return inCompose("image: apache/tika:(?s:.*?)\n    " + name + ": \\[(.*)]").replace("\"", "").split(", ");
+        return inCompose("build: ../parser\n(?s:.*?)\n    " + name + ": \\[(.*)]").replace("\"", "").split(", ");
     }
 
     private static String inCompose(String sought) {

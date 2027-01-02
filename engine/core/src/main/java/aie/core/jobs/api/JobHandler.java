@@ -33,7 +33,7 @@ public interface JobHandler {
     enum Outcome {
         /** It is done, now or by a run before. */
         DONE,
-        /** A part of it is done, and the next run, which comes as soon as the jobs of others leave room, does more. */
+        /** A part of it is done, and the next run does more. Each part puts it behind others, as if its tenant had started one more job. */
         MORE,
         /** It could do nothing now, for a reason that is not its own and passes, so it looks again later, however long it takes. */
         LATER,

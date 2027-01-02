@@ -1,8 +1,10 @@
 package aie.adapters.parsertika;
 
+import static aie.adapters.parsertika.TestFiles.WHOLE_PAGE;
 import static aie.adapters.parsertika.TestFiles.box;
 import static aie.adapters.parsertika.TestFiles.number;
 import static aie.adapters.parsertika.TestFiles.paragraph;
+import static aie.adapters.parsertika.TestFiles.picture;
 import static aie.adapters.parsertika.TestFiles.row;
 import static aie.adapters.parsertika.TestFiles.tokyo;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -67,8 +69,8 @@ class TikaParserTest {
     }
 
     private static String html(Parsed parsed) {
-        assertThat(parsed).isInstanceOf(Parsed.Page.class);
-        return ((Parsed.Page) parsed).html();
+        assertThat(parsed).isInstanceOf(Parsed.Pages.class);
+        return String.join("", ((Parsed.Pages) parsed).html());
     }
 
     private static Parsed tell(String what) {
@@ -85,8 +87,101 @@ class TikaParserTest {
         String page = page("pdf", TestFiles.pdf(List.of("会社は、労働者の採用に当たり、男女かかわりなく均等な機", "会を与えます。"),
                 List.of("Returns are taken for", "30 days.")));
 
-        assertThat(page.split("<div class=\"page\">")).hasSize(3);
+        assertThat(page.split("<div class=\"page\"")).hasSize(3);
         assertThat(page).contains("均等な機会を与えます。").containsPattern("taken for\\s+30 days");
+    }
+
+    /** A scanner says at most which page it is. Of a file that lost what its letters mean, one sees more than it says. */
+    @Test
+    void thePagesOfAPdfThatArePicturesAreNamed() {
+        Parsed.Pages read = (Parsed.Pages) parse("pdf", TestFiles.pdf(List.of("Returns are taken for 30 days."), List.of("- 2 -", picture("across.png", WHOLE_PAGE)),
+                List.of(), List.of("Our shop has a sign.", picture("across.png", "200 0 0 283 60 300")), List.of(TestFiles.meaningless("Returns are taken"), "for 30 days."),
+                List.of("The sign again, and all that one reads below it, in so many words that it needs no more of them than these.", picture("across.png", WHOLE_PAGE))));
+
+        assertThat(read.pictures()).containsExactly(2, 3, 5);
+        assertThat(read.html()).hasSize(6);
+        assertThat(read.html().get(1)).contains("- 2 -");
+        assertThat(read.html().get(4)).doesNotContain("days");
+    }
+
+    private static List<String> recognized(byte[] pdf, Integer... pages) {
+        Parsed parsed = parser.recognize(new ByteArrayInputStream(pdf), pdf.length, List.of(pages));
+        assertThat(parsed).isInstanceOf(Parsed.Pages.class);
+        return ((Parsed.Pages) parsed).html();
+    }
+
+    /** One lies on its side, as they do when a scanner takes them in that way, and one is in JPEG 2000, for which Java has no reader. */
+    @Test
+    void thePicturesOfPagesAreRead() {
+        byte[] scan = TestFiles.pdf(List.of(), List.of(picture("across.png", WHOLE_PAGE)), List.of(picture("across.png", "0 420 -595 0 595 0")),
+                List.of("never asked for"), List.of(picture("label.jp2", "595 0 0 115 0 600")), List.of(picture("down.png", WHOLE_PAGE)));
+
+        List<String> read = recognized(scan, 1, 2, 3, 5, 6);
+
+        assertThat(read).hasSize(5);
+        assertThat(read.getFirst()).doesNotContain("<p>");
+        assertThat(read.subList(1, 3)).allSatisfy(page -> assertThat(page).contains("<p>陶芸教室は毎週土曜日の午前十時に始まります。エプロンとタオルをお持ちください。</p>",
+                "<p>染物 2,300 円 12 名</p>", "Please call us by Friday to change your booking."));
+        assertThat(read.get(3)).contains("本日のおすすめは焼きたてのりんごパンです。");
+        assertThat(read.getLast()).contains("勤務規則", "この規則は、当店で働く人の勤務時間、休日および給与について定める。", "給与は毎月二十五日に支払う。");
+    }
+
+    /** A scanner may make a picture much finer than one needs it. It is opened as large as that, which takes a quarter of the memory. */
+    @Test
+    void aVeryFinePictureIsRead() {
+        assertThat(recognized(TestFiles.pdf(List.of(picture("label.jp2", "198 0 0 38 60 600"))), 1).getFirst()).contains("焼きたてのりんごパン");
+    }
+
+    /** Or the document would be there without the page, and nobody would know. */
+    @Test
+    void aPictureThatCannotBeOpenedIsNoEmptyPage() {
+        byte[] pdf = TestFiles.pdf(List.of(picture("label.jp2", "595 0 0 115 0 600")));
+        int picture = new String(pdf, StandardCharsets.ISO_8859_1).indexOf("jp2c") + 4;
+        Arrays.fill(pdf, picture, picture + 100, (byte) 0);
+
+        assertThat(parser.recognize(new ByteArrayInputStream(pdf), pdf.length, List.of(1))).isEqualTo(new Parsed.Refused(Reason.UNREADABLE));
+    }
+
+    /** Some scanners make strips of a page, each a picture of its own. */
+    @Test
+    void aPageOfManyPicturesIsAPicture() {
+        List<String> strips = IntStream.range(0, 10).mapToObj(strip -> picture("across.png", "595 0 0 84 0 " + 84 * strip)).toList();
+
+        assertThat(((Parsed.Pages) parse("pdf", TestFiles.pdf(Stream.concat(Stream.of("Returns are taken for 30 days."), strips.stream()).toList()))).pictures())
+                .containsExactly(1);
+    }
+
+    @Test
+    void aPdfWithoutPagesIsRefused() {
+        assertThat(parse("pdf", TestFiles.pdf())).isEqualTo(new Parsed.Refused(Reason.UNREADABLE));
+    }
+
+    @Test
+    void aPageThatThereIsNotIsNotRead() {
+        byte[] pdf = TestFiles.pdf(List.of("Returns are taken for 30 days."));
+
+        assertThat(parser.recognize(new ByteArrayInputStream(pdf), pdf.length, List.of(2))).isEqualTo(new Parsed.Refused(Reason.UNREADABLE));
+        for (String pages : List.of("0x1", "1,", "1;2", "12345", "1" + ",1".repeat(100))) {
+            assertThatThrownBy(() -> parse("scan?pages=" + pages, pdf)).as(pages).isInstanceOf(ParserException.class).hasMessageContaining("404");
+        }
+    }
+
+    /** That sign ends a page in what the parser answers. */
+    @Test
+    void aFileCannotEndAPageItself() {
+        for (String format : List.of("html", "csv")) {
+            assertThat(((Parsed.Pages) parse(format, "<p>One\f1".getBytes(StandardCharsets.UTF_8))).html()).as(format).hasSize(1);
+        }
+    }
+
+    @Test
+    void anAnswerThatCannotBeIsAnError() {
+        for (String answer : List.of("pages 2", "pages 1 1", "pages x", "pages 1 2 3", "pages -1", "pages 99999999999", "ends")) {
+            assertThatThrownBy(() -> tell(answer)).as(answer).isInstanceOf(ParserException.class);
+        }
+        byte[] two = "pages another\f".getBytes(StandardCharsets.UTF_8);
+        assertThatThrownBy(() -> hostile.recognize(new ByteArrayInputStream(two), two.length, List.of(1)))
+                .isInstanceOf(ParserException.class).hasMessageContaining("2 pages of 1");
     }
 
     @Test
@@ -280,6 +375,13 @@ class TikaParserTest {
     }
 
     /** Each of two says something all the time, until its 20 seconds are over. The third does not wait for both. */
+    /** A large page full of letters takes more than a minute to see them all. */
+    @Test
+    void aPageThatIsAPictureHasTheTimeOfAWholeFile() {
+        assertThat(tell("pause")).isEqualTo(new Parsed.Refused(Reason.TOO_LARGE));
+        assertThat(hostile.recognize(new ByteArrayInputStream("pause".getBytes(StandardCharsets.UTF_8)), 5, List.of(1))).isInstanceOf(Parsed.Pages.class);
+    }
+
     @Test
     void oneFileIsReadAtATime() {
         List<CompletableFuture<Parsed>> said = Stream.of("drip", "drip", "drip").map(what -> CompletableFuture.supplyAsync(() -> tell(what))).toList();

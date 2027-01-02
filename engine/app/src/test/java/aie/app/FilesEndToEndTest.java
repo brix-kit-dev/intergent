@@ -223,6 +223,16 @@ class FilesEndToEndTest {
         assertThat(found("How much is it to park a motorcycle?")).contains("# Parking", "Motorcycle | 400 yen");
     }
 
+    /** One page has its words in the file, and of the other one sees them alone. */
+    @Test
+    void whatOneSeesOnAScannedPageIsFound() throws Exception {
+        assertThat(takenIn("classes", uploaded("classes.pdf", TestFiles.pdf(List.of("The pottery kiln stands behind the shop."),
+                List.of(TestFiles.picture("across.png", TestFiles.WHOLE_PAGE)))))).returns("succeeded", Job::getStatus);
+
+        assertThat(found("陶芸教室は何時に始まりますか")).contains("陶芸教室は毎週土曜日の午前十時に始まります。エプロンとタオルをお持ちください。");
+        assertThat(found("Where is the kiln?")).contains("The pottery kiln stands behind the shop.");
+    }
+
     /** The rows that searches find have their header above them, however far down the sheet they are. */
     @Test
     void whatSheetsAndSlidesSayIsFound() throws Exception {

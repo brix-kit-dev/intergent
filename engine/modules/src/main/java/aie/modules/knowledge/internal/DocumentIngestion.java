@@ -13,8 +13,10 @@ import aie.ports.Tx;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Semaphore;
+import java.util.function.Function;
 import java.util.function.ToLongFunction;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -134,34 +136,62 @@ public final class DocumentIngestion implements JobHandler {
         }
     }
 
-    /** A file that the parser reads. The line for files has its own threads, so this may wait for that, and for its turn after. */
+    /**
+     * A file that the parser reads. The line for files has its own threads, so this may wait for that, and for its turn after.
+     * The pages of a PDF that are pictures take much longer than the others. So they are read first, some in each run, and the
+     * files that wait have their turn in between.
+     */
     private Outcome parse(String tenantId, String jobId, Version version) {
-        switch (files.parse(tenantId, version.fileId(), version.format(), version.size())) {
-            case Parsed.Page page -> {
-                if (!FileFormat.isLarge(page.html().length())) {
-                    return takeIn(tenantId, jobId, version, cut(tenantId, version, files.ofPage(page.html())));
-                }
-                large.acquireUninterruptibly();
-                try {
-                    return takeIn(tenantId, jobId, version, cut(tenantId, version, files.ofPage(page.html())));
-                } finally {
-                    large.release();
-                }
+        String fileId = version.fileId();
+        List<Integer> unread = database.inTenantTx(tenantId, tx -> ScannedPages.unread(tx, tenantId, fileId));
+        if (!unread.isEmpty()) {
+            return of(files.recognize(tenantId, fileId, version.size(), unread), tenantId, version, read -> {
+                List<String> texts = files.ofPictures(read.html());
+                database.inTenantTx(tenantId, tx -> {
+                    ScannedPages.set(tx, tenantId, fileId, unread.subList(0, texts.size()), texts);
+                    return null;
+                });
+                return Outcome.MORE;
+            });
+        }
+        return of(files.parse(tenantId, fileId, version.format(), version.size()), tenantId, version, read -> {
+            Map<Integer, String> pictures = read.pictures().isEmpty() ? Map.of()
+                    : database.inTenantTx(tenantId, tx -> ScannedPages.texts(tx, tenantId, fileId));
+            if (!pictures.keySet().containsAll(read.pictures())) {
+                database.inTenantTx(tenantId, tx -> {
+                    ScannedPages.note(tx, tenantId, fileId, read.pictures());
+                    return null;
+                });
+                return Outcome.MORE;
             }
+            if (!FileFormat.isLarge(FileTexts.length(read.html(), pictures))) {
+                return takeIn(tenantId, jobId, version, cut(tenantId, version, files.ofPages(read.html(), pictures)));
+            }
+            large.acquireUninterruptibly();
+            try {
+                return takeIn(tenantId, jobId, version, cut(tenantId, version, files.ofPages(read.html(), pictures)));
+            } finally {
+                large.release();
+            }
+        });
+    }
+
+    /** What is to be done with what the parser read, or what comes of it that it did not read. */
+    private static Outcome of(Parsed parsed, String tenantId, Version version, Function<Parsed.Pages, Outcome> then) {
+        return switch (parsed) {
+            case Parsed.Pages read -> then.apply(read);
             case Parsed.Refused refused -> throw new Failed(switch (refused.reason()) {
                 case ENCRYPTED -> "file_encrypted";
                 case UNREADABLE -> "file_unreadable";
                 case TOO_LARGE -> "file_too_large";
             });
-            case Parsed.Busy busy -> {
-                return Outcome.BUSY;
-            }
+            case Parsed.Busy busy -> Outcome.BUSY;
             case Parsed.Absent absent -> {
                 // It starts anew within seconds when a file made it stop, so its files look again as soon as for their turn.
                 LOG.warn("The document {} of {} waits, as no parser of files answers", version.documentId(), tenantId);
-                return Outcome.BUSY;
+                yield Outcome.BUSY;
             }
-        }
+        };
     }
 
     private Outcome takeIn(String tenantId, String jobId, Version version, List<String> chunks) {

@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -197,6 +198,25 @@ class JobTurnsTest {
         }
 
         assertThat(place("ten_b")).as("after the worker's own task and the first of the other tenant").isBetween(0, 3);
+    }
+
+    /** Each part of a long one counts like one more of its tenant's, so a scan of 1,000 pages keeps nobody's files waiting (point 173). */
+    @Test
+    void aJobOfManyPartsLetsTheOthersGoFirst() {
+        String scan = jobs.start(BUSY, "test", JobPort.Line.FILES);
+        for (int i = 0; i < 3; i++) {
+            jobs.start(OTHER, "test", JobPort.Line.FILES);
+        }
+        AtomicInteger parts = new AtomicInteger(12);
+        try (PgScheduler worker = worker((tenantId, jobId) -> {
+            run(tenantId, jobId);
+            return jobId.equals(scan) && parts.decrementAndGet() > 0 ? Optional.of(Duration.ZERO) : Optional.empty();
+        })) {
+            awaitRuns(1 + 12 + 3);
+        }
+
+        assertThat(runs.stream().map(run -> run.split("/")[0]).toList().lastIndexOf("ten_b"))
+                .as("after the worker's own task, the other tenant's three, and three or four parts").isLessThanOrEqualTo(8);
     }
 
     /** What a tenant finished no longer counts, so its next is not behind for what it had long ago. */

@@ -1,7 +1,11 @@
 package aie.adapters.parsertika;
 
+import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferByte;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -12,8 +16,10 @@ import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
+import java.util.zip.DeflaterOutputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import javax.imageio.ImageIO;
 
 /** Small files of PDF and Office, written by hand so that no library that writes them is needed. */
 public final class TestFiles {
@@ -27,14 +33,18 @@ public final class TestFiles {
     private static final String DRAWING = "http://schemas.openxmlformats.org/drawingml/2006/";
 
     private static final String UNSEEN = "\0";
+    private static final String MEANINGLESS = "\1";
+    private static final String PICTURE = "\2";
     /** How the cells of {@link #number} may look: numbers of formats that Excel knows without being told, and codes of others. */
     private static final List<String> LOOKS = List.of("0", "14", "20", "56", "57", "[$-411]ggge\"年\"m\"月\"d\"日\";@", "m\"月\"d\"日\"\\(aaa\\)",
             "#,##0\"円\"");
 
+    public static final String WHOLE_PAGE = "595 0 0 842 0 0";
+
     private TestFiles() {
     }
 
-    /** A PDF with these pages, each with its lines, seen or {@link #unseen}. Any letters do, Japanese too. */
+    /** A PDF with these pages, each with its lines, seen or {@link #unseen}, or {@link #picture}s. Any letters do, Japanese too. */
     @SafeVarargs
     public static byte[] pdf(List<String>... pages) {
         return pdf("", pages);
@@ -43,6 +53,22 @@ public final class TestFiles {
     /** This line of a PDF in letters that are there and are not drawn, as a scan has them over its picture. */
     public static String unseen(String line) {
         return UNSEEN + line;
+    }
+
+    /** This line in letters of which the file does not say what they mean. */
+    public static String meaningless(String line) {
+        return MEANINGLESS + line;
+    }
+
+    /**
+     * A page as a scanner makes it, in place of a line.
+     *
+     * @param name of a file in {@code pages} of the tests' resources. {@code across.png} says what classes cost, {@code down.png} is
+     *     written from top to bottom, and {@code label.jp2} is a fifth of a page that says what bread there is
+     * @param place where it is, as a matrix of a PDF. All of the page is {@link #WHOLE_PAGE}
+     */
+    public static String picture(String name, String place) {
+        return PICTURE + name + " " + place;
     }
 
     /** One that opens with a password alone, which nobody knows. */
@@ -55,18 +81,28 @@ public final class TestFiles {
     private static byte[] pdf(String more, List<String>... pages) {
         List<String> objects = new ArrayList<>(List.of("<< /Type /Catalog /Pages 2 0 R >>",
                 "<< /Type /Pages /Count " + pages.length + " /Kids [" + IntStream.range(0, pages.length)
-                        .mapToObj(page -> 4 + 2 * page + " 0 R").collect(Collectors.joining(" ")) + "] >>",
+                        .mapToObj(page -> 5 + 2 * page + " 0 R").collect(Collectors.joining(" ")) + "] >>",
+                "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << >> /FirstChar 0 /LastChar 127"
+                        + " /Widths [" + "600 ".repeat(128) + "] /Encoding << /Type /Encoding /Differences [0"
+                        + IntStream.range(0, 128).mapToObj(letter -> " /shape" + letter).collect(Collectors.joining()) + "] >> >>",
                 "<< /Type /Font /Subtype /Type0 /BaseFont /KozMinPro-Regular-UniJIS-UTF16-H /Encoding /UniJIS-UTF16-H /DescendantFonts ["
                         + "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /KozMinPro-Regular /DW 1000"
                         + " /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 6 >> >>] >>"));
+        Map<String, String> pictures = new LinkedHashMap<>();
+        Stream.of(pages).flatMap(List::stream).filter(line -> line.startsWith(PICTURE)).map(line -> line.substring(1, line.indexOf(' '))).distinct()
+                .forEach(name -> pictures.put(name, "/" + name.replace(".", "") + " " + (5 + 2 * pages.length + pictures.size()) + " 0 R"));
         for (List<String> lines : pages) {
             objects.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents " + (objects.size() + 2) + " 0 R"
-                    + " /Resources << /Font << /F1 3 0 R >> >> >>");
-            String words = lines.stream().map(line -> (line.startsWith(UNSEEN) ? "3 Tr <" : "0 Tr <")
-                            + HexFormat.of().formatHex(line.replace(UNSEEN, "").getBytes(StandardCharsets.UTF_16BE)) + "> Tj 0 -14 Td ")
+                    + " /Resources << /Font << /F1 4 0 R /F2 3 0 R >> /XObject << " + String.join(" ", pictures.values()) + " >> >> >>");
+            String words = lines.stream().filter(line -> line.startsWith(PICTURE)).map(line -> line.substring(1).split(" ", 2))
+                    .map(picture -> "q " + picture[1] + " cm /" + picture[0].replace(".", "") + " Do Q ").collect(Collectors.joining())
+                    + lines.stream().filter(line -> !line.startsWith(PICTURE)).map(line -> (line.startsWith(MEANINGLESS) ? "/F2" : "/F1") + " 12 Tf "
+                            + (line.startsWith(UNSEEN) ? "3 Tr <" : "0 Tr <")
+                            + HexFormat.of().formatHex(line.replace(UNSEEN, "").replace(MEANINGLESS, "").getBytes(StandardCharsets.UTF_16BE)) + "> Tj 0 -14 Td ")
                     .collect(Collectors.joining("", "BT /F1 12 Tf 72 720 Td ", "ET"));
             objects.add("<< /Length " + words.length() + " >>\nstream\n" + words + "\nendstream");
         }
+        pictures.keySet().forEach(name -> objects.add(pictureObject(name)));
         StringBuilder file = new StringBuilder("%PDF-1.7\n");
         List<Integer> places = new ArrayList<>();
         for (String object : objects) {
@@ -79,6 +115,27 @@ public final class TestFiles {
         file.append("trailer\n<< /Size ").append(objects.size() + 1).append(" /Root 1 0 R ").append(more)
                 .append(" >>\nstartxref\n").append(table).append("\n%%EOF\n");
         return file.toString().getBytes(StandardCharsets.ISO_8859_1);
+    }
+
+    /** A PDF takes a file in JPEG 2000 as it is, and of any other picture its dots. */
+    private static String pictureObject(String name) {
+        try (InputStream file = TestFiles.class.getResourceAsStream("/pages/" + name)) {
+            byte[] bytes = file.readAllBytes();
+            BufferedImage picture = name.endsWith(".png") ? ImageIO.read(new ByteArrayInputStream(bytes)) : null;
+            String kind = "/Filter /JPXDecode /Width 1654 /Height 320";
+            if (picture != null) {
+                ByteArrayOutputStream dots = new ByteArrayOutputStream();
+                try (DeflaterOutputStream packed = new DeflaterOutputStream(dots)) {
+                    packed.write(((DataBufferByte) picture.getRaster().getDataBuffer()).getData());
+                }
+                bytes = dots.toByteArray();
+                kind = "/Filter /FlateDecode /ColorSpace /DeviceGray /BitsPerComponent 1 /Width " + picture.getWidth() + " /Height " + picture.getHeight();
+            }
+            return "<< /Type /XObject /Subtype /Image " + kind + " /Length " + bytes.length + " >>\nstream\n"
+                    + new String(bytes, StandardCharsets.ISO_8859_1) + "\nendstream";
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     /**

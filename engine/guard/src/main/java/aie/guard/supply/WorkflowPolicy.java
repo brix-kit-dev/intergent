@@ -1,6 +1,7 @@
 package aie.guard.supply;
 
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -27,6 +28,11 @@ public final class WorkflowPolicy {
 
     private static final Pattern USES = Pattern.compile("^\\s*(?:-\\s*)?uses:\\s*(\\S+)(.*)$");
     private static final Pattern IMAGE = Pattern.compile("^\\s*image:\\s*(\\S+)(.*)$");
+    private static final Pattern FROM = Pattern.compile("^\\s*(?i:FROM)\\s+(\\S+)(.*)$");
+    private static final Pattern PACKAGES = Pattern.compile("\\b(apt-get|apt|dpkg|apk|dnf|yum|npm|npx|pnpm|yarn|pip|pip3|gem|git|mvn|snap)\\s");
+    private static final Pattern SNAPSHOT = Pattern.compile("^\\s*(?:RUN\\s+)?apt-get\\s.*--snapshot (\\d{8})T\\d{6}Z\\s");
+    /** What takes something from elsewhere too: another image, one that reads the file itself, or a command that is not written as others. */
+    private static final Pattern FROM_ELSEWHERE = Pattern.compile("(?i)^\\s*(ADD\\s|RUN\\s+\\[|[^#]*[-, ]from=|#\\s*syntax\\s*=)");
     private static final Pattern DOWNLOAD_HASH = Pattern.compile("^\\s*\\w+_SHA256:\\s*(\\S+)(.*)$");
     private static final Pattern COMMIT_PIN = Pattern.compile("[^@]+@[0-9a-f]{40}");
     private static final Pattern DIGEST_PIN = Pattern.compile("[^@]+@sha256:[0-9a-f]{64}");
@@ -194,6 +200,39 @@ public final class WorkflowPolicy {
                 problems.add("12.6: " + where + ": a port must bind 127.0.0.1: " + line);
             }
             inPorts = line.equals("ports:") || inPorts && line.startsWith("- ");
+        }
+        return problems;
+    }
+
+    /**
+     * A Dockerfile (S-8): it starts from an image that is pinned like a workflow's, with the comment in the line above, as it takes
+     * none after a command. Its packages come from Ubuntu's archive as it was at a time, which is the pin of all of them at once.
+     */
+    public static List<String> dockerfileViolations(String name, String text, LocalDate today) {
+        List<String> problems = new ArrayList<>();
+        String[] lines = text.split("\n");
+        for (int number = 0; number < lines.length; number++) {
+            String where = name + ":" + (number + 1);
+            String above = number == 0 || !lines[number - 1].startsWith("#") ? "" : " " + lines[number - 1];
+            if (FROM_ELSEWHERE.matcher(lines[number]).find() || !lines[number].startsWith("#") && DOWNLOAD.matcher(lines[number]).find()) {
+                problems.add("S-8: " + where + ": only packages are downloaded, so that their pin is checked");
+            }
+            if (lines[number].startsWith("#")) {
+                continue;
+            }
+            checkPin(FROM, DIGEST_PIN, "a digest", lines[number] + above, where, today, problems);
+            for (String part : COMMAND_SEPARATOR.split(lines[number])) {
+                if (!PACKAGES.matcher(part).find()) {
+                    continue;
+                }
+                Matcher snapshot = SNAPSHOT.matcher(part);
+                if (!snapshot.find()) {
+                    problems.add("S-8: " + where + ": packages are installed with apt-get --snapshot yyyyMMddTHHmmssZ alone");
+                } else if (LocalDate.parse(snapshot.group(1), DateTimeFormatter.BASIC_ISO_DATE).plusDays(ReleaseAge.MINIMUM.toDays())
+                        .isAfter(today)) {
+                    problems.add("S-8: " + where + ": packages as they were less than 7 days ago");
+                }
+            }
         }
         return problems;
     }

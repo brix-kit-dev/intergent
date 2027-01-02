@@ -42,7 +42,12 @@ public final class Reader {
     public static void main(String[] args) throws Exception {
         say("\n");
         String file = new String(System.in.readAllBytes(), StandardCharsets.UTF_8);
-        switch (file.substring(file.indexOf('\n') + 1)) {
+        String what = file.substring(file.indexOf('\n') + 1);
+        if (what.startsWith("pages ")) {
+            say("one page\f" + what.substring(6));
+            Runtime.getRuntime().halt(0);
+        }
+        switch (what) {
             case "look" -> say(shell(LOOK));
             case "leave" -> say(shell(LEAVE));
             case "reach" -> say(shell(REACH));
@@ -52,6 +57,7 @@ public final class Reader {
                 say(ask(InetAddress.getLocalHost()) + "\n");
             }
             case "sleep" -> Thread.sleep(600_000);
+            case "pause" -> Thread.sleep(6_000);
             case "drip" -> {
                 while (true) {
                     say(".");
@@ -73,9 +79,11 @@ public final class Reader {
                     all.size();
                 }
             }
+            case "ends" -> say("\f".repeat(1000));
             case "crash" -> shell("kill -SEGV $PPID");
             default -> throw new IOException("Nothing to do");
         }
+        say("\f");
         Runtime.getRuntime().halt(0);
     }
 

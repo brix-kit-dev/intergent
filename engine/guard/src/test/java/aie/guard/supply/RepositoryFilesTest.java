@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Locale;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -63,6 +64,19 @@ class RepositoryFilesTest {
         assertThat(composeFiles).isNotEmpty();
         for (Path file : composeFiles) {
             assertThat(WorkflowPolicy.composeViolations(file.getFileName().toString(), Files.readString(file), LocalDate.now())).isEmpty();
+        }
+    }
+
+    @Test
+    void everyDockerfileFollowsTheRules() throws IOException {
+        List<Path> dockerfiles;
+        try (Stream<Path> files = Files.walk(repository)) {
+            dockerfiles = files.filter(file -> file.getFileName().toString().toLowerCase(Locale.ROOT).contains("dockerfile"))
+                    .filter(file -> !repository.relativize(file).toString().matches("(.*/)?(target|node_modules|\\.git)/.*")).toList();
+        }
+        assertThat(dockerfiles).isNotEmpty();
+        for (Path file : dockerfiles) {
+            assertThat(WorkflowPolicy.dockerfileViolations(file.getFileName().toString(), Files.readString(file), LocalDate.now())).isEmpty();
         }
     }
 

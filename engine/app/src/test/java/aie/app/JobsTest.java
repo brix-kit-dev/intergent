@@ -200,6 +200,22 @@ class JobsTest {
         assertThat(job(jobId).status()).isEqualTo(Status.SUCCEEDED);
     }
 
+    /** A long job meets many a restart of its worker. What went wrong before a part was done is no reason to give it up (point 173). */
+    @Test
+    void whatWentWrongBeforeAPartWasDoneNoLongerCounts() {
+        String jobId = jobs.start(CALLER, "test");
+        for (int part = 0; part < 3; part++) {
+            work = () -> {
+                throw new IllegalStateException("not today");
+            };
+            for (Duration wait : List.of(Duration.ofSeconds(10), Duration.ofMinutes(1), Duration.ofMinutes(5))) {
+                assertThat(runner.run("ten_a", jobId)).contains(wait);
+            }
+            work = () -> JobHandler.Outcome.MORE;
+            assertThat(runner.run("ten_a", jobId)).contains(Duration.ZERO);
+        }
+    }
+
     /** One that has to wait for what is not its own fault looks less and less often, and never fails for it. */
     @Test
     void aJobThatCanDoNothingNowWaits() throws SQLException {

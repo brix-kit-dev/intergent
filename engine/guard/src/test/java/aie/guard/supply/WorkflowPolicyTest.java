@@ -387,4 +387,34 @@ class WorkflowPolicyTest {
         assertThat(violations(replaced("  push:\n", "  push:\n  pull_request:\n  workflow_dispatch:\n"))).isEmpty();
         assertThat(evalViolations(replaced("on:\n  push:\n", "on: [push, pull_request]\n"))).isEmpty();
     }
+
+    private static List<String> dockerfileViolations(String text) {
+        return WorkflowPolicy.dockerfileViolations("Dockerfile", text, TODAY);
+    }
+
+    @Test
+    void aDockerfileStartsFromAPinnedImage() {
+        assertThat(dockerfileViolations("# released 2026-08-13\nFROM db:1@" + DIGEST + "\n")).isEmpty();
+        assertThat(dockerfileViolations("# released 2026-08-13\nFROM db:1\n"))
+                .singleElement().asString().contains("S-8", "Dockerfile:2", "not pinned to a digest");
+        assertThat(dockerfileViolations("FROM db:1@" + DIGEST + "\n")).singleElement().asString().contains("released YYYY-MM-DD");
+        assertThat(dockerfileViolations("# released 2026-11-01\nFROM db:1@" + DIGEST + "\n"))
+                .singleElement().asString().contains("less than 7 days ago");
+    }
+
+    @Test
+    void thePackagesOfADockerfileAreFromATime() {
+        assertThat(dockerfileViolations("RUN set -eu; apt-get --snapshot 20261030T000000Z update; \\\n  apt-get --snapshot 20261030T000000Z install a\n"))
+                .isEmpty();
+        assertThat(dockerfileViolations("RUN apt-get --snapshot 20261031T000000Z install a\n")).singleElement().asString().contains("less than 7 days ago");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"RUN apt-get install a", "RUN set -eu; apt install a", "RUN pip install a", "RUN apt-get --snapshot 20261030T000000Z update && apt-get install a",
+            "RUN curl https://example.org/a", "ADD https://example.org/a /a", "add https://example.org/a /a", "RUN dpkg -i a.deb", "RUN apk add a",
+            "RUN git clone https://example.org/a", "COPY --from=some/image:1 /a /a", "RUN --mount=type=bind,from=some/image:1 cp /a /b",
+            "RUN [\"apt-get\", \"install\", \"a\"]", "# syntax=some/image:1", "#syntax = some/image:1"})
+    void aDockerfileDownloadsNothingElse(String line) {
+        assertThat(dockerfileViolations(line + "\n")).singleElement().asString().contains("S-8", "Dockerfile:1");
+    }
 }
