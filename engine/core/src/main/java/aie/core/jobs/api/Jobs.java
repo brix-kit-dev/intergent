@@ -1,6 +1,7 @@
 package aie.core.jobs.api;
 
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
+import aie.ports.JobPort.Line;
 import java.time.Instant;
 import java.util.Optional;
 
@@ -12,8 +13,14 @@ public interface Jobs {
      * that ID: the job waits for it a while, and is canceled when it does not come ({@link JobHandler.Outcome#MISSING}).
      *
      * @param type the {@link JobHandler#type()} of who does it
+     * @param line the line that it waits in
      */
-    String start(Owner caller, String type);
+    String start(Owner caller, String type, Line line);
+
+    /** Starts a job in the ordinary line. */
+    default String start(Owner caller, String type) {
+        return start(caller, type, Line.ORDINARY);
+    }
 
     /**
      * Ends the caller's application's job as canceled, as what it is about is gone or has a newer job. One that has ended

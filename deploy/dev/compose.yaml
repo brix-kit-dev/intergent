@@ -1,4 +1,4 @@
-# The engine's development database and its storage of files. Names, ports and volumes stay apart from Brix (blueprint 12.6).
+# The engine's development database, its storage of files and the parser that reads them. Names, ports and volumes stay apart from Brix (blueprint 12.6).
 # Start them with deploy/dev/up.sh, which creates the passwords. Tests use these same images.
 name: aie-dev
 
@@ -40,6 +40,40 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+
+  # Reads the files that hosts upload, apart from everything (point 171, ADR-0007 rule 8). It has no secrets, and its network
+  # leads nowhere. Keeper.java reads each file in a process of its own, as a user of its own, and needs these few rights for
+  # that; its reader has none. `init` takes away what a reader leaves running. 1,000 pages take some 30 seconds.
+  parser:
+    image: apache/tika:4.3.0@sha256:12c38d08541b5cfc5b2da7c1da8f561444fefed96a34ced42d3241c98f073864 # released 2026-12-09
+    container_name: aie-parser
+    entrypoint: [java, -Xmx128m, -XX:+UseSerialGC, -XX:+ExitOnOutOfMemoryError, -XX:-UsePerfData, -cp, /opt/tika-server/lib/*, /parser/Keeper.java]
+    # The reader, its memory, and how many seconds it has for a page and for a file.
+    command: [/parser/Reader.java, 640m, "60", "300"]
+    user: "0:0"
+    init: true
+    read_only: true
+    tmpfs: ["/tmp:size=256m,mode=755"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, KILL, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 2
+    pids_limit: 512
+    restart: unless-stopped
+    volumes:
+      - ../parser:/parser:ro
+    networks: [parser]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/9998"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+networks:
+  parser:
+    internal: true
 
 volumes:
   aie-postgres-data:

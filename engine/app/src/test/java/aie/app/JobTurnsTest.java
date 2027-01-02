@@ -73,7 +73,7 @@ class JobTurnsTest {
 
     private PgScheduler worker(JobPort.Runner runner) {
         PgScheduler worker = PgScheduler.of(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD,
-                List.of(new Recurring("tidy", Duration.ofHours(1), () -> runs.add("tidy"))), THREADS, runner);
+                List.of(new Recurring("tidy", Duration.ofHours(1), () -> runs.add("tidy"))), THREADS, 1, runner);
         worker.start();
         return worker;
     }
@@ -140,6 +140,65 @@ class JobTurnsTest {
                 .isBetween(1 + THREADS, 2 * THREADS);
     }
 
+    /** The line for files has its own thread, so what fills one of the two is nothing to the other. */
+    @Test
+    void theJobsOfOneLineDoNotWaitForThoseOfTheOther() {
+        for (JobPort.Line full : JobPort.Line.values()) {
+            runs.clear();
+            CountDownLatch go = new CountDownLatch(1);
+            List<String> held = new ArrayList<>();
+            for (int i = 0; i < THREADS + 1; i++) {
+                held.add(jobs.start(BUSY, "test", full));
+            }
+            try (PgScheduler worker = worker((tenantId, jobId) -> {
+                Optional<Duration> done = run(tenantId, jobId);
+                if (held.contains(jobId)) {
+                    try {
+                        assertThat(go.await(60, TimeUnit.SECONDS)).isTrue();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return done;
+            })) {
+                int underWay = full == JobPort.Line.FILES ? 1 : THREADS;
+                await().atMost(Duration.ofSeconds(30)).until(() -> runs.stream().filter(run -> run.startsWith("ten_a")).count() == underWay);
+                jobs.start(OTHER, "test", full == JobPort.Line.FILES ? JobPort.Line.ORDINARY : JobPort.Line.FILES);
+                await().atMost(Duration.ofSeconds(30)).until(() -> place("ten_b") >= 0);
+                assertThat(runs.stream().filter(run -> run.startsWith("ten_a"))).as("of the line that is full").hasSize(underWay);
+                go.countDown();
+                await().atMost(Duration.ofSeconds(30)).until(() -> runs.stream().filter(run -> run.startsWith("ten_a")).count() == held.size());
+            }
+        }
+    }
+
+    /** The scheduler of a line meets the other's jobs in the table as it starts, and may keep none of them from it. */
+    @Test
+    void aWorkerThatStartsOnFullLinesDoesTheJobsOfBothAtOnce() {
+        for (int i = 0; i < 20; i++) {
+            jobs.start(BUSY, "test", i % 2 == 0 ? JobPort.Line.FILES : JobPort.Line.ORDINARY);
+        }
+        try (PgScheduler one = worker(this::run); PgScheduler two = worker(this::run)) {
+            await().atMost(Duration.ofSeconds(40)).until(() -> runs.size() >= 21);
+        }
+
+        assertThat(runs).as("each once, and the worker's own task").hasSize(21).doesNotHaveDuplicates();
+    }
+
+    /** Among those of the line for files too, each tenant's come in turn. */
+    @Test
+    void anotherTenantsFileDoesNotWaitBehindThem() {
+        for (int i = 0; i < 20; i++) {
+            jobs.start(BUSY, "test", JobPort.Line.FILES);
+        }
+        jobs.start(OTHER, "test", JobPort.Line.FILES);
+        try (PgScheduler worker = worker(this::run)) {
+            awaitRuns(22);
+        }
+
+        assertThat(place("ten_b")).as("after the worker's own task and the first of the other tenant").isBetween(0, 3);
+    }
+
     /** What a tenant finished no longer counts, so its next is not behind for what it had long ago. */
     @Test
     void onlyJobsUnderWayCount() throws SQLException {
@@ -155,7 +214,7 @@ class JobTurnsTest {
     /** One that no worker heard of never ends by itself, so it ends at once, or counts for a day when its instance died. */
     @Test
     void jobsNobodyHeardOfDoNotCountForGood() throws SQLException {
-        Jobs unheard = new DatabaseJobs(database, (tenantId, jobId, ahead) -> {
+        Jobs unheard = new DatabaseJobs(database, (tenantId, jobId, ahead, line) -> {
             throw new DatabaseException("too busy", null);
         });
         assertThatThrownBy(() -> unheard.start(BUSY, "test")).isInstanceOf(DatabaseException.class);

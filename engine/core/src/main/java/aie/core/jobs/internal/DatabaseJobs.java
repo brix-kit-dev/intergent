@@ -52,7 +52,7 @@ public final class DatabaseJobs implements Jobs {
     }
 
     @Override
-    public String start(Owner caller, String type) {
+    public String start(Owner caller, String type, JobPort.Line line) {
         String jobId = Ids.next("job");
         long ahead = database.inTenantTx(caller.tenantId(), tx -> {
             tx.update(REMOVE_OLD, caller.tenantId(), KEPT_DAYS);
@@ -61,7 +61,7 @@ public final class DatabaseJobs implements Jobs {
             return underWay;
         });
         try {
-            workers.schedule(caller.tenantId(), jobId, Math.toIntExact(ahead));
+            workers.schedule(caller.tenantId(), jobId, Math.toIntExact(ahead), line);
         } catch (RuntimeException e) {
             endUnheard(caller, jobId, e);
             throw e;

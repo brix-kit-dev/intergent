@@ -50,7 +50,7 @@ class PgSchedulerTest {
                     } catch (InterruptedException e) {
                         interrupted.complete(true);
                     }
-                })), 1, (tenantId, jobId) -> Optional.empty());
+                })), 1, 1, (tenantId, jobId) -> Optional.empty());
         scheduler.start();
         assertThat(under.await(15, TimeUnit.SECONDS)).isTrue();
 

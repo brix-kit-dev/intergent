@@ -27,6 +27,7 @@ import aie.modules.knowledge.internal.DatabaseDocuments;
 import aie.modules.knowledge.internal.DatabaseKnowledgeBases;
 import aie.modules.knowledge.internal.DocumentIngestion;
 import aie.ports.DatabaseBusyException;
+import aie.ports.JobPort;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.sql.Connection;
@@ -77,7 +78,7 @@ class DocumentsTest {
     private static PgDatabase database;
 
     private final List<String[]> scheduled = Collections.synchronizedList(new ArrayList<>());
-    private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead) -> scheduled.add(new String[] {tenantId, jobId}));
+    private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead, line) -> scheduled.add(new String[] {tenantId, jobId}));
     private final Documents documents = new DatabaseDocuments(database, jobs, new DatabaseApplications(database), DataClass.INTERNAL);
     private final DocumentIngestion ingestion = new DocumentIngestion(database, new PgSearch(database), String::length, Optional.empty(), StandInBlobs.NO_FILES);
     private final JobRunner runner = new JobRunner(database, List.of(ingestion));
@@ -347,7 +348,7 @@ class DocumentsTest {
         documents.change(CALLER, DEFAULT, ID, new Change("https://b.example/", null, null, List.of("public"), null));
         assertThat(output).as("nothing of the kind has changed").doesNotContain("was changed with the key");
 
-        Jobs between = new DatabaseJobs(database, (tenantId, jobId, ahead) ->
+        Jobs between = new DatabaseJobs(database, (tenantId, jobId, ahead, line) ->
                 documents.change(other, DEFAULT, ID, new Change(null, null, null, List.of("user:jane"), null)));
         new DatabaseDocuments(database, between, new DatabaseApplications(database), DataClass.INTERNAL).push(CALLER, DEFAULT, ID, content("b"));
         documents.change(other, DEFAULT, ID, new Change(null, null, DataClass.PERSONAL, null, null));
@@ -406,7 +407,7 @@ class DocumentsTest {
         runJobs();
         assertThat(readers()).containsExactly("ten_a app_a default 2 personal public");
 
-        Jobs removing = new DatabaseJobs(database, (tenantId, jobId, ahead) -> documents.remove(CALLER, DEFAULT, ID));
+        Jobs removing = new DatabaseJobs(database, (tenantId, jobId, ahead, line) -> documents.remove(CALLER, DEFAULT, ID));
         assertThat(new DatabaseDocuments(database, removing, new DatabaseApplications(database), DataClass.INTERNAL)
                 .push(CALLER, DEFAULT, ID, new Content("t", "c", null, null, DataClass.PERSONAL, List.of("public"), Map.of())))
                 .isEqualTo(new Pushed.AboveCeiling(DataClass.PERSONAL, DataClass.INTERNAL));
@@ -421,8 +422,8 @@ class DocumentsTest {
         Jobs slow = new Jobs() {
 
             @Override
-            public String start(Owner caller, String type) {
-                return jobs.start(caller, type);
+            public String start(Owner caller, String type, JobPort.Line line) {
+                return jobs.start(caller, type, line);
             }
 
             @Override
@@ -524,7 +525,7 @@ class DocumentsTest {
     void theSamePushedTwiceAtOnceIsDoneOnce() throws Exception {
         CyclicBarrier bothStarted = new CyclicBarrier(2);
         List<String> started = Collections.synchronizedList(new ArrayList<>());
-        Jobs together = new DatabaseJobs(database, (tenantId, jobId, ahead) -> {
+        Jobs together = new DatabaseJobs(database, (tenantId, jobId, ahead, line) -> {
             started.add(jobId);
             try {
                 bothStarted.await(20, TimeUnit.SECONDS);
@@ -794,7 +795,7 @@ class DocumentsTest {
         Document pushed = push(CALLER, ID, content("一"));
         Jobs busy = new Jobs() {
             @Override
-            public String start(Owner caller, String type) {
+            public String start(Owner caller, String type, JobPort.Line line) {
                 throw new UnsupportedOperationException();
             }
 

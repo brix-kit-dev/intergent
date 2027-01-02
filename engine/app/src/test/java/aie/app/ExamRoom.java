@@ -69,7 +69,7 @@ final class ExamRoom {
         Embeddings embeddings = Models.embeddings(RegionPacks.read("jp"), vectors, (entry, content) -> { }, estimate -> used -> { },
                 TestApi.WITHIN_BUDGET, TestApi.TELEMETRY, TestApi.TENANT_CALLS, database::insideTx);
         List<String> next = new ArrayList<>();
-        DatabaseJobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead) -> next.add(jobId));
+        DatabaseJobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead, line) -> next.add(jobId));
         DatabaseApplications applications = new DatabaseApplications(database);
         DatabaseEndUsers endUsers = new DatabaseEndUsers(database);
         PgSearch words = new PgSearch(database);

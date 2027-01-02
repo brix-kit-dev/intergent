@@ -6,6 +6,8 @@ import static org.awaitility.Awaitility.await;
 
 import aie.adapters.blobs3.S3Blobs;
 import aie.adapters.blobs3.TestStorage;
+import aie.adapters.parsertika.TestFiles;
+import aie.adapters.parsertika.TestParser;
 import aie.adapters.storepg.PgRuntime;
 import aie.adapters.storepg.TestDatabase;
 import aie.core.tenancy.api.Provisioning;
@@ -13,6 +15,7 @@ import aie.core.tenancy.internal.DatabaseProvisioning;
 import aie.http.api.model.Document;
 import aie.http.api.model.Job;
 import aie.http.api.model.UploadedFile;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -24,7 +27,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.time.Duration;
-import java.util.Base64;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
@@ -53,6 +56,9 @@ class FilesEndToEndTest {
     @Container
     private static final GenericContainer<?> STORAGE = TestStorage.container();
 
+    @Container
+    private static final GenericContainer<?> PARSER = TestParser.container();
+
     @TempDir
     private static Path directory;
     private static ConfigurableApplicationContext api;
@@ -70,13 +76,11 @@ class FilesEndToEndTest {
         assertThat(MigrateRole.run(
                         "--engine.database.url=" + DATABASE.getJdbcUrl(), "--engine.owner.password=" + TestDatabase.OWNER_PASSWORD))
                 .isZero();
-        S3Blobs.Settings files = TestStorage.settings(STORAGE);
-        storage = new S3Blobs(files, () -> false);
-        String[] both = {"--engine.database.url=" + DATABASE.getJdbcUrl(), "--engine.app.password=" + TestDatabase.APP_PASSWORD,
-                TestApi.REGION_SETTING, TestApi.BUDGET_SETTING, "--engine.files.endpoint=" + files.endpoint(),
-                "--engine.files.bucket=" + files.bucket(), "--engine.files.access.key=" + files.accessKey(),
-                "--engine.files.secret.key=" + Base64.getEncoder().encodeToString(files.secretKey().getBytes(UTF_8))};
-        api = ApiRole.start(Stream.concat(Stream.of(both), Stream.of("--server.port=0", TestApi.SESSION_KEY_SETTING,
+        storage = new S3Blobs(TestStorage.settings(STORAGE), () -> false);
+        List<String> both = new ArrayList<>(TestStorage.arguments(STORAGE));
+        both.addAll(List.of("--engine.database.url=" + DATABASE.getJdbcUrl(), "--engine.app.password=" + TestDatabase.APP_PASSWORD,
+                TestApi.REGION_SETTING, TestApi.BUDGET_SETTING));
+        api = ApiRole.start(Stream.concat(both.stream(), Stream.of("--server.port=0", TestApi.SESSION_KEY_SETTING,
                 TestApi.ANTHROPIC_ADDRESS_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING)).toArray(String[]::new));
         port = TestApi.port(api);
         Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(DATABASE.getJdbcUrl(), TestDatabase.APP_PASSWORD));
@@ -84,7 +88,8 @@ class FilesEndToEndTest {
         String application = provisioning.createApplication(tenant, "test", "internal");
         key = provisioning.createKey(tenant, application).key();
         addOldFile(application);
-        worker = WorkerRole.start(Stream.concat(Stream.of(both), Stream.of("--role=worker")).toArray(String[]::new));
+        worker = WorkerRole.start(Stream.concat(both.stream(), Stream.of("--role=worker", "--engine.parser.url=" + TestParser.address(PARSER)))
+                .toArray(String[]::new));
     }
 
     /** One that no document took within its day, for the worker to remove as it starts. */
@@ -121,13 +126,24 @@ class FilesEndToEndTest {
         return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
+    private static HttpResponse<String> upload(String boundary, String name, byte[] content, String... headers) throws Exception {
+        ByteArrayOutputStream form = new ByteArrayOutputStream();
+        form.writeBytes(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + name
+                + "\"\r\nContent-Type: text/html\r\n\r\n").getBytes(UTF_8));
+        form.writeBytes(content);
+        form.writeBytes(("\r\n--" + boundary + "--\r\n").getBytes(UTF_8));
+        return send("POST", "/v1/files", "multipart/form-data; boundary=" + boundary, form.toByteArray(), headers);
+    }
+
     private static HttpResponse<String> upload(String boundary, String name, String content, String... headers) throws Exception {
-        return send("POST", "/v1/files", "multipart/form-data; boundary=" + boundary, ("--" + boundary
-                + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + name + "\"\r\nContent-Type: text/html\r\n\r\n" + content
-                + "\r\n--" + boundary + "--\r\n").getBytes(UTF_8), headers);
+        return upload(boundary, name, content.getBytes(UTF_8), headers);
     }
 
     private static String uploaded(String name, String content) throws Exception {
+        return uploaded(name, content.getBytes(UTF_8));
+    }
+
+    private static String uploaded(String name, byte[] content) throws Exception {
         HttpResponse<String> response = upload("edge", name, content);
         assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
         return JSON.readValue(response.body(), UploadedFile.class).getFileId();
@@ -188,6 +204,27 @@ class FilesEndToEndTest {
 
         assertThat(job).returns("failed", Job::getStatus);
         assertThat(job.getErrorCode()).hasToString("file_unreadable");
+    }
+
+    /** As PDF and as Word, each through the container that reads them. */
+    @Test
+    void whatAPdfAndAWordFileSayIsFound() throws Exception {
+        assertThat(takenIn("lift", uploaded("lift.pdf", TestFiles.pdf(List.of("館内のエレベーターは、点検のため火曜日の午前", "中は止まります。"), List.of("The lift carries nine people."))))
+                .getStatus()).isEqualTo("succeeded");
+        assertThat(found("エレベーターはいつ止まりますか")).contains("火曜日の午前中は止まります。");
+        assertThat(found("How many people does the lift carry?")).contains("nine people");
+
+        assertThat(takenIn("parking", uploaded("parking.docx", TestFiles.docx("<w:p><w:pPr><w:pStyle w:val=\"H1\"/></w:pPr><w:r><w:t>Parking</w:t></w:r></w:p>"
+                + "<w:tbl><w:tr><w:tc>" + TestFiles.paragraph("Motorcycle") + "</w:tc><w:tc>" + TestFiles.paragraph("400 yen") + "</w:tc></w:tr></w:tbl>")))
+                .getStatus()).isEqualTo("succeeded");
+        assertThat(found("How much is it to park a motorcycle?")).contains("# Parking", "Motorcycle | 400 yen");
+    }
+
+    @Test
+    void aFileWithAPasswordSaysSo() throws Exception {
+        for (byte[] locked : List.of(TestFiles.lockedPdf(), TestFiles.lockedDocx())) {
+            assertThat(takenIn("locked", uploaded("locked", locked)).getErrorCode()).hasToString("file_encrypted");
+        }
     }
 
     /** The boundary is the client's own each time, so what the file holds and its name stand for the request. */

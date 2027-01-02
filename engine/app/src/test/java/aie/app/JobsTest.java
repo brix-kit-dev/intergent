@@ -42,7 +42,7 @@ class JobsTest {
 
     private final List<String> scheduled = new ArrayList<>();
     private final List<Integer> aheads = new ArrayList<>();
-    private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead) -> {
+    private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead, line) -> {
         scheduled.add(tenantId + "/" + jobId);
         aheads.add(ahead);
     });

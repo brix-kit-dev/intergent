@@ -16,6 +16,8 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * What the worker runs: its own tasks again and again (point 20), and the jobs that {@link PgJobs} hands over (point 144).
@@ -27,8 +29,9 @@ import java.util.List;
 public final class PgScheduler implements AutoCloseable {
 
     static final String TABLE = "jobs_scheduled_tasks";
-    /** The one task whose instances are the jobs, each named after its tenant and itself. */
-    static final String JOB = "job";
+    /** The task of each line, whose instances are its jobs, each named after its tenant and itself. */
+    private static final String JOB = "job";
+    private static final String JOB_OF_A_FILE = "file_job";
     static final char AFTER_TENANT = '/';
 
     /** The scheduler's own statements are few and short: it looks for what is due, and says that it is alive. */
@@ -42,11 +45,17 @@ public final class PgScheduler implements AutoCloseable {
     private static final Duration AFTER_A_FAILURE = Duration.ofMinutes(1);
     /** How long a task under way may go on once the worker stops. Then its thread is interrupted. */
     private static final Duration STOPPING = Duration.ofSeconds(10);
+    /**
+     * The scheduler of one line does not know the task of the other, and by default it would delete the jobs of a task that it
+     * has not known for two weeks.
+     */
+    private static final Duration KEEPS_UNKNOWN = Duration.ofDays(36_500);
     /** Below this share of its threads at work, a worker looks for more before its time. */
     private static final double RUNNING_LOW = 0.5;
 
     private final HikariDataSource connections;
     private final Scheduler scheduler;
+    private final Scheduler files;
     private final List<RecurringTask<Void>> tasks;
 
     /**
@@ -57,9 +66,10 @@ public final class PgScheduler implements AutoCloseable {
     public record Recurring(String name, Duration every, Runnable work) {
     }
 
-    private PgScheduler(HikariDataSource connections, Scheduler scheduler, List<RecurringTask<Void>> tasks) {
+    private PgScheduler(HikariDataSource connections, Scheduler scheduler, Scheduler files, List<RecurringTask<Void>> tasks) {
         this.connections = connections;
         this.scheduler = scheduler;
+        this.files = files;
         this.tasks = tasks;
     }
 
@@ -67,30 +77,46 @@ public final class PgScheduler implements AutoCloseable {
      * For these tasks and the jobs, as engine_app, once it has passed the self-check of blueprint 7.6 and found the
      * scheduler's table.
      *
-     * @param atOnce how many of these tasks and of the jobs run at once here, in all
+     * @param atOnce how many of these tasks and of the ordinary jobs run at once here, in all
+     * @param filesAtOnce how many jobs of the line for files run at once here, beside those
      */
-    public static PgScheduler of(String url, String appPassword, List<Recurring> recurring, int atOnce, JobPort.Runner jobs) {
+    public static PgScheduler of(String url, String appPassword, List<Recurring> recurring, int atOnce, int filesAtOnce,
+            JobPort.Runner jobs) {
         List<RecurringTask<Void>> tasks = recurring.stream().map(PgScheduler::task).toList();
         HikariDataSource connections = PgRuntime.connections(url, appPassword, CONNECTIONS, "scheduler", PgTimes.RUNTIME);
         try {
             check(connections);
-            return new PgScheduler(connections, Scheduler.create(connections, job(jobs))
-                    .startTasks(tasks)
-                    .tableName(TABLE)
-                    .threads(atOnce)
-                    .pollingInterval(LOOKING)
-                    // It takes no more than it can run at once. By default it would take three times as many, and they would
-                    // be before all that comes after, whatever its priority.
-                    .pollUsingLockAndFetch(RUNNING_LOW, 1.0)
-                    .enablePriority()
-                    .heartbeatInterval(HEARTBEAT)
-                    .missedHeartbeatsLimit(MISSED_HEARTBEATS)
-                    .shutdownMaxWait(STOPPING)
-                    .build(), tasks);
+            return new PgScheduler(connections, scheduler(connections, JobPort.Line.ORDINARY, tasks, atOnce, jobs),
+                    scheduler(connections, JobPort.Line.FILES, List.of(), filesAtOnce, jobs), tasks);
         } catch (RuntimeException e) {
             connections.close();
             throw e;
         }
+    }
+
+    private static Scheduler scheduler(HikariDataSource connections, JobPort.Line line, List<RecurringTask<Void>> tasks, int atOnce,
+            JobPort.Runner jobs) {
+        return Scheduler.create(connections, job(line, jobs))
+                .startTasks(tasks)
+                .tableName(TABLE)
+                .threads(atOnce)
+                .pollingInterval(LOOKING)
+                // It takes no more than it can run at once. By default it would take three times as many, and they would
+                // be before all that comes after, whatever its priority.
+                .pollUsingLockAndFetch(RUNNING_LOW, 1.0)
+                .enablePriority()
+                .heartbeatInterval(HEARTBEAT)
+                .missedHeartbeatsLimit(MISSED_HEARTBEATS)
+                .deleteUnresolvedAfter(KEEPS_UNKNOWN)
+                .shutdownMaxWait(STOPPING)
+                .build();
+    }
+
+    static String task(JobPort.Line line) {
+        return switch (line) {
+            case ORDINARY -> JOB;
+            case FILES -> JOB_OF_A_FILE;
+        };
     }
 
     /**
@@ -99,6 +125,7 @@ public final class PgScheduler implements AutoCloseable {
      */
     public void start() {
         scheduler.start();
+        files.start();
         for (RecurringTask<Void> task : tasks) {
             if (!kept(task)) {
                 throw new DatabaseException("The task " + task.getName() + " is not in the table " + TABLE, null);
@@ -118,8 +145,8 @@ public final class PgScheduler implements AutoCloseable {
         return Tasks.recurring(task.name(), FixedDelay.of(task.every())).execute((instance, context) -> task.work().run());
     }
 
-    private static CustomTask<Void> job(JobPort.Runner jobs) {
-        return Tasks.custom(JOB, Void.class)
+    private static CustomTask<Void> job(JobPort.Line line, JobPort.Runner jobs) {
+        return Tasks.custom(task(line), Void.class)
                 .onFailure(new FailureHandler.OnFailureRetryLater<>(AFTER_A_FAILURE))
                 .onDeadExecutionRevive()
                 .execute((instance, context) -> {
@@ -142,7 +169,10 @@ public final class PgScheduler implements AutoCloseable {
     /** Runs nothing more, and waits a while for what is under way. */
     @Override
     public void close() {
-        scheduler.stop();
+        try (ExecutorService both = Executors.newVirtualThreadPerTaskExecutor()) {
+            both.execute(scheduler::stop);
+            both.execute(files::stop);
+        }
         connections.close();
     }
 }

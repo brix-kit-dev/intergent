@@ -20,7 +20,7 @@ public final class PgJobs implements JobPort {
 
     /** The table belongs to no tenant, and holds no more than the two IDs (blueprint 7.6). The job is still the tenant's to add. */
     @Override
-    public void schedule(String tenantId, String jobId, int ahead) {
-        database.inTenantTx(tenantId, tx -> tx.update(ADD, PgScheduler.JOB, tenantId + PgScheduler.AFTER_TENANT + jobId, -ahead));
+    public void schedule(String tenantId, String jobId, int ahead, Line line) {
+        database.inTenantTx(tenantId, tx -> tx.update(ADD, PgScheduler.task(line), tenantId + PgScheduler.AFTER_TENANT + jobId, -ahead));
     }
 }

@@ -30,6 +30,8 @@ import aie.modules.knowledge.internal.DatabaseFiles;
 import aie.modules.knowledge.internal.DocumentIngestion;
 import aie.modules.knowledge.internal.FileTexts;
 import aie.ports.BlobException;
+import aie.ports.ParserPort.Parsed;
+import aie.ports.ParserPort.Reason;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -57,6 +59,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.junit.jupiter.Container;
@@ -80,12 +83,13 @@ class UploadedFilesTest {
     private static PgDatabase database;
 
     private final List<String[]> scheduled = Collections.synchronizedList(new ArrayList<>());
-    private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead) -> scheduled.add(new String[] {tenantId, jobId}));
+    private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead, line) -> scheduled.add(new String[] {tenantId, jobId, line.name()}));
     private final Documents documents = new DatabaseDocuments(database, jobs, new DatabaseApplications(database), DataClass.INTERNAL);
     private final StandInBlobs blobs = new StandInBlobs();
+    private final StandInParser parser = new StandInParser();
     private final DatabaseFiles files = new DatabaseFiles(database, blobs);
     private final JobRunner runner = new JobRunner(database, List.of(new DocumentIngestion(database, new PgSearch(database), String::length,
-            Optional.empty(), new FileTexts(blobs, PageText::of))));
+            Optional.empty(), new FileTexts(blobs, parser, PageText::of))));
     @TempDir
     private Path directory;
 
@@ -481,7 +485,7 @@ class UploadedFilesTest {
         return Stream.of(
                 Arguments.of("spaces alone", " \n\t", "file_unreadable"),
                 Arguments.of("a page that a script fills", "<!doctype html><div id=app></div><script>run()</script>", "file_unreadable"),
-                Arguments.of("a page of more than 10 million characters", "<!doctype html>" + "<b>".repeat(3_500_000), "file_too_large"));
+                Arguments.of("what is a page of more than 10 million characters", "<!doctype html>" + "<b>".repeat(3_500_000), "file_too_large"));
     }
 
     /** At once, as another run would find the same, and searches go on finding the version before. */
@@ -502,6 +506,69 @@ class UploadedFilesTest {
         files.removeUnused("ten_a");
         assertThat(searchable()).containsExactly("faq v3: Open from eleven.");
         assertThat(kept()).hasSize(1);
+    }
+
+    /** They wait in a line of their own, as the parser may take minutes. What the engine reads itself does not. */
+    @Test
+    void whatTheParserReadsWaitsInALineOfItsOwn() throws SQLException {
+        pushed("text", "Hours", uploaded("Open from ten."));
+        pushedText("pushed", "Open from ten.");
+        pushed("page", "Hours", uploaded("<!doctype html><p>Open from eleven."));
+        pushed("pdf", "Hours", uploaded("%PDF-1.7"));
+        assertThat(scheduled).extracting(job -> job[2]).containsExactly("ORDINARY", "ORDINARY", "FILES", "FILES");
+
+        parser.answer = new Parsed.Page("<h1>Hours</h1><p>Open from twelve.</p>");
+        runJobs();
+
+        assertThat(parser.asked).containsExactly("html 35", "pdf 8");
+        assertThat(searchable()).contains("pdf v1: # Hours\n\nOpen from twelve.", "text v1: Open from ten.").hasSize(4);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"ENCRYPTED, file_encrypted", "UNREADABLE, file_unreadable", "TOO_LARGE, file_too_large"})
+    void aFileThatTheParserRefusesFailsItsJob(Reason reason, String code) throws SQLException {
+        parser.answer = new Parsed.Refused(reason);
+
+        Document document = pushed("faq", "Hours", uploaded("%PDF-1.7"));
+        assertThat(runJobs()).containsExactly(Optional.empty());
+
+        assertThat(job(document)).returns(Status.FAILED, Jobs.Job::status).returns(code, Jobs.Job::errorCode);
+        assertThat(searchable()).isEmpty();
+    }
+
+    /** Another worker may have the parser, or it may be starting anew. Neither is the file's fault, so the job waits however long. */
+    @Test
+    void aFileWaitsForTheParser() throws SQLException {
+        Document document = pushed("faq", "Hours", uploaded("%PDF-1.7"));
+
+        for (int run = 0; run < 8; run++) {
+            parser.answer = new Parsed.Busy();
+            assertThat(runner.run("ten_a", document.jobId())).contains(Duration.ofSeconds(10));
+            parser.answer = new Parsed.Absent();
+            assertThat(runner.run("ten_a", document.jobId())).contains(Duration.ofSeconds(10));
+        }
+        sql("UPDATE engine.jobs_jobs SET created_at = now() - interval '5 hours'");
+        parser.answer = new Parsed.Absent();
+        assertThat(runner.run("ten_a", document.jobId())).as("when one runs again that waits for long").contains(Duration.ofMinutes(1));
+        parser.answer = new Parsed.Page("Open from ten.");
+        runJobs();
+
+        assertThat(job(document).status()).isEqualTo(Status.SUCCEEDED);
+    }
+
+    /** The file may be what broke it, so that counts, and another try may do. */
+    @Test
+    void aFileIsReadAgainAfterTheParserBrokeOff() throws SQLException {
+        Document document = pushed("faq", "Hours", uploaded("%PDF-1.7"));
+        parser.broken = true;
+        assertThat(runner.run("ten_a", document.jobId())).contains(Duration.ofSeconds(10));
+        assertThat(job(document).status().underWay()).isTrue();
+
+        parser.broken = false;
+        parser.answer = new Parsed.Page("Open from ten.");
+        runJobs();
+
+        assertThat(job(document).status()).isEqualTo(Status.SUCCEEDED);
     }
 
     /** That shows only as the file is read. As with a text, a document that had as many pieces may have them again. */
@@ -579,9 +646,9 @@ class UploadedFilesTest {
     /** A worker has room in its memory for one large file at a time. Small ones go on beside it. */
     @Test
     void largeFilesAreTakenInOneAfterTheOther() throws Exception {
-        String large = "<!doctype html><script>" + "a".repeat(1024 * 1024) + "</script><p>Open from ten.</p>";
+        String large = " ".repeat(1024 * 1024) + "Open from ten.";
         Document first = pushed("one", "Large", uploaded(large));
-        Document second = pushed("two", "Large", uploaded(large + "<p>And eleven.</p>"));
+        Document second = pushed("two", "Large", uploaded(large + " And eleven."));
         Document small = pushed("small", "Hours", uploaded("Open from ten."));
         List<String[]> due = List.copyOf(scheduled);
         CountDownLatch reading = new CountDownLatch(1);

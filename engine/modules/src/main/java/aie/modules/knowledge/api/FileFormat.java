@@ -1,21 +1,33 @@
 package aie.modules.knowledge.api;
 
 import java.io.BufferedReader;
+import java.io.EOFException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipException;
+import java.util.zip.ZipFile;
 
 /** What a file is written in. The engine sees that by what the file holds, whatever it is called (ADR-0007). */
 public enum FileFormat {
 
     /** Plain text or Markdown, which are kept alike. */
     TEXT,
-    HTML;
+    HTML,
+    PDF,
+    /** Word since 2007. One with a password is known to be of Office alone, and passes for Word until somebody has the password. */
+    DOCX;
 
     /** As much as a push without a file may bring: 1 MiB. */
     private static final long SMALL = 1024 * 1024;
@@ -24,8 +36,24 @@ public enum FileFormat {
     /** A page begins with one of these, after what may stand before. Markdown may begin with other tags. */
     private static final Pattern PAGE = Pattern.compile("(?:\\s|<!--(?:(?!-->).)*+-->|<\\?xml[^>]*+>)*+<(?:!doctype\\s+html|html|head|body)\\b.*",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
-    /** Files of other formats that may hold letters alone. */
-    private static final Pattern OTHER = Pattern.compile("(?:%PDF-|\\{\\\\rtf).*", Pattern.DOTALL);
+    private static final String PDF_MARK = "%PDF-";
+    /** How much may stand before the mark of a PDF, as its readers have it. */
+    private static final int PDF_START = 1024;
+    private static final String RTF_MARK = "{\\rtf";
+    private static final HexFormat HEX = HexFormat.of();
+    /** An archive, as Word's files are, and a file of old Office, into which Word puts one with a password. */
+    private static final byte[] ZIP_MARK = HEX.parseHex("504b0304");
+    private static final byte[] OLD_OFFICE_MARK = HEX.parseHex("d0cf11e0a1b11ae1");
+    private static final String TYPES_OF_PARTS = "[Content_Types].xml";
+    private static final String WORD = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
+    private static final byte[] LOCKED = "EncryptedPackage".getBytes(StandardCharsets.UTF_16LE);
+    /** One archive at a time, as the list of its parts is held in memory, and may be as long as a file may be. */
+    private static final Lock ARCHIVE = new ReentrantLock();
+
+    /** Whether it takes a program of its own to read, outside the engine (ADR-0007 rule 8). */
+    public boolean isParsed() {
+        return this != TEXT;
+    }
 
     /** Whether a file of this size is taken in alone, for the memory that takes. */
     public static boolean isLarge(long size) {
@@ -44,6 +72,63 @@ public enum FileFormat {
 
     /** The file's format, or empty when it is none that the engine takes, such as a text that is not in UTF-8. */
     public static Optional<FileFormat> of(Path file) throws IOException {
+        Optional<FileFormat> text = ofText(file);
+        if (text.isPresent()) {
+            return text;
+        }
+        byte[] start;
+        try (InputStream in = Files.newInputStream(file)) {
+            start = in.readNBytes(PDF_START);
+        }
+        if (startsWith(start, ZIP_MARK)) {
+            return isWord(file) ? Optional.of(DOCX) : Optional.empty();
+        }
+        if (startsWith(start, OLD_OFFICE_MARK)) {
+            return holds(file, LOCKED) ? Optional.of(DOCX) : Optional.empty();
+        }
+        return new String(start, StandardCharsets.ISO_8859_1).contains(PDF_MARK) ? Optional.of(PDF) : Optional.empty();
+    }
+
+    private static boolean startsWith(byte[] start, byte[] mark) {
+        return start.length >= mark.length && Arrays.equals(start, 0, mark.length, mark, 0, mark.length);
+    }
+
+    /** By the list of its parts that each file of Office has. Excel and PowerPoint name other types there, and so does Word with macros. */
+    private static boolean isWord(Path file) throws IOException {
+        ARCHIVE.lock();
+        try (ZipFile zip = new ZipFile(file.toFile())) {
+            ZipEntry types = zip.getEntry(TYPES_OF_PARTS);
+            if (types == null) {
+                return false;
+            }
+            try (InputStream in = zip.getInputStream(types)) {
+                return new String(in.readNBytes((int) SMALL), StandardCharsets.UTF_8).contains('"' + WORD + '"');
+            }
+        } catch (ZipException | EOFException e) {
+            return false; // It is no whole archive.
+        } finally {
+            ARCHIVE.unlock();
+        }
+    }
+
+    private static boolean holds(Path file, byte[] words) throws IOException {
+        String sought = new String(words, StandardCharsets.ISO_8859_1);
+        byte[] some = new byte[65_536];
+        String before = "";
+        try (InputStream in = Files.newInputStream(file)) {
+            for (int read = in.read(some); read >= 0; read = in.read(some)) {
+                String now = before + new String(some, 0, read, StandardCharsets.ISO_8859_1);
+                if (now.contains(sought)) {
+                    return true;
+                }
+                before = now.substring(Math.max(0, now.length() - sought.length()));
+            }
+        }
+        return false;
+    }
+
+    /** Empty when the file holds anything but text. A PDF may be all letters, and other formats are. */
+    private static Optional<FileFormat> ofText(Path file) throws IOException {
         StringBuilder start = new StringBuilder();
         try (BufferedReader text = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
             char[] some = new char[8192];
@@ -59,7 +144,10 @@ public enum FileFormat {
             return Optional.empty();
         }
         String beginning = withoutMark(start.toString());
-        return OTHER.matcher(beginning).matches() ? Optional.empty() : Optional.of(PAGE.matcher(beginning).matches() ? HTML : TEXT);
+        if (beginning.startsWith(RTF_MARK)) {
+            return Optional.empty();
+        }
+        return Optional.of(beginning.startsWith(PDF_MARK) ? PDF : PAGE.matcher(beginning).matches() ? HTML : TEXT);
     }
 
     /** The text without the mark that some programs write at the start of a file to say that it is in UTF-8. */

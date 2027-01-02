@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Starts the development database and its storage of files. The first run writes random passwords and keys to deploy/dev/.env,
-# which git ignores. To start over: docker compose -f deploy/dev/compose.yaml down -v
+# Starts the development database, its storage of files and the parser that reads them. The first run writes random passwords
+# and keys to deploy/dev/.env, which git ignores. To start over: docker compose -f deploy/dev/compose.yaml down -v
 set -euo pipefail
 cd "$(dirname "$0")"
 

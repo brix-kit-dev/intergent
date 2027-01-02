@@ -18,7 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
 final class StandInBlobs implements BlobPort {
 
     /** For the tests in which no document comes as a file. */
-    static final FileTexts NO_FILES = new FileTexts(new StandInBlobs(), PageText::of);
+    static final FileTexts NO_FILES = new FileTexts(new StandInBlobs(), new StandInParser(), PageText::of);
 
     /** What is kept, by tenant and name. */
     final Map<String, byte[]> files = new ConcurrentHashMap<>();

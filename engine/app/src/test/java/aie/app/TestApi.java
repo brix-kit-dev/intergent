@@ -49,6 +49,7 @@ import aie.modules.knowledge.api.Retrieval;
 import aie.modules.knowledge.api.UploadedFiles;
 import aie.ports.DatabaseBusyException;
 import aie.ports.DatabasePort;
+import aie.ports.JobPort;
 import aie.ports.SecretPort;
 import aie.ports.TelemetryPort;
 import io.opentelemetry.sdk.metrics.data.HistogramPointData;
@@ -695,7 +696,7 @@ final class TestApi {
         final Map<String, Job> jobs = new ConcurrentHashMap<>();
 
         @Override
-        public String start(Owner caller, String type) {
+        public String start(Owner caller, String type, JobPort.Line line) {
             throw new UnsupportedOperationException("No controller starts a job itself");
         }
 

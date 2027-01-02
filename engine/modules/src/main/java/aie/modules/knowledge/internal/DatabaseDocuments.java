@@ -7,8 +7,10 @@ import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.Applications;
 import aie.core.trust.api.DataClass;
 import aie.modules.knowledge.api.Documents;
+import aie.modules.knowledge.api.FileFormat;
 import aie.ports.DatabaseException;
 import aie.ports.DatabasePort;
+import aie.ports.JobPort;
 import aie.ports.Row;
 import aie.ports.Tx;
 import java.nio.charset.StandardCharsets;
@@ -93,7 +95,7 @@ public final class DatabaseDocuments implements Documents {
             """;
     /** The file that a document is made of: one of the application's that is whole, and that no other document has. */
     private static final String FILE = """
-            SELECT f.content_hash FROM knowledge_files f
+            SELECT f.content_hash, f.format FROM knowledge_files f
             WHERE f.tenant_id = ? AND f.application_id = ? AND f.file_id = ? AND f.stored_at IS NOT NULL
                 AND ((f.taken_at IS NULL AND f.expires_at > now()) OR EXISTS (
                     SELECT FROM knowledge_document_versions v
@@ -172,19 +174,20 @@ public final class DatabaseDocuments implements Documents {
             return new Pushed.NoKnowledgeBase();
         }
         Place place = there.get();
-        Optional<String> hash = hash(place, content);
-        if (hash.isEmpty()) {
+        Optional<Came> came = came(place, content);
+        if (came.isEmpty()) {
             return new Pushed.NoFile();
         }
         try {
-            return push(place, content, said, hash.get());
+            return push(place, content, said, came.get());
         } catch (NoFile taken) {
             return new Pushed.NoFile();
         }
     }
 
     /** @throws NoFile when another document has taken its file meanwhile. Then nothing of the push stays */
-    private Pushed push(Place place, Content content, Said said, String hash) {
+    private Pushed push(Place place, Content content, Said said, Came came) {
+        String hash = came.hash();
         Owner caller = place.caller();
         Optional<Found> before = database.inTenantTx(caller.tenantId(), tx -> find(tx, place));
         // A new one that no model may read could never be used. One that is there may be raised so high, and is used no more.
@@ -210,7 +213,7 @@ public final class DatabaseDocuments implements Documents {
             return over.get();
         }
         int seen = before.map(found -> found.document().version()).orElse(0);
-        String jobId = jobs.start(caller, DocumentIngestion.TYPE);
+        String jobId = jobs.start(caller, DocumentIngestion.TYPE, came.line());
         Written done;
         try {
             done = database.inTenantTx(caller.tenantId(), tx -> write(tx, place, content, said, hash, pieces, jobId, seen));
@@ -446,14 +449,25 @@ public final class DatabaseDocuments implements Documents {
     }
 
     /** The hash of what the document says, or empty when it is in a file that is not there for it. */
-    private Optional<String> hash(Place place, Content content) {
+    /** What a push brings, or empty when it names a file that this document cannot have. */
+    private Optional<Came> came(Place place, Content content) {
         if (content.fileId() == null) {
-            return Optional.of(hash(content.title(), content.text()));
+            return Optional.of(new Came(hash(content.title(), content.text()), JobPort.Line.ORDINARY));
         }
         Owner caller = place.caller();
-        return database.inTenantTx(caller.tenantId(), tx -> tx.query(FILE, row -> row.string("content_hash"), caller.tenantId(),
-                caller.applicationId(), content.fileId(), place.baseId(), place.externalId()))
-                .stream().findFirst().map(file -> hash(content.title(), "file", file));
+        return database.inTenantTx(caller.tenantId(), tx -> tx.query(FILE,
+                row -> new Came(hash(content.title(), "file", row.string("content_hash")),
+                        FileFormat.fromWireName(row.string("format")).isParsed() ? JobPort.Line.FILES : JobPort.Line.ORDINARY),
+                caller.tenantId(), caller.applicationId(), content.fileId(), place.baseId(), place.externalId())).stream().findFirst();
+    }
+
+    /**
+     * What a push brings.
+     *
+     * @param hash of all that its job takes in
+     * @param line where that job waits
+     */
+    private record Came(String hash, JobPort.Line line) {
     }
 
     /**

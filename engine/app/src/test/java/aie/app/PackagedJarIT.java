@@ -354,7 +354,7 @@ class PackagedJarIT {
 
     /** Where the api and the worker find the storage of files (point 170). These runs keep none, so nothing listens there. */
     private static final Map<String, String> FILES = Map.of("ENGINE_FILES_ENDPOINT", "http://127.0.0.1:9", "ENGINE_FILES_BUCKET", "engine-files",
-            "ENGINE_FILES_ACCESS_KEY", "engine", "ENGINE_FILES_SECRET_KEY", "bm8ta2V5", "AWS_REGION", "us-east-1");
+            "ENGINE_FILES_ACCESS_KEY", "engine", "ENGINE_FILES_SECRET_KEY", "bm8ta2V5", "AWS_REGION", "us-east-1", "ENGINE_PARSER_URL", "http://127.0.0.1:9");
 
     /**
      * Starts the jar with the database's address and these settings, and nothing else of the engine's from this

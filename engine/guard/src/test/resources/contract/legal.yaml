@@ -200,6 +200,7 @@ components:
         - stream_interrupted
         - model_key_rejected
         - file_unreadable
+        - file_encrypted
         - file_too_large
     Problem:
       type: object

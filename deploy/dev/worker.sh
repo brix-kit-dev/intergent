@@ -19,5 +19,8 @@ export ENGINE_FILES_BUCKET=engine-files
 export ENGINE_FILES_ACCESS_KEY=engine
 ENGINE_FILES_SECRET_KEY=$(sed -n 's/^ENGINE_FILES_SECRET_KEY=//p' .env | tr -d '\n' | base64 -w0)
 export ENGINE_FILES_SECRET_KEY
+# The parser that reads them (point 171). Its network leads nowhere, so it has no port on this machine, only its own address.
+PARSER=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' aie-parser)
+export ENGINE_PARSER_URL="http://$PARSER:9998"
 
 exec java -jar ../../engine/app/target/engine.jar --role=worker "$@"

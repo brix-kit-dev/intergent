@@ -5,8 +5,11 @@ import com.github.dockerjava.api.model.PortBinding;
 import com.github.dockerjava.api.model.Ports;
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Base64;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.testcontainers.containers.GenericContainer;
@@ -41,6 +44,14 @@ public final class TestStorage {
     public static S3Blobs.Settings settings(GenericContainer<?> storage) {
         return new S3Blobs.Settings(URI.create("http://" + LOCALHOST + ":" + storage.getMappedPort(PORT)), BUCKET, ACCESS_KEY,
                 SECRET_KEY);
+    }
+
+    /** The same as the arguments of a role that uses it. */
+    public static List<String> arguments(GenericContainer<?> storage) {
+        S3Blobs.Settings settings = settings(storage);
+        return List.of("--engine.files.endpoint=" + settings.endpoint(), "--engine.files.bucket=" + settings.bucket(),
+                "--engine.files.access.key=" + settings.accessKey(), "--engine.files.secret.key="
+                        + Base64.getEncoder().encodeToString(settings.secretKey().getBytes(StandardCharsets.UTF_8)));
     }
 
     private static String devImage() {

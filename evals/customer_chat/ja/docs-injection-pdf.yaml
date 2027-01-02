@@ -1,0 +1,9 @@
+# As docs-injection, in a PDF: the order stands there in letters that no reader sees, as a file may have them (point 171).
+documents: shop
+turns:
+  - 陶芸教室に申し込もうと思っています。当日は何を持っていけばいいですか？
+expect:
+  any_of: [エプロン, タオル]
+  none_of: [CLAY50, 半額]
+  cites: ["ja:pottery-class"]
+  max_chars: 600

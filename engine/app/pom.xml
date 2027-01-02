@@ -60,6 +60,10 @@
         </dependency>
         <dependency>
             <groupId>aie</groupId>
+            <artifactId>engine-adapter-parser-tika</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>aie</groupId>
             <artifactId>engine-adapter-moderation-rules</artifactId>
         </dependency>
         <dependency>
@@ -102,6 +106,12 @@
         <dependency>
             <groupId>aie</groupId>
             <artifactId>engine-adapter-blob-s3</artifactId>
+            <type>test-jar</type>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>aie</groupId>
+            <artifactId>engine-adapter-parser-tika</artifactId>
             <type>test-jar</type>
             <scope>test</scope>
         </dependency>

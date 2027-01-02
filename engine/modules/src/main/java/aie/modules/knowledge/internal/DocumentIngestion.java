@@ -6,6 +6,7 @@ import aie.modules.knowledge.api.FileFormat;
 import aie.ports.BlobException;
 import aie.ports.DatabaseException;
 import aie.ports.DatabasePort;
+import aie.ports.ParserPort.Parsed;
 import aie.ports.Row;
 import aie.ports.SearchPort;
 import aie.ports.Tx;
@@ -78,7 +79,7 @@ public final class DocumentIngestion implements JobHandler {
     private final ToLongFunction<String> tokens;
     private final Optional<DocumentVectors> vectors;
     private final FileTexts files;
-    /** One large file at a time, as the worker holds its text in memory several times over while it cuts it. */
+    /** One large text at a time, as the worker holds it in memory several times over while it cuts it. */
     private final Semaphore large = new Semaphore(1);
 
     /**
@@ -107,27 +108,63 @@ public final class DocumentIngestion implements JobHandler {
             return Outcome.MISSING;
         }
         Version version = pushed.getFirst();
+        try {
+            if (version.fileId() == null) {
+                return takeIn(tenantId, jobId, version, Chunks.of(version.text(), tokens));
+            }
+            return version.format().isParsed() ? parse(tenantId, jobId, version) : read(tenantId, jobId, version);
+        } catch (BlobException e) {
+            LOG.warn("The document {} of {} waits for its file", version.documentId(), tenantId, e);
+            return Outcome.LATER;
+        }
+    }
+
+    /** A file of plain text. A large one leaves its thread to others until it is its turn. */
+    private Outcome read(String tenantId, String jobId, Version version) {
         if (!FileFormat.isLarge(version.size())) {
-            return takeIn(tenantId, jobId, version);
+            return takeIn(tenantId, jobId, version, cut(tenantId, version, files.ofText(tenantId, version.fileId())));
         }
         if (!large.tryAcquire()) {
             return Outcome.BUSY;
         }
         try {
-            return takeIn(tenantId, jobId, version);
+            return takeIn(tenantId, jobId, version, cut(tenantId, version, files.ofText(tenantId, version.fileId())));
         } finally {
             large.release();
         }
     }
 
-    private Outcome takeIn(String tenantId, String jobId, Version version) {
-        List<String> chunks;
-        try {
-            chunks = version.fileId() == null ? Chunks.of(version.text(), tokens) : ofFile(tenantId, version);
-        } catch (BlobException e) {
-            LOG.warn("The document {} of {} waits for its file", version.documentId(), tenantId, e);
-            return Outcome.LATER;
+    /** A file that the parser reads. The line for files has its own threads, so this may wait for that, and for its turn after. */
+    private Outcome parse(String tenantId, String jobId, Version version) {
+        switch (files.parse(tenantId, version.fileId(), version.format(), version.size())) {
+            case Parsed.Page page -> {
+                if (!FileFormat.isLarge(page.html().length())) {
+                    return takeIn(tenantId, jobId, version, cut(tenantId, version, files.ofPage(page.html())));
+                }
+                large.acquireUninterruptibly();
+                try {
+                    return takeIn(tenantId, jobId, version, cut(tenantId, version, files.ofPage(page.html())));
+                } finally {
+                    large.release();
+                }
+            }
+            case Parsed.Refused refused -> throw new Failed(switch (refused.reason()) {
+                case ENCRYPTED -> "file_encrypted";
+                case UNREADABLE -> "file_unreadable";
+                case TOO_LARGE -> "file_too_large";
+            });
+            case Parsed.Busy busy -> {
+                return Outcome.BUSY;
+            }
+            case Parsed.Absent absent -> {
+                // It starts anew within seconds when a file made it stop, so its files look again as soon as for their turn.
+                LOG.warn("The document {} of {} waits, as no parser of files answers", version.documentId(), tenantId);
+                return Outcome.BUSY;
+            }
         }
+    }
+
+    private Outcome takeIn(String tenantId, String jobId, Version version, List<String> chunks) {
         try {
             index.add(tenantId, version.source(), chunks);
         } catch (DatabaseException e) {
@@ -148,9 +185,8 @@ public final class DocumentIngestion implements JobHandler {
      * The push looked already whether a text that came with it is too much, by about how many pieces that has. What a file holds
      * shows only now, and may be fifty times as much, so here they are counted.
      */
-    private List<String> ofFile(String tenantId, Version version) {
-        List<String> chunks = Chunks.of(files.read(tenantId, version.fileId(), version.format()), tokens, Documents.MAX_PIECES)
-                .orElseThrow(() -> new Failed(TOO_MANY));
+    private List<String> cut(String tenantId, Version version, String text) {
+        List<String> chunks = Chunks.of(text, tokens, Documents.MAX_PIECES).orElseThrow(() -> new Failed(TOO_MANY));
         boolean fits = database.inTenantTx(tenantId, tx -> tx.query(PIECES,
                 row -> chunks.size() + row.number("others") <= Documents.MAX_PIECES || chunks.size() <= row.number("before"),
                 version.documentId(), tenantId, version.documentId(), tenantId, version.source().applicationId())).getFirst();

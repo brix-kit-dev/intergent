@@ -103,7 +103,7 @@ class RetrievalTest {
     private static PgPool database;
 
     private final PgSearch index = new PgSearch(database);
-    private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead) -> { });
+    private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead, line) -> { });
     private final Documents documents = new DatabaseDocuments(database, jobs, new DatabaseApplications(database), DataClass.SENSITIVE);
     private final DocumentIngestion ingestion = new DocumentIngestion(database, index, TokenCount::of, Optional.empty(), StandInBlobs.NO_FILES);
     private final Applications applications = new DatabaseApplications(database);
@@ -208,7 +208,7 @@ class RetrievalTest {
     /** Pushes a document, takes it in, and makes its vectors with {@link #meaning}. */
     private Document addWithVectors(Owner caller, String base, String id, Content content, Embeddings model) {
         List<String> next = new ArrayList<>();
-        Jobs following = new DatabaseJobs(database, (tenantId, jobId, ahead) -> next.add(jobId));
+        Jobs following = new DatabaseJobs(database, (tenantId, jobId, ahead, line) -> next.add(jobId));
         DocumentVectors job = new DocumentVectors(database, following, model, vectors);
         Document pushed = push(caller, base, id, content);
         assertThat(new DocumentIngestion(database, index, TokenCount::of, Optional.of(job), StandInBlobs.NO_FILES).run(caller.tenantId(), pushed.jobId()))

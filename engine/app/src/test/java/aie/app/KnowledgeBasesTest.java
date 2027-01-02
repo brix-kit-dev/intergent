@@ -28,6 +28,7 @@ import aie.modules.knowledge.internal.DatabaseKnowledgeBases;
 import aie.modules.knowledge.internal.DocumentIngestion;
 import aie.modules.knowledge.internal.RemovedKnowledgeBases;
 import aie.ports.DatabasePort;
+import aie.ports.JobPort;
 import aie.ports.Tx;
 import java.io.IOException;
 import java.lang.reflect.Proxy;
@@ -71,7 +72,7 @@ class KnowledgeBasesTest {
     private static PgDatabase database;
 
     private final KnowledgeBases bases = new DatabaseKnowledgeBases(database);
-    private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead) -> { });
+    private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead, line) -> { });
     private final Documents documents = new DatabaseDocuments(database, jobs, new DatabaseApplications(database), DataClass.INTERNAL);
     private final DocumentIngestion ingestion = new DocumentIngestion(database, new PgSearch(database), String::length, Optional.empty(), StandInBlobs.NO_FILES);
     private final RemovedKnowledgeBases removed = new RemovedKnowledgeBases(database);
@@ -408,9 +409,9 @@ class KnowledgeBasesTest {
         Jobs removing = new Jobs() {
 
             @Override
-            public String start(Owner caller, String type) {
+            public String start(Owner caller, String type, JobPort.Line line) {
                 bases.remove(CALLER, "staff");
-                return jobs.start(caller, type);
+                return jobs.start(caller, type, line);
             }
 
             @Override

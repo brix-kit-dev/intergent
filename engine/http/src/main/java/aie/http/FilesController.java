@@ -42,7 +42,7 @@ class FilesController implements FilesApi {
             @Nullable String engineVersion, @Nullable String traceparent, @Nullable String onBehalfOf) {
         Received came = Objects.requireNonNull(UploadFilter.received(request), "No file on a request to upload one");
         FileFormat format = format(came).orElseThrow(() -> new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE,
-                "The engine takes plain text, Markdown and HTML, in UTF-8, and this file holds something else"));
+                "The engine takes PDF, Word (docx), and plain text, Markdown and HTML in UTF-8, and this file holds something else"));
         Owner caller = Objects.requireNonNull((Owner) request.getAttribute(ApiKeyFilter.CALLER), "No caller on a /v1 request");
         return switch (files.keep(caller, new Upload(came.name(), format, came.size(), came.hash(), came.place()))) {
             case Kept.Done done -> ResponseEntity.status(HttpStatus.CREATED).body(new aie.http.api.model.UploadedFile(done.file().id(),

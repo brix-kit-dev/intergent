@@ -3,6 +3,7 @@ package aie.app;
 import aie.adapters.blobs3.S3Blobs;
 import aie.adapters.modeltokens.TokenCount;
 import aie.adapters.pagetext.PageText;
+import aie.adapters.parsertika.TikaParser;
 import aie.adapters.secretsenv.EnvironmentSecrets;
 import aie.adapters.storepg.PgJobs;
 import aie.adapters.storepg.PgPool;
@@ -36,6 +37,7 @@ import aie.ports.EmbeddingPort;
 import aie.ports.SearchPort;
 import aie.ports.SecretPort;
 import java.math.BigDecimal;
+import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -62,6 +64,8 @@ class WorkerRole {
 
     /** How many jobs and tasks of the worker's own run at once, in all. Each works with one connection at a time. */
     private static final int AT_ONCE = 6;
+    /** How many files the parser reads at once for this worker, beside those. One container reads one at a time. */
+    private static final int FILES_AT_ONCE = 1;
     /** An expired key counts no longer, so nobody waits for it to go; what is left of an hour is little. */
     private static final Duration KEYS_EVERY = Duration.ofHours(1);
     /** A log that is due goes within the hour. */
@@ -103,6 +107,7 @@ class WorkerRole {
         SecretPort secrets = new EnvironmentSecrets(settings::optional);
         BigDecimal defaultBudget = MonthlyBudgets.defaultLimit(settings);
         S3Blobs.Settings storage = FileStorage.settings(settings, secrets);
+        URI parserAddress = FileStorage.parser(settings);
         RegionPack pack = RegionPacks.read(settings.required(RegionPacks.SETTING));
         Deque<AutoCloseable> opened = new ArrayDeque<>();
         try {
@@ -112,10 +117,12 @@ class WorkerRole {
             if (model.orElse(null) instanceof AutoCloseable closeable) {
                 opened.push(closeable);
             }
-            PgPool database = PgRuntime.pool(address, password, AT_ONCE);
+            PgPool database = PgRuntime.pool(address, password, AT_ONCE + FILES_AT_ONCE);
             opened.push(database);
             S3Blobs blobs = new S3Blobs(storage, database::insideTx);
             opened.push(blobs);
+            TikaParser parser = new TikaParser(parserAddress);
+            opened.push(parser);
             Optional<Embeddings> embeddings = model.map(adapter -> Models.embeddings(pack, adapter,
                     new DatabaseAudit(database), new DatabaseMetering(database),
                     new DatabaseBudgets(database, pack.policy().timeZone(), defaultBudget, Clock.systemUTC()), telemetry,
@@ -146,7 +153,8 @@ class WorkerRole {
                     new Recurring("remove-unused-files", FILES_EVERY,
                             () -> filesRemoved(tenants.sum("unused files", files::removeUnused))),
                     new Recurring("count-words", WORDS_EVERY, () -> wordsCounted(tenants.sum("words to count", index::count)))),
-                    AT_ONCE, new JobRunner(database, handlers(database, index, embeddings, new FileTexts(blobs, PageText::of))));
+                    AT_ONCE, FILES_AT_ONCE,
+                    new JobRunner(database, handlers(database, index, embeddings, new FileTexts(blobs, parser, PageText::of))));
             opened.push(scheduler);
             ConfigurableApplicationContext worker = new SpringApplicationBuilder(WorkerRole.class)
                     .web(WebApplicationType.NONE)
@@ -157,6 +165,7 @@ class WorkerRole {
                         model.ifPresent(adapter -> beans.registerBean(EmbeddingPort.class, () -> adapter));
                         beans.registerBean(PgPool.class, () -> database);
                         beans.registerBean(S3Blobs.class, () -> blobs);
+                        beans.registerBean(TikaParser.class, () -> parser);
                         beans.registerBean(PgScheduler.class, () -> scheduler);
                     })
                     .run(args);

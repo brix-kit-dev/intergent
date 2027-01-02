@@ -2,6 +2,9 @@ package aie.app;
 
 import static java.nio.charset.StandardCharsets.US_ASCII;
 
+import aie.adapters.blobs3.TestStorage;
+import aie.adapters.parsertika.TestFiles;
+import aie.adapters.parsertika.TestParser;
 import aie.adapters.secretsenv.EnvironmentSecrets;
 import aie.adapters.storepg.PgRuntime;
 import aie.adapters.storepg.TestDatabase;
@@ -16,7 +19,9 @@ import aie.http.api.model.Message;
 import aie.http.api.model.ModelUsage;
 import aie.http.api.model.PayerUsage;
 import aie.http.api.model.Problem;
+import aie.http.api.model.UploadedFile;
 import aie.http.api.model.UsageReport;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.Writer;
 import java.net.URI;
@@ -38,10 +43,12 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
 import java.util.function.ToIntFunction;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.testcontainers.containers.Container.ExecResult;
+import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
@@ -103,13 +110,17 @@ final class EvalRunner implements AutoCloseable {
      * @param model the model that answers, with no fallback (M3-9-5)
      * @param tenant the tenant's ID
      * @param database what the role works with
+     * @param storage where it keeps files, which {@link #close} stops too
      * @param settings what the role was started with
      */
     record Api(ConfigurableApplicationContext context, URI address, String key, String model, String tenant,
-            PostgreSQLContainer database, List<String> settings) implements AutoCloseable {
+            PostgreSQLContainer database, GenericContainer<?> storage, List<String> settings) implements AutoCloseable {
 
         /** Where the shop's documents are, those of V-5 and what its customers say, each as language/name.md. */
         static final List<Path> SHOP = List.of(Path.of("src/test/resources/shop"), Path.of("src/test/resources/shop-voices"));
+        /** Those that it uploads as files: language/name.pdf.txt or .docx.txt, with the title, the text, and what the file hides. */
+        private static final Path FILES = Path.of("src/test/resources/shop-files");
+        private static final String HIDDEN = "[hidden]";
         /** How long the shop's documents and their vectors may take. */
         private static final Duration TAKING_IN = Duration.ofMinutes(3);
 
@@ -137,18 +148,28 @@ final class EvalRunner implements AutoCloseable {
                     "--engine.app.password=" + TestDatabase.APP_PASSWORD, TestApi.SESSION_KEY_SETTING, TestApi.AUDIT_KEY_SETTING, TestApi.MODEL_KEYS_KEY_SETTING,
                     "--engine.default.monthly.budget.usd=" + BUDGET_USD, "--deploy.region=" + region));
             args.addAll(List.of(settings));
-            ConfigurableApplicationContext context = ApiRole.startWithOnly(model, args.toArray(String[]::new));
+            GenericContainer<?> storage = TestStorage.container();
+            storage.start();
+            args.addAll(TestStorage.arguments(storage));
+            ConfigurableApplicationContext context;
+            try {
+                context = ApiRole.startWithOnly(model, args.toArray(String[]::new));
+            } catch (RuntimeException e) {
+                storage.stop();
+                throw e;
+            }
             try {
                 int port = ((ServletWebServerApplicationContext) context).getWebServer().getPort();
                 Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(database.getJdbcUrl(),
                         TestDatabase.APP_PASSWORD));
                 String tenant = provisioning.createTenant("jp1", null);
                 String key = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "public")).key();
-                Api api = new Api(context, URI.create("http://127.0.0.1:" + port + "/"), key, model, tenant, database, args);
+                Api api = new Api(context, URI.create("http://127.0.0.1:" + port + "/"), key, model, tenant, database, storage, args);
                 api.placeModelKey(key);
                 return api;
             } catch (IOException | InterruptedException | RuntimeException e) {
                 context.close();
+                storage.stop();
                 throw e;
             }
         }
@@ -163,23 +184,30 @@ final class EvalRunner implements AutoCloseable {
             Provisioning provisioning = new DatabaseProvisioning(PgRuntime.connect(database.getJdbcUrl(), TestDatabase.APP_PASSWORD));
             String shop = provisioning.createKey(tenant, provisioning.createApplication(tenant, "test", "public")).key();
             placeModelKey(shop);
-            try (ConfigurableApplicationContext worker = WorkerRole.start(settings.toArray(String[]::new));
-                    HttpClient http = HttpClient.newHttpClient()) {
+            try (GenericContainer<?> parser = TestParser.container(); HttpClient http = HttpClient.newHttpClient()) {
+                parser.start();
+                takeIn(shop, http, parser);
+            }
+            return shop;
+        }
+
+        private void takeIn(String shop, HttpClient http, GenericContainer<?> parser) throws IOException, InterruptedException, SQLException {
+            try (ConfigurableApplicationContext worker = WorkerRole.start(Stream.concat(settings.stream(),
+                    Stream.of("--engine.parser.url=" + TestParser.address(parser))).toArray(String[]::new))) {
                 for (Path root : SHOP) {
                     try (Stream<Path> files = Files.walk(root)) {
                         for (Path file : files.filter(path -> path.toString().endsWith(".md")).sorted().toList()) {
                             String[] parts = Files.readString(file).split("\n", 2);
-                            String id = file.getParent().getFileName() + ":" + file.getFileName().toString().replace(".md", "");
-                            HttpResponse<String> pushed = http.send(HttpRequest
-                                    .newBuilder(address.resolve("v1/knowledge-bases/default/documents/" + id)).timeout(WAIT)
-                                    .header("Authorization", "Bearer " + shop).header("Content-Type", "application/json")
-                                    .PUT(BodyPublishers.ofString(JSON.writeValueAsString(Map.of("title", parts[0].replaceFirst("^# ", ""),
-                                            "content", parts[1], "format", "markdown", "acl", List.of("public")))))
-                                    .build(), HttpResponse.BodyHandlers.ofString());
-                            if (pushed.statusCode() != 202) {
-                                throw new IllegalStateException(file + " was not taken: " + pushed.statusCode() + " " + pushed.body());
-                            }
+                            push(http, shop, file, Map.of("title", parts[0].replaceFirst("^# ", ""), "content", parts[1],
+                                    "format", "markdown", "acl", List.of("public")));
                         }
+                    }
+                }
+                try (Stream<Path> files = Files.walk(FILES)) {
+                    for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
+                        List<String> lines = Files.readAllLines(file);
+                        push(http, shop, file, Map.of("title", lines.getFirst(), "file_id", upload(http, shop, file, lines),
+                                "acl", List.of("public")));
                     }
                 }
                 long until = System.nanoTime() + TAKING_IN.toNanos();
@@ -192,7 +220,38 @@ final class EvalRunner implements AutoCloseable {
                     Thread.sleep(200);
                 }
             }
-            return shop;
+        }
+
+        private void push(HttpClient http, String shop, Path file, Map<String, Object> document) throws IOException, InterruptedException {
+            String id = file.getParent().getFileName() + ":" + file.getFileName().toString().replaceFirst("\\..*", "");
+            HttpResponse<String> pushed = http.send(HttpRequest
+                    .newBuilder(address.resolve("v1/knowledge-bases/default/documents/" + id)).timeout(WAIT)
+                    .header("Authorization", "Bearer " + shop).header("Content-Type", "application/json")
+                    .PUT(BodyPublishers.ofString(JSON.writeValueAsString(document))).build(), HttpResponse.BodyHandlers.ofString());
+            if (pushed.statusCode() != 202) {
+                throw new IllegalStateException(file + " was not taken: " + pushed.statusCode() + " " + pushed.body());
+            }
+        }
+
+        /** Makes the PDF or the Word file that the lines tell of, and uploads it. */
+        private String upload(HttpClient http, String shop, Path file, List<String> lines) throws IOException, InterruptedException {
+            List<String> seen = lines.subList(0, lines.indexOf(HIDDEN));
+            List<String> hidden = lines.subList(lines.indexOf(HIDDEN) + 1, lines.size());
+            byte[] made = file.toString().endsWith(".pdf.txt")
+                    ? TestFiles.pdf(Stream.concat(seen.stream(), hidden.stream().map(TestFiles::unseen)).toList())
+                    : TestFiles.docx(Stream.concat(seen.stream().map(TestFiles::paragraph), hidden.stream().map(TestFiles::hiddenParagraph))
+                            .collect(Collectors.joining()));
+            ByteArrayOutputStream form = new ByteArrayOutputStream();
+            form.writeBytes("--edge\r\nContent-Disposition: form-data; name=\"file\"; filename=\"file\"\r\n\r\n".getBytes(US_ASCII));
+            form.writeBytes(made);
+            form.writeBytes("\r\n--edge--\r\n".getBytes(US_ASCII));
+            HttpResponse<String> kept = http.send(HttpRequest.newBuilder(address.resolve("v1/files")).timeout(WAIT)
+                    .header("Authorization", "Bearer " + shop).header("Content-Type", "multipart/form-data; boundary=edge")
+                    .POST(BodyPublishers.ofByteArray(form.toByteArray())).build(), HttpResponse.BodyHandlers.ofString());
+            if (kept.statusCode() != 201) {
+                throw new IllegalStateException(file + " was not kept: " + kept.statusCode() + " " + kept.body());
+            }
+            return JSON.readValue(kept.body(), UploadedFile.class).getFileId();
         }
 
         /**
@@ -224,6 +283,7 @@ final class EvalRunner implements AutoCloseable {
         @Override
         public void close() {
             context.close();
+            storage.stop();
         }
 
         @Override

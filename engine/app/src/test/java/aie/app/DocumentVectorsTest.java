@@ -26,6 +26,7 @@ import aie.modules.knowledge.internal.DatabaseKnowledgeBases;
 import aie.modules.knowledge.internal.DocumentIngestion;
 import aie.modules.knowledge.internal.DocumentVectors;
 import aie.ports.DatabaseException;
+import aie.ports.JobPort;
 import aie.ports.VectorStorePort;
 import java.io.IOException;
 import java.sql.SQLException;
@@ -65,7 +66,7 @@ class DocumentVectorsTest {
 
     /** The jobs handed over and not yet run, each its tenant and its ID. */
     private final List<String[]> scheduled = new ArrayList<>();
-    private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead) -> scheduled.add(new String[] {tenantId, jobId}));
+    private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead, line) -> scheduled.add(new String[] {tenantId, jobId}));
     private final Documents documents = new DatabaseDocuments(database, jobs, new DatabaseApplications(database), DataClass.INTERNAL);
     private final List<Embeddings.Request> asked = new ArrayList<>();
     /** A vector tells how long its text is and how many texts came with it. */
@@ -341,8 +342,8 @@ class DocumentVectorsTest {
     void aDocumentThatGoesAsItsJobStartsLeavesNoneBehind() throws SQLException {
         Jobs overtaken = new Jobs() {
             @Override
-            public String start(Owner caller, String type) {
-                String job = jobs.start(caller, type);
+            public String start(Owner caller, String type, JobPort.Line line) {
+                String job = jobs.start(caller, type, line);
                 assertThat(documents.remove(CALLER, DEFAULT, ID)).isTrue();
                 return job;
             }

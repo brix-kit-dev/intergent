@@ -3,6 +3,7 @@ package aie.app;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import aie.adapters.parsertika.TestFiles;
 import aie.http.BodyLimits;
 import aie.http.api.model.Problem;
 import aie.http.api.model.UploadedFile;
@@ -15,11 +16,14 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.Charset;
 import java.time.Duration;
 import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -245,13 +249,31 @@ class FilesControllerTest {
                 Arguments.of("a page", "<!DOCTYPE html><title>Hours</title>".getBytes(UTF_8), FileFormat.HTML),
                 Arguments.of("a page with a mark and a comment", "\uFEFF\n<!-- a -- b -->\n<HTML lang=ja>".getBytes(UTF_8), FileFormat.HTML),
                 Arguments.of("a page in XML", "<?xml version=\"1.0\"?>\n<!DOCTYPE html PUBLIC \"x\">".getBytes(UTF_8), FileFormat.HTML),
-                Arguments.of("PDF", "%PDF-1.7\n1 0 obj".getBytes(UTF_8), null),
+                Arguments.of("PDF", TestFiles.pdf(List.of("営業時間")), FileFormat.PDF),
+                Arguments.of("PDF of other bytes", join("%PDF-1.7\n%".getBytes(UTF_8), new byte[] {-30, -29, 0}), FileFormat.PDF),
+                Arguments.of("PDF with something before it", join(new byte[1000], "%PDF-1.7\n".getBytes(UTF_8)), FileFormat.PDF),
+                Arguments.of("a text on PDF", "Such a file begins with %PDF-1.7".getBytes(UTF_8), FileFormat.TEXT),
+                Arguments.of("Word", TestFiles.docx(TestFiles.paragraph("営業時間")), FileFormat.DOCX),
+                Arguments.of("Word with a password", TestFiles.lockedDocx(), FileFormat.DOCX),
+                Arguments.of("Word of before 2007", Arrays.copyOf(TestFiles.lockedDocx(), 2048), null),
+                Arguments.of("Excel", TestFiles.zip(Map.of("[Content_Types].xml", "<Types><Override PartName=\"/xl/workbook.xml\""
+                        + " ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/></Types>")), null),
+                Arguments.of("Word that ends within its first part", brokenOff(TestFiles.docx("")), null),
+                Arguments.of("an archive", TestFiles.zip(Map.of("a.txt", "営業時間")), null),
                 Arguments.of("RTF", "{\\rtf1 text}".getBytes(UTF_8), null),
-                Arguments.of("a zip, as Word's are", new byte[] {'P', 'K', 3, 4, 0, 0}, null),
+                Arguments.of("the start of an archive", new byte[] {'P', 'K', 3, 4, 0, 0}, null),
                 Arguments.of("UTF-16", "営業時間".getBytes(java.nio.charset.StandardCharsets.UTF_16), null),
                 Arguments.of("Shift_JIS", "営業時間".getBytes(Charset.forName("Shift_JIS")), null),
                 Arguments.of("ISO-2022-JP, which is in letters alone", "営業時間".getBytes(Charset.forName("ISO-2022-JP")), null),
                 Arguments.of("a byte 0 far inside", join("a".repeat(100_000).getBytes(UTF_8), new byte[1]), null));
+    }
+
+    /** The list of an archive's parts stands at its end. Here it says that the first part is shorter than it is. */
+    private static byte[] brokenOff(byte[] archive) {
+        ByteBuffer file = ByteBuffer.wrap(archive).order(ByteOrder.LITTLE_ENDIAN);
+        int list = file.getInt(archive.length - 22 + 16);
+        file.putInt(list + 20, 5);
+        return archive;
     }
 
     /** Whatever its name says. */
@@ -261,7 +283,7 @@ class FilesControllerTest {
         HttpResponse<String> response = upload("a.pdf", content);
 
         if (format == null) {
-            assertRefused(response, 415, "The engine takes plain text, Markdown and HTML, in UTF-8, and this file holds something else");
+            assertRefused(response, 415, "The engine takes PDF, Word (docx), and plain text, Markdown and HTML in UTF-8, and this file holds something else");
         } else {
             assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
             assertThat(TestApi.FILES.came.format()).isEqualTo(format);
