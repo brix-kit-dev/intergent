@@ -1357,8 +1357,10 @@ paths:
         anything in a file before that. A file that no document has taken is removed after 24 hours. One that a document has
         taken is that document's alone, and goes when the document is removed or a newer push has taken its place.
 
-        The engine goes by what the file holds and not by its name. It takes PDF, Word since 2007 (`.docx`), and plain text,
-        Markdown and HTML in UTF-8. Anything else, and a file without a byte, is `invalid_request`: 415 and 400.
+        The engine goes by what the file holds and not by its name. It takes PDF, Word, Excel and PowerPoint since 2007
+        (`.docx`, `.xlsx`, `.pptx`), and plain text, Markdown and HTML in UTF-8. Plain text is read as a table of values with
+        commas or tabs between them when its name ends in `.csv` or `.tsv`, as nothing in it says so. Anything else, and a file
+        without a byte, is `invalid_request`: 415 and 400.
 
         A file may have 50 MiB, or it is `invalid_request` (413), and must arrive within 10 minutes, without a pause of 5
         seconds. The application's files may have 10 GiB in all; one that would go over that is `knowledge_limit_exceeded`,

@@ -17,10 +17,13 @@ import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.poi.openxml4j.opc.OPCPackage;
+import org.apache.poi.openxml4j.opc.PackageAccess;
 import org.apache.tika.exception.EncryptedDocumentException;
 import org.apache.tika.extractor.EmbeddedDocumentExtractor;
 import org.apache.tika.io.TikaInputStream;
 import org.apache.tika.metadata.Metadata;
+import org.apache.tika.metadata.TikaCoreProperties;
 import org.apache.tika.parser.ParseContext;
 import org.apache.tika.parser.Parser;
 import org.apache.tika.parser.microsoft.OfficeParserConfig;
@@ -48,7 +51,7 @@ public final class Reader {
     private static final int TOO_LARGE = 12;
 
     private static final int MOST_PAGES = 1_000;
-    /** How much the parts of a Word file may be together, once unpacked. */
+    /** How much the parts of a file of Office may be together, once unpacked. */
     private static final long MOST_UNPACKED = 300L * 1024 * 1024;
     /** How long a web page may be without the pictures inside it, in characters. */
     private static final int MOST_OF_A_PAGE = 10 * 1024 * 1024;
@@ -88,25 +91,26 @@ public final class Reader {
     }
 
     private static int read(String format, Path file, OutputStream out) throws IOException {
-        Pages pages = new Pages(new ToHTMLContentHandler(out, "UTF-8"));
+        ContentHandler page = new ToHTMLContentHandler(out, "UTF-8");
         try {
             switch (format) {
-                case "pdf" -> parse(pdf(), file, pages);
-                case "docx" -> {
+                case "pdf" -> parse(pdf(), file, new Pages(page, true));
+                case "docx", "xlsx", "pptx" -> {
                     if (!isZip(file)) {
-                        return ENCRYPTED; // Word puts a document with a password into a file of its old kind.
+                        return ENCRYPTED; // Office puts a document with a password into a file of its old kind.
                     }
                     if (unpacked(file) > MOST_UNPACKED) {
                         return TOO_LARGE;
                     }
-                    parse(word(), file, pages);
+                    office(format, file, page);
                 }
+                case "csv" -> Sheets.values(file, page);
                 case "html" -> {
-                    String page = PICTURE.matcher(Files.readString(file)).replaceAll("");
-                    if (page.length() > MOST_OF_A_PAGE) {
+                    String text = PICTURE.matcher(Files.readString(file)).replaceAll("");
+                    if (text.length() > MOST_OF_A_PAGE) {
                         return TOO_LARGE;
                     }
-                    Document read = Jsoup.parse(page);
+                    Document read = Jsoup.parse(text);
                     read.outputSettings().prettyPrint(false);
                     out.write(read.outerHtml().getBytes(StandardCharsets.UTF_8));
                 }
@@ -116,17 +120,60 @@ public final class Reader {
         } catch (EncryptedDocumentException e) {
             return ENCRYPTED;
         } catch (Exception | StackOverflowError e) {
-            return pages.tooMany ? TOO_LARGE : UNREADABLE;
+            for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+                if (cause instanceof TooManyPages) {
+                    return TOO_LARGE;
+                }
+            }
+            return UNREADABLE;
         }
     }
 
-    private static void parse(Parser parser, Path file, ContentHandler pages) throws Exception {
-        ParseContext context = new ParseContext();
-        context.set(EmbeddedDocumentExtractor.class, new Nothing());
+    /** It is no exception that the libraries know, which they might pass over. */
+    static final class TooManyPages extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+    }
+
+    /**
+     * Of a part that it cannot read, the library says so and goes on without it. Then nobody would know that half of the prices
+     * are missing, so the file is refused.
+     */
+    private static void office(String format, Path file, ContentHandler page) throws Exception {
+        Metadata metadata = switch (format) {
+            case "docx" -> parse(new OOXMLParser(), file, new Pages(page, false));
+            case "xlsx" -> Sheets.workbook(file, page, context());
+            default -> {
+                Slides slides;
+                try (OPCPackage deck = OPCPackage.open(file.toFile(), PackageAccess.READ)) {
+                    slides = new Slides(page, deck, MOST_PAGES);
+                }
+                yield parse(new OOXMLParser(), file, slides);
+            }
+        };
+        if (metadata.get(TikaCoreProperties.TIKA_META_EXCEPTION_WARNING) != null) {
+            throw new IOException("A part of the file is broken");
+        }
+    }
+
+    private static Metadata parse(Parser parser, Path file, ContentHandler page) throws Exception {
         Metadata metadata = new Metadata();
         try (TikaInputStream in = TikaInputStream.get(file, metadata)) {
-            parser.parse(in, pages, metadata, context);
+            parser.parse(in, page, metadata, context());
         }
+        return metadata;
+    }
+
+    private static ParseContext context() {
+        OfficeParserConfig config = new OfficeParserConfig();
+        config.setIncludeHeadersAndFooters(false);
+        config.setIncludeDeletedContent(false);
+        config.setIncludeMoveFromContent(false);
+        config.setConcatenatePhoneticRuns(false); // How Japanese words are read.
+        ParseContext context = new ParseContext();
+        context.set(OfficeParserConfig.class, config);
+        context.set(EmbeddedDocumentExtractor.class, new Nothing());
+        return context;
     }
 
     private static Parser pdf() {
@@ -134,14 +181,6 @@ public final class Reader {
         config.setExtractAnnotationText(false); // The addresses behind links.
         config.setExtractBookmarksText(false);
         return new PDFParser(config);
-    }
-
-    private static Parser word() {
-        OfficeParserConfig config = new OfficeParserConfig();
-        config.setIncludeHeadersAndFooters(false);
-        config.setIncludeDeletedContent(false);
-        config.setIncludeMoveFromContent(false);
-        return new OOXMLParser(config);
     }
 
     private static boolean isZip(Path file) throws IOException {
@@ -183,14 +222,15 @@ public final class Reader {
             pdf.addPage(new PDPage());
             pdf.save(file.toFile());
         }
-        parse(pdf(), file, new Pages(new ToHTMLContentHandler(new ByteArrayOutputStream(), "UTF-8")));
+        ContentHandler page = new ToHTMLContentHandler(new ByteArrayOutputStream(), "UTF-8");
+        parse(pdf(), file, new Pages(page, true));
         try (ZipOutputStream word = new ZipOutputStream(Files.newOutputStream(file))) {
             for (Map.Entry<String, String> part : LEAST_OF_WORD.entrySet()) {
                 word.putNextEntry(new ZipEntry(part.getKey()));
                 word.write(part.getValue().getBytes(StandardCharsets.UTF_8));
             }
         }
-        parse(word(), file, new Pages(new ToHTMLContentHandler(new ByteArrayOutputStream(), "UTF-8")));
+        parse(new OOXMLParser(), file, new Pages(page, false));
         Files.delete(file);
     }
 
@@ -209,37 +249,37 @@ public final class Reader {
     }
 
     /**
-     * Leaves out what a file itself marks as no part of its text, such as the numbers of its pages and the comments of whoever
-     * worked on it, and what its links lead to.
+     * Leaves out what a PDF or a Word file itself marks as no part of its text, such as the numbers of its pages and the comments
+     * of whoever worked on it, what its links lead to, and what its pictures are called.
      * In a PDF a line ends where the paper does, so in Chinese and Japanese, which put no space between words, the lines are
-     * joined.
+     * joined. In Word it ends where whoever wrote it wanted that.
      */
     private static final class Pages extends ContentHandlerDecorator {
 
         /** As the library calls them: the pages' own things and links in a PDF, and comments in Word. */
         private static final Set<String> NOT_TEXT = Set.of("artifact", "annotation", "comment");
 
-        private boolean tooMany;
+        private final boolean joins;
         private int pages;
         /** How deep in what is left out, or 0. */
         private int left;
         private char last;
         private boolean lineEnds;
 
-        Pages(ContentHandler page) {
+        Pages(ContentHandler page, boolean joins) {
             super(page);
+            this.joins = joins;
         }
 
         @Override
         public void startElement(String uri, String name, String qName, Attributes attributes) throws SAXException {
             String kind = name.equals("div") ? attributes.getValue("class") : null;
-            if (left > 0 || kind != null && NOT_TEXT.contains(kind)) {
+            if (left > 0 || name.equals("img") || kind != null && NOT_TEXT.contains(kind)) {
                 left++;
                 return;
             }
             if ("page".equals(kind) && ++pages > MOST_PAGES) {
-                tooMany = true;
-                throw new SAXException("Too many pages");
+                throw new TooManyPages();
             }
             between(name);
             super.startElement(uri, name, qName, attributes);
@@ -278,7 +318,7 @@ public final class Reader {
             StringBuilder kept = new StringBuilder(length + 1);
             for (int i = from; i < from + length; i++) {
                 char c = text[i];
-                if (c == '\n' && !lineEnds && isUnspaced(last)) {
+                if (joins && c == '\n' && !lineEnds && isUnspaced(last)) {
                     lineEnds = true;
                     continue;
                 }

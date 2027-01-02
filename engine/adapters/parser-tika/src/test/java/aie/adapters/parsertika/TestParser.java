@@ -41,7 +41,7 @@ public final class TestParser {
      */
     static GenericContainer<?> container(Path reader, String page, String file) {
         return new GenericContainer<>(DockerImageName.parse(inCompose("image: (apache/tika:\\S+)")))
-                .withFileSystemBind(repository().resolve("deploy/parser/Keeper.java").toString(), "/parser/Keeper.java", BindMode.READ_ONLY)
+                .withFileSystemBind(repository().resolve("deploy/parser").toString(), "/parser", BindMode.READ_ONLY)
                 .withFileSystemBind(reader.toAbsolutePath().toString(), "/parser/Reader.java", BindMode.READ_ONLY)
                 .withTmpFs(Map.of("/tmp", "size=256m,mode=755"))
                 .withExposedPorts(PORT)

@@ -29,7 +29,10 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -220,9 +223,26 @@ class FilesEndToEndTest {
         assertThat(found("How much is it to park a motorcycle?")).contains("# Parking", "Motorcycle | 400 yen");
     }
 
+    /** The rows that searches find have their header above them, however far down the sheet they are. */
+    @Test
+    void whatSheetsAndSlidesSayIsFound() throws Exception {
+        String rows = IntStream.rangeClosed(2, 150).mapToObj(row -> TestFiles.row(row, "Locker " + row, "Floor " + row / 50, TestFiles.number("#,##0\"円\"", row * 10)))
+                .collect(Collectors.joining());
+        assertThat(takenIn("lockers", uploaded("lockers.xlsx", TestFiles.xlsx(Map.of("Lockers", TestFiles.row(1, "Name", "Place", "Price per day") + rows))))
+                .getStatus()).isEqualTo("succeeded");
+        assertThat(found("What does Locker 137 cost?")).contains("# Lockers\\nName | Place | Price per day\\n--- | --- | ---\\n", "Locker 137 | Floor 2 | 1,370円");
+
+        assertThat(takenIn("umbrellas", uploaded("umbrellas.csv", "色,貸し出し\n紺,\"1日,200円\"\n")).getStatus()).isEqualTo("succeeded");
+        assertThat(found("紺の傘の貸し出しはいくらですか")).contains("色 | 貸し出し\\n--- | ---\\n紺 | 1日,200円");
+
+        assertThat(takenIn("fire", uploaded("fire.pptx", TestFiles.pptx(TestFiles.box("body", "避難階段は東側にあります。") + TestFiles.box("title", "火災のとき"))))
+                .getStatus()).isEqualTo("succeeded");
+        assertThat(found("避難階段はどこですか")).contains("# 火災のとき", "避難階段は東側にあります。", "Say hello.").doesNotContain("Is this so?");
+    }
+
     @Test
     void aFileWithAPasswordSaysSo() throws Exception {
-        for (byte[] locked : List.of(TestFiles.lockedPdf(), TestFiles.lockedDocx())) {
+        for (byte[] locked : List.of(TestFiles.lockedPdf(), TestFiles.lockedOffice())) {
             assertThat(takenIn("locked", uploaded("locked", locked)).getErrorCode()).hasToString("file_encrypted");
         }
     }

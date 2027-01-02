@@ -36,7 +36,7 @@ import javax.tools.ToolProvider;
 public final class Keeper {
 
     private static final int PORT = 9998;
-    private static final Set<String> FORMATS = Set.of("/pdf", "/docx", "/html");
+    private static final Set<String> FORMATS = Set.of("/pdf", "/docx", "/xlsx", "/pptx", "/csv", "/html");
     /** As much as a host may upload, and as much as the engine reads of an answer. */
     private static final long MOST_IN = 50L * 1024 * 1024;
     private static final int MOST_OUT = 32 * 1024 * 1024;
@@ -93,7 +93,8 @@ public final class Keeper {
     private static void compile(Path source) throws IOException {
         Files.createDirectory(PROGRAM);
         if (ToolProvider.getSystemJavaCompiler()
-                .run(null, null, null, "-proc:none", "-cp", LIBRARIES, "-d", PROGRAM.toString(), source.toString()) != 0) {
+                .run(null, null, null, "-proc:none", "-encoding", "UTF-8", "-cp", LIBRARIES, "-sourcepath", source.getParent().toString(), "-d",
+                        PROGRAM.toString(), source.toString()) != 0) {
             throw new IllegalStateException("The reader cannot be compiled");
         }
     }

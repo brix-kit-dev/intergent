@@ -11,17 +11,25 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
-/** Small PDF and Word files, written by hand so that no library that writes them is needed. */
+/** Small files of PDF and Office, written by hand so that no library that writes them is needed. */
 public final class TestFiles {
 
     private static final String PACKAGE = "http://schemas.openxmlformats.org/package/2006/";
     private static final String OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
     private static final String WORD = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
 
+    private static final String EXCEL = "application/vnd.openxmlformats-officedocument.spreadsheetml.";
+    private static final String POWERPOINT = "application/vnd.openxmlformats-officedocument.presentationml.";
+    private static final String DRAWING = "http://schemas.openxmlformats.org/drawingml/2006/";
+
     private static final String UNSEEN = "\0";
+    /** How the cells of {@link #number} may look: numbers of formats that Excel knows without being told, and codes of others. */
+    private static final List<String> LOOKS = List.of("0", "14", "20", "56", "57", "[$-411]ggge\"年\"m\"月\"d\"日\";@", "m\"月\"d\"日\"\\(aaa\\)",
+            "#,##0\"円\"");
 
     private TestFiles() {
     }
@@ -109,8 +117,114 @@ public final class TestFiles {
         return "<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>" + text + "</w:t></w:r></w:p>";
     }
 
-    /** What Word makes of a file with a password: one of its old kind, in which the document is a part that nobody can read. */
-    public static byte[] lockedDocx() {
+    /**
+     * An Excel file with these sheets, by their names, each of {@link #row}s. The first has a comment on A1, "Is this so?", a link
+     * to example.jp, a header on paper, "Every page", and a box that says "Closed on rainy days".
+     */
+    public static byte[] xlsx(Map<String, String> sheets) {
+        String main = " xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"" + OFFICE.replaceAll("/$", "") + "\">";
+        Map<String, String> parts = new LinkedHashMap<>();
+        Map<String, String> book = new LinkedHashMap<>(Map.of("styles", "styles styles.xml", "strings", "sharedStrings sharedStrings.xml"));
+        StringBuilder names = new StringBuilder();
+        StringBuilder types = new StringBuilder();
+        sheets.forEach((name, rows) -> {
+            int number = book.size() - 1;
+            book.put("rId" + number, "worksheet worksheets/sheet" + number + ".xml");
+            names.append("<sheet name=\"").append(name).append("\" sheetId=\"").append(number).append("\" r:id=\"rId").append(number).append("\"/>");
+            types.append(type("/xl/worksheets/sheet" + number + ".xml", EXCEL + "worksheet+xml"));
+            parts.put("xl/worksheets/sheet" + number + ".xml", "<worksheet" + main + "<sheetData>" + rows + "</sheetData>" + (number > 1 ? ""
+                    : "<hyperlinks><hyperlink ref=\"A1\" r:id=\"link\"/></hyperlinks><headerFooter><oddHeader>&amp;CEvery page</oddHeader></headerFooter>"
+                            + "<drawing r:id=\"box\"/>") + "</worksheet>");
+        });
+        parts.put("[Content_Types].xml", types("/xl/workbook.xml", EXCEL + "sheet.main+xml", types + type("/xl/styles.xml", EXCEL + "styles+xml")
+                + type("/xl/sharedStrings.xml", EXCEL + "sharedStrings+xml") + type("/xl/comments1.xml", EXCEL + "comments+xml")
+                + type("/xl/drawings/drawing1.xml", "application/vnd.openxmlformats-officedocument.drawing+xml")));
+        parts.put("_rels/.rels", relationships(Map.of("rId1", "officeDocument xl/workbook.xml")));
+        parts.put("xl/workbook.xml", "<workbook" + main + "<sheets>" + names + "</sheets></workbook>");
+        parts.put("xl/_rels/workbook.xml.rels", relationships(book));
+        parts.put("xl/worksheets/_rels/sheet1.xml.rels", relationships(Map.of("note", "comments ../comments1.xml", "box", "drawing ../drawings/drawing1.xml",
+                "link", "hyperlink https://example.jp/\" TargetMode=\"External")));
+        parts.put("xl/comments1.xml", "<comments" + main + "<authors><author>a</author></authors><commentList><comment ref=\"A1\" authorId=\"0\"><text>"
+                + "<t>Is this so?</t></text></comment></commentList></comments>");
+        parts.put("xl/drawings/drawing1.xml", "<xdr:wsDr xmlns:xdr=\"" + DRAWING + "spreadsheetDrawing\" xmlns:a=\"" + DRAWING + "main\"><xdr:twoCellAnchor>"
+                + "<xdr:sp><xdr:txBody><a:p><a:r><a:t>Closed on rainy days</a:t></a:r></a:p></xdr:txBody></xdr:sp></xdr:twoCellAnchor></xdr:wsDr>");
+        parts.put("xl/sharedStrings.xml", "<sst" + main + "<si><t>東京</t><rPh sb=\"0\" eb=\"2\"><t>トウキョウ</t></rPh></si></sst>");
+        List<String> codes = LOOKS.stream().filter(look -> !look.matches("\\d+")).toList();
+        parts.put("xl/styles.xml", "<styleSheet" + main + codes.stream().map(code -> "<numFmt numFmtId=\"" + (176 + codes.indexOf(code)) + "\" formatCode=\""
+                + code.replace("\"", "&quot;") + "\"/>").collect(Collectors.joining("", "<numFmts>", "</numFmts>"))
+                + LOOKS.stream().map(look -> "<xf numFmtId=\"" + (codes.contains(look) ? 176 + codes.indexOf(look) : look) + "\"/>")
+                        .collect(Collectors.joining("", "<cellXfs>", "</cellXfs>")) + "</styleSheet>");
+        return zip(parts);
+    }
+
+    /** A row of a sheet, from its first column on. A cell is text, or a {@link #number}, or empty. */
+    public static String row(int number, String... cells) {
+        StringBuilder row = new StringBuilder("<row r=\"" + number + "\">");
+        for (int i = 0; i < cells.length; i++) {
+            String place = "<c r=\"" + (char) ('A' + i) + number + "\"";
+            row.append(cells[i].isEmpty() ? "" : cells[i].startsWith("<c") ? place + cells[i].substring(2)
+                    : place + " t=\"inlineStr\"><is><t>" + cells[i] + "</t></is></c>");
+        }
+        return row.append("</row>").toString();
+    }
+
+    /** A cell with a number, which looks as one of the formats there are here has it. Days count from 1899-12-30. */
+    public static String number(String look, double value) {
+        return "<c s=\"" + LOOKS.indexOf(look) + "\"><v>" + value + "</v></c>";
+    }
+
+    /** A cell that says "東京", and how that is read. */
+    public static String tokyo() {
+        return "<c t=\"s\"><v>0</v></c>";
+    }
+
+    /** A PowerPoint file with these slides, each of {@link #box}es. The first has the note "Say hello." and the comment "Is this so?". */
+    public static byte[] pptx(String... slides) {
+        String main = " xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" xmlns:a=\"" + DRAWING + "main\" xmlns:r=\""
+                + OFFICE.replaceAll("/$", "") + "\">";
+        Map<String, String> parts = new LinkedHashMap<>();
+        Map<String, String> deck = new LinkedHashMap<>(Map.of("authors", "commentAuthors commentAuthors.xml"));
+        StringBuilder order = new StringBuilder();
+        StringBuilder types = new StringBuilder();
+        for (int number = slides.length; number > 0; number--) { // What counts is the order of the list, which starts with the last one here.
+            deck.put("rId" + number, "slide slides/slide" + number + ".xml");
+            order.insert(0, "<p:sldId id=\"" + (255 + number) + "\" r:id=\"rId" + number + "\"/>");
+            types.append(type("/ppt/slides/slide" + number + ".xml", POWERPOINT + "slide+xml"));
+            parts.put("ppt/slides/slide" + number + ".xml", "<p:sld" + main + "<p:cSld><p:spTree>" + slides[number - 1] + "</p:spTree></p:cSld></p:sld>");
+        }
+        parts.put("[Content_Types].xml", types("/ppt/presentation.xml", POWERPOINT + "presentation.main+xml", types
+                + type("/ppt/notesSlides/notesSlide1.xml", POWERPOINT + "notesSlide+xml") + type("/ppt/comments/comment1.xml", POWERPOINT + "comments+xml")
+                + type("/ppt/commentAuthors.xml", POWERPOINT + "commentAuthors+xml")));
+        parts.put("_rels/.rels", relationships(Map.of("rId1", "officeDocument ppt/presentation.xml")));
+        parts.put("ppt/presentation.xml", "<p:presentation" + main + "<p:sldIdLst>" + order + "</p:sldIdLst></p:presentation>");
+        parts.put("ppt/_rels/presentation.xml.rels", relationships(deck));
+        parts.put("ppt/slides/_rels/slide1.xml.rels", relationships(Map.of("rId1", "notesSlide ../notesSlides/notesSlide1.xml",
+                "rId2", "comments ../comments/comment1.xml")));
+        parts.put("ppt/notesSlides/notesSlide1.xml", "<p:notes" + main + "<p:cSld><p:spTree>" + box("sldNum", "88") + box("body", "Say hello.")
+                + "</p:spTree></p:cSld></p:notes>");
+        parts.put("ppt/comments/comment1.xml", "<p:cmLst" + main + "<p:cm authorId=\"0\" idx=\"1\"><p:text>Is this so?</p:text></p:cm></p:cmLst>");
+        parts.put("ppt/commentAuthors.xml", "<p:cmAuthorLst" + main + "<p:cmAuthor id=\"0\" name=\"a\"/></p:cmAuthorLst>");
+        return zip(parts);
+    }
+
+    /** A box of a slide with these paragraphs, whose place is of this type, such as {@code title}, {@code body} and {@code sldNum}. */
+    public static String box(String type, String... paragraphs) {
+        return "<p:sp><p:nvSpPr><p:nvPr><p:ph type=\"" + type + "\"/></p:nvPr></p:nvSpPr><p:txBody>" + Stream.of(paragraphs)
+                .map(text -> "<a:p><a:r><a:t>" + text.replace("\n", "</a:t></a:r><a:br/><a:r><a:t>") + "</a:t></a:r></a:p>").collect(Collectors.joining())
+                + "</p:txBody></p:sp>";
+    }
+
+    private static String types(String start, String type, String more) {
+        return "<Types xmlns=\"" + PACKAGE + "content-types\"><Default Extension=\"rels\""
+                + " ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>" + type(start, type) + more + "</Types>";
+    }
+
+    private static String type(String part, String type) {
+        return "<Override PartName=\"" + part + "\" ContentType=\"" + type + "\"/>";
+    }
+
+    /** What Word, Excel and PowerPoint make of a file with a password: one of its old kind, in which the document is a part that nobody can read. */
+    public static byte[] lockedOffice() {
         ByteArrayOutputStream file = new ByteArrayOutputStream();
         file.writeBytes(HexFormat.of().parseHex("d0cf11e0a1b11ae1"));
         file.writeBytes(new byte[2040]);
@@ -135,7 +249,7 @@ public final class TestFiles {
 
     private static String relationships(Map<String, String> kindAndTarget) {
         return kindAndTarget.entrySet().stream().map(each -> "<Relationship Id=\"" + each.getKey() + "\" Type=\"" + OFFICE
-                        + each.getValue().replace(" ", "\" Target=\"") + "\"/>")
+                        + each.getValue().replaceFirst(" ", "\" Target=\"") + "\"/>")
                 .collect(Collectors.joining("", "<Relationships xmlns=\"" + PACKAGE + "relationships\">", "</Relationships>"));
     }
 }

@@ -254,10 +254,13 @@ class FilesControllerTest {
                 Arguments.of("PDF with something before it", join(new byte[1000], "%PDF-1.7\n".getBytes(UTF_8)), FileFormat.PDF),
                 Arguments.of("a text on PDF", "Such a file begins with %PDF-1.7".getBytes(UTF_8), FileFormat.TEXT),
                 Arguments.of("Word", TestFiles.docx(TestFiles.paragraph("営業時間")), FileFormat.DOCX),
-                Arguments.of("Word with a password", TestFiles.lockedDocx(), FileFormat.DOCX),
-                Arguments.of("Word of before 2007", Arrays.copyOf(TestFiles.lockedDocx(), 2048), null),
-                Arguments.of("Excel", TestFiles.zip(Map.of("[Content_Types].xml", "<Types><Override PartName=\"/xl/workbook.xml\""
-                        + " ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/></Types>")), null),
+                Arguments.of("Word with a password", TestFiles.lockedOffice(), FileFormat.DOCX),
+                Arguments.of("Word of before 2007", Arrays.copyOf(TestFiles.lockedOffice(), 2048), null),
+                Arguments.of("Excel", TestFiles.xlsx(Map.of("料金", TestFiles.row(1, "大人", "子供"))), FileFormat.XLSX),
+                Arguments.of("PowerPoint", TestFiles.pptx(TestFiles.box("title", "営業時間")), FileFormat.PPTX),
+                Arguments.of("Excel with macros", TestFiles.zip(Map.of("[Content_Types].xml", "<Types><Override PartName=\"/xl/workbook.xml\""
+                        + " ContentType=\"application/vnd.ms-excel.sheet.macroEnabled.main+xml\"/></Types>")), null),
+                Arguments.of("values with commas under another name", "大人,子供\n500,300".getBytes(UTF_8), FileFormat.TEXT),
                 Arguments.of("Word that ends within its first part", brokenOff(TestFiles.docx("")), null),
                 Arguments.of("an archive", TestFiles.zip(Map.of("a.txt", "営業時間")), null),
                 Arguments.of("RTF", "{\\rtf1 text}".getBytes(UTF_8), null),
@@ -276,6 +279,18 @@ class FilesControllerTest {
         return archive;
     }
 
+    /** Nothing in such a file tells it from other text. Both are read by programs that take any text, so a name that lies does no harm. */
+    @ParameterizedTest
+    @ValueSource(strings = {"prices.csv", "PRICES.CSV", "prices.tsv"})
+    void aTextIsCsvByItsNameAlone(String name) throws Exception {
+        assertThat(upload(name, "大人,子供\n500,300".getBytes(UTF_8)).statusCode()).isEqualTo(201);
+        assertThat(TestApi.FILES.came.format()).isEqualTo(FileFormat.CSV);
+        TestApi.FILES.reset();
+
+        assertThat(upload(name, "<!DOCTYPE html><title>Hours</title>".getBytes(UTF_8)).statusCode()).isEqualTo(201);
+        assertThat(TestApi.FILES.came.format()).isEqualTo(FileFormat.HTML);
+    }
+
     /** Whatever its name says. */
     @ParameterizedTest(name = "{0}")
     @MethodSource("files")
@@ -283,7 +298,7 @@ class FilesControllerTest {
         HttpResponse<String> response = upload("a.pdf", content);
 
         if (format == null) {
-            assertRefused(response, 415, "The engine takes PDF, Word (docx), and plain text, Markdown and HTML in UTF-8, and this file holds something else");
+            assertRefused(response, 415, "The engine takes PDF, Word (docx), Excel (xlsx), PowerPoint (pptx), and plain text, CSV, Markdown and HTML in UTF-8, and this file holds something else");
         } else {
             assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
             assertThat(TestApi.FILES.came.format()).isEqualTo(format);

@@ -130,7 +130,7 @@ class UploadedFilesTest {
         try {
             byte[] content = text.getBytes(UTF_8);
             Path file = Files.write(Files.createTempFile(directory, "upload", null), content);
-            return files.keep(caller, new Upload("a.txt", FileFormat.of(file).orElseThrow(), content.length,
+            return files.keep(caller, new Upload("a.txt", FileFormat.of(file, "a.txt").orElseThrow(), content.length,
                     HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content)), file));
         } catch (IOException | NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
