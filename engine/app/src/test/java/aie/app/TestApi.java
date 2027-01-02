@@ -549,6 +549,7 @@ final class TestApi {
         volatile DataClass ceiling = DataClass.SENSITIVE;
         /** Whether the application is full, so that a push is refused. */
         volatile boolean full;
+        volatile boolean waitsForBudget;
         /** What a push of a long text waits for, as for a slow database, or null. */
         volatile CountDownLatch wait;
         private final Map<String, Document> kept = new ConcurrentSkipListMap<>();
@@ -582,7 +583,7 @@ final class TestApi {
             Document before = kept.get(at);
             Document next = new Document(knowledgeBase, externalId, content.title(), content.url(), content.locale(), dataClass,
                     content.acl(), content.attributes(), before == null ? 1 : before.version() + 1,
-                    before == null ? null : before.searchableVersion(), 3, "job_1", PUSHED_AT, PUSHED_AT);
+                    before == null ? null : before.searchableVersion(), 3, "job_1", PUSHED_AT, PUSHED_AT, waitsForBudget);
             kept.put(at, next);
             return new Pushed.Taken(next);
         }
@@ -597,7 +598,7 @@ final class TestApi {
                     change.dataClass() == null ? before.dataClass() : change.dataClass(),
                     change.acl() == null ? before.acl() : change.acl(),
                     change.attributes() == null ? before.attributes() : change.attributes(), before.version(),
-                    before.searchableVersion(), before.pieces(), before.jobId(), PUSHED_AT, PUSHED_AT.plusSeconds(60))));
+                    before.searchableVersion(), before.pieces(), before.jobId(), PUSHED_AT, PUSHED_AT.plusSeconds(60), waitsForBudget)));
         }
 
         @Override
@@ -638,6 +639,7 @@ final class TestApi {
             ceiling = DataClass.SENSITIVE;
             wait = null;
             full = false;
+            waitsForBudget = false;
         }
     }
 

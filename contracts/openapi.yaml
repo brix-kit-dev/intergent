@@ -2930,6 +2930,16 @@ components:
             estimate until the job has succeeded, and that of a file which is not read yet is as many as the document had before,
             or 1.
           minimum: 1
+        waiting_for:
+          type: string
+          x-extensible-enum: [budget]
+          description: |
+            What a step waits for that makes the document easier to find, and left out while none waits. Searches find the document
+            by its words meanwhile, and nothing has failed.
+
+            `budget`: the tenant's documents have spent as much of its budget of this month as they may, which is half, or the whole
+            of it is spent. So the document is not yet found by what it means. That step goes on by itself next month, or within about an hour once the
+            platform has raised the budget.
         job_id:
           $ref: "#/components/schemas/JobId"
         created_at:

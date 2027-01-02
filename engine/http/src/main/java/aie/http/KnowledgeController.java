@@ -236,7 +236,8 @@ class KnowledgeController implements KnowledgeApi {
                 document.pieces(), document.jobId(),
                 document.createdAt().atOffset(ZoneOffset.UTC), document.updatedAt().atOffset(ZoneOffset.UTC))
                 .url(document.url() == null ? null : URI.create(document.url()))
-                .locale(document.locale());
+                .locale(document.locale())
+                .waitingFor(document.waitsForBudget() ? "budget" : null);
     }
 
     private String knowledgeBase(String id) {

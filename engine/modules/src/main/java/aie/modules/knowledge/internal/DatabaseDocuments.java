@@ -39,6 +39,9 @@ public final class DatabaseDocuments implements Documents {
             SELECT d.document_id, d.external_id, d.version, d.searchable_version, d.searchable_version IS NOT NULL AS ever_searchable,
                 d.pieces, d.created_at, d.updated_at,
                 v.job_id, v.title, v.url, v.locale, v.data_class, v.acl, v.content_hash, v.file_id,
+                EXISTS (SELECT FROM knowledge_vector_jobs j
+                    WHERE j.tenant_id = d.tenant_id AND j.document_id = d.document_id AND j.version = d.searchable_version
+                        AND j.waits_for_budget) AS waits_for_budget,
                 %s
             """.formatted(Attributes.COLUMNS);
     private static final String FIND = COLUMNS + """
@@ -558,7 +561,7 @@ public final class DatabaseDocuments implements Documents {
             return new Found(row.string("document_id"), new Document(knowledgeBase, row.string("external_id"), row.string("title"), row.string("url"),
                     row.string("locale"), DataClass.fromWireName(row.string("data_class")).orElseThrow(),
                     row.strings("acl"), Attributes.of(row), Math.toIntExact(row.number("version")), searchable(row),
-                    Math.toIntExact(row.number("pieces")), row.string("job_id"), row.time("created_at"), row.time("updated_at")),
+                    Math.toIntExact(row.number("pieces")), row.string("job_id"), row.time("created_at"), row.time("updated_at"), row.flag("waits_for_budget")),
                     row.string("content_hash"), row.string("file_id"));
         }
 

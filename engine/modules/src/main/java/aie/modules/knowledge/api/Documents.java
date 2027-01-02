@@ -170,10 +170,12 @@ public interface Documents {
      *     many as the version before had, or 1
      * @param jobId the job that takes the latest version in
      * @param updatedAt when the latest version was pushed, or what the host says of it was changed after that
+     * @param waitsForBudget whether a step that costs money, such as making its vectors, waits since the documents of the tenant
+     *     have spent their part of the month's budget, or the whole of it is spent. Searches find the document meanwhile
      */
     record Document(String knowledgeBase, String externalId, String title, String url, String locale, DataClass dataClass,
             List<String> acl, Map<String, Object> attributes, int version, Integer searchableVersion, int pieces, String jobId,
-            Instant createdAt, Instant updatedAt) {
+            Instant createdAt, Instant updatedAt, boolean waitsForBudget) {
 
         public Document {
             attributes = inOneForm(attributes);

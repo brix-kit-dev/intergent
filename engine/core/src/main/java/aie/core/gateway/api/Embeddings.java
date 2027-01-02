@@ -95,7 +95,10 @@ public interface Embeddings {
 
     /** Why there are none, by what the caller may do about it. */
     enum Why {
-        /** The tenant has spent its budget of the month, so no model was asked. */
+        /**
+         * The tenant has spent its budget of the month, or for a document the part of it that those may take up ({@link
+         * aie.core.metering.api.Budgets#ingestion}), so no model was asked.
+         */
         OVER_BUDGET,
         /**
          * The model failed, or has failed so often lately that it was not asked, or there was no time or no

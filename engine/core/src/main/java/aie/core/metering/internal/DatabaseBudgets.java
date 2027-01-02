@@ -7,6 +7,7 @@ import aie.ports.Tx;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.List;
@@ -27,6 +28,18 @@ public final class DatabaseBudgets implements Budgets {
     private static final String LIMIT = "SELECT monthly_limit_usd::text AS monthly_limit FROM metering_budgets WHERE tenant_id = ?";
     /** What the uses of a month cost that the platform pays for. The month's {@link UsageWindow#rows} go in at %s, as below. */
     private static final String SPENT = "SELECT coalesce(sum(cost_usd), 0)::text AS spent FROM %s WHERE paid_by = 'platform'";
+    /**
+     * What it cost in a month to take documents in. These uses are read one by one: a call reads a page or makes the vectors of
+     * many pieces, so there are some thousands of them where there are a hundred thousand questions.
+     */
+    private static final String SPENT_ON_INGESTION = """
+            SELECT coalesce(sum(cost_usd), 0)::text AS spent FROM (
+                SELECT cost_usd FROM metering_usage WHERE tenant_id = ? AND created_at >= ? AND created_at < ? AND ingestion
+                UNION ALL
+                SELECT cost_usd FROM metering_open_calls WHERE tenant_id = ? AND opened_at >= ? AND opened_at < ? AND ingestion) AS used
+            """;
+    /** The part of a tenant's budget that its documents may take up, a half (ADR-0007). */
+    private static final BigDecimal INGESTION = new BigDecimal("0.5");
     private static final String OWN_KEY_LIMIT = """
             SELECT monthly_limit_usd::text AS monthly_limit FROM metering_own_key_budgets
             WHERE tenant_id = ? AND application_id = ?
@@ -84,6 +97,19 @@ public final class DatabaseBudgets implements Budgets {
     public Standing standing(String tenantId, Duration trying) {
         checkTenant(tenantId);
         return database.inTenantTx(tenantId, trying, tenantsStanding(tenantId, month()));
+    }
+
+    @Override
+    public Standing ingestion(String tenantId, Duration trying) {
+        checkTenant(tenantId);
+        Month month = month();
+        Instant from = month.uses().from();
+        Instant to = month.uses().to();
+        return database.inTenantTx(tenantId, trying, tx -> {
+            Standing whole = tenantsStanding(tenantId, month).apply(tx);
+            return whole.allowsACall() ? new Standing(whole.month(), whole.limit().multiply(INGESTION), whole.own(),
+                    tx.query(SPENT_ON_INGESTION, DatabaseBudgets::spent, tenantId, from, to, tenantId, from, to).getFirst()) : whole;
+        });
     }
 
     @Override

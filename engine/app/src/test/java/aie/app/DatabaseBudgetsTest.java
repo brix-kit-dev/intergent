@@ -97,6 +97,11 @@ class DatabaseBudgetsTest {
                 """.formatted(tenant, application, paidBy, time.replaceAll("[^0-9]", ""), tenant, application, cost, time, paidBy));
     }
 
+    /** Says that the uses and the open calls so far were to take documents in (ADR-0007). */
+    private static void wereForDocuments() throws SQLException {
+        TestDatabase.asAdmin(DATABASE, "UPDATE engine.metering_usage SET ingestion = true; UPDATE engine.metering_open_calls SET ingestion = true");
+    }
+
     /** Adds a call of the tenant's application that began at this time and whose end was never recorded (point 120). */
     private static void beganAt(String tenant, String application, String time, String cost, String paidBy) throws SQLException {
         TestDatabase.asAdmin(DATABASE, """
@@ -401,15 +406,47 @@ class DatabaseBudgetsTest {
     }
 
     /**
+     * ADR-0007: what a tenant's documents cost takes up half of its budget at the most, so that a pile of files leaves it the
+     * money for answers. The other half is not kept for them either: once the budget is spent, they wait as well.
+     */
+    @Test
+    void theDocumentsOfATenantTakeUpHalfOfItsBudgetAtTheMost() throws SQLException {
+        Budgets november = budgets(TOKYO, "2026-11-20T00:00:00Z");
+        assertThat(november.ingestion("ten_a", DatabasePort.UNDER_WAY).limit()).isEqualByComparingTo("25");
+
+        usedAt("ten_a", "2026-10-31T14:59:59.999999Z", "100", "platform");
+        usedAt("ten_a", "2026-10-31T15:00:00Z", "24", "platform");
+        beganAt("ten_a", "app_a", "2026-11-15T00:00:00Z", "0.9", "platform");
+        usedAt("ten_b", "2026-11-15T00:00:00Z", "40", "platform");
+        wereForDocuments();
+        usedAt("ten_a", "2026-11-16T00:00:00Z", "20", "platform");
+        usedAt("ten_a", "2026-11-17T00:00:00Z", "70", "tenant");
+        assertThat(november.ingestion("ten_a", DatabasePort.UNDER_WAY).spent()).isEqualByComparingTo("24.9");
+        assertThat(november.ingestion("ten_a", DatabasePort.UNDER_WAY).allowsACall()).isTrue();
+
+        november.set("ten_a", new BigDecimal("49.8"));
+        assertThat(november.ingestion("ten_a", DatabasePort.UNDER_WAY).allowsACall()).as("half is spent").isFalse();
+        assertThat(november.standing("ten_a").allowsACall()).as("answers go on").isTrue();
+
+        november.set("ten_a", new BigDecimal("60"));
+        assertThat(november.ingestion("ten_a", DatabasePort.UNDER_WAY).allowsACall()).isTrue();
+        usedAt("ten_a", "2026-11-18T00:00:00Z", "15.1", "platform");
+        assertThat(november.ingestion("ten_a", DatabasePort.UNDER_WAY).allowsACall()).as("all of it is spent").isFalse();
+        assertThatThrownBy(() -> november.ingestion(null, DatabasePort.UNDER_WAY)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /**
      * Every ask sums its tenant's hours of the month (point 55-1), and the uses at a window's ends where it starts or ends
      * within an hour, so both are kept by tenant and time.
      */
     @Test
     void theUsesAndTheirHoursAreKeptByTenantAndTime() throws SQLException {
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT indexdef FROM pg_indexes WHERE indexname IN ('metering_usage_by_time',"
-                + " 'metering_usage_hours_pkey') ORDER BY indexname"))
+                + " 'metering_usage_hours_pkey', 'metering_usage_of_ingestion') ORDER BY indexname"))
                 .containsExactly("CREATE INDEX metering_usage_by_time ON engine.metering_usage USING btree (tenant_id, created_at)",
                         "CREATE UNIQUE INDEX metering_usage_hours_pkey ON engine.metering_usage_hours USING btree (tenant_id, hour,"
-                                + " application_id, paid_by, model, part)");
+                                + " application_id, paid_by, model, part)",
+                        "CREATE INDEX metering_usage_of_ingestion ON engine.metering_usage USING btree (tenant_id, created_at)"
+                                + " INCLUDE (cost_usd) WHERE ingestion");
     }
 }

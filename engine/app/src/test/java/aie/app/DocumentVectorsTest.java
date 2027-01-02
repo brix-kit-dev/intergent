@@ -211,6 +211,42 @@ class DocumentVectorsTest {
         assertThat(documents.find(CALLER, DEFAULT, ID).orElseThrow().isSearchable()).isTrue();
     }
 
+    /** ADR-0007: the host sees that it is the money that a document waits for, and for no longer than it does. */
+    @Test
+    void aDocumentSaysThatItWaitsForTheBudgetUntilItDoesNot() {
+        push("Open from nine.", DataClass.INTERNAL);
+        runNext();
+        assertThat(waitsForTheBudget()).containsExactly(false, false);
+
+        Function<Embeddings.Request, Embeddings.Result> well = model;
+        model = request -> new Embeddings.NoVectors(Embeddings.Why.OVER_BUDGET);
+        runNext();
+        assertThat(waitsForTheBudget()).containsExactly(true, true);
+        model = request -> new Embeddings.NoVectors(Embeddings.Why.FAILED);
+        runNext();
+        assertThat(waitsForTheBudget()).as("it is the model now").containsExactly(false, false);
+        model = request -> new Embeddings.NoVectors(Embeddings.Why.OVER_BUDGET);
+        runNext();
+        ceiling = DataClass.PUBLIC;
+        runNext();
+        assertThat(waitsForTheBudget()).as("it is its class now, which no money changes").containsExactly(false, false);
+        ceiling = DataClass.INTERNAL;
+        runNext();
+        push("Open from ten.", DataClass.INTERNAL);
+        assertThat(waitsForTheBudget()).as("what searches find waits still").containsExactly(true, true);
+        model = well;
+        while (!scheduled.isEmpty()) {
+            runNext();
+        }
+        assertThat(waitsForTheBudget()).containsExactly(false, false);
+    }
+
+    /** As the document itself says it, and as the list of them does. */
+    private List<Boolean> waitsForTheBudget() {
+        return List.of(documents.find(CALLER, DEFAULT, ID).orElseThrow().waitsForBudget(),
+                documents.list(CALLER, DEFAULT, "", 10).orElseThrow().getFirst().waitsForBudget());
+    }
+
     /**
      * A model that refuses pieces of this length is set up wrongly, as for vectors of a length it does not make. Once that
      * is put right, the vectors come, as no one would push the document again for them.

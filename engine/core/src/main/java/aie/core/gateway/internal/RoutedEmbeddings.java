@@ -180,20 +180,21 @@ public final class RoutedEmbeddings implements Embeddings {
     public Result embed(Request request) {
         refuseInsideATransaction();
         check(request);
-        return made(request, budgets.standing(request.tenantId(), DatabasePort.UNDER_WAY), null, System.nanoTime(),
+        return made(request, budgets.ingestion(request.tenantId(), DatabasePort.UNDER_WAY), null, System.nanoTime(),
                 telemetry.traceparent());
     }
 
     /**
      * @param within how long after {@code from} the model has to have answered, though it never has longer than the pack gives
-     *     it, or null for as long as that
+     *     it, or null for as long as that, as for the pieces of a document
      * @param from when that time began, by {@link System#nanoTime}
      * @param parent the span that the call belongs to
      */
     private Result made(Request request, Budgets.Standing standing, Duration within, long from, String parent) {
         if (!standing.allowsACall()) {
-            LOG.info("The tenant {} has spent {} of the {} US dollars that it may in {}, so no vectors are made for it",
-                    request.tenantId(), standing.spent().toPlainString(), standing.limit().toPlainString(), standing.month());
+            LOG.info("The tenant {} has spent {} of the {} US dollars that it may{} in {}, so no vectors are made for it",
+                    request.tenantId(), standing.spent().toPlainString(), standing.limit().toPlainString(),
+                    within == null ? ", with its documents," : "", standing.month());
             return new NoVectors(Why.OVER_BUDGET);
         }
         // Each by itself, as a vector says what its text does, whatever texts came with it.
@@ -246,7 +247,7 @@ public final class RoutedEmbeddings implements Embeddings {
     /** One call of the model, as {@link RoutingGateway} makes its own. */
     private Called call(Request request, List<String> shown, Duration within, long from, String parent) {
         audit.add(entry(request, Audit.Event.MODEL_CALLED));
-        Metering.Open counting = metering.begin(use(request, port.estimatedInput(shown)));
+        Metering.Open counting = metering.begin(use(request, port.estimatedInput(shown), within == null));
         EmbeddingPort.Result result;
         Duration given;
         try (TelemetryPort.Span span = telemetry.modelCall(TelemetryPort.Operation.EMBEDDINGS, model, parent)) {
@@ -267,7 +268,7 @@ public final class RoutedEmbeddings implements Embeddings {
             }
             // The call's time is the model's, not that of the metering and the writes that follow it.
             Duration took = since(started);
-            Metering.Use used = use(request, result.inputTokens());
+            Metering.Use used = use(request, result.inputTokens(), within == null);
             RoutingGateway.meter(counting, used);
             Audit.Event ending = ending(result);
             String error = result instanceof EmbeddingPort.Failed failed ? failed.kind().name().toLowerCase(Locale.ROOT) : null;
@@ -344,8 +345,8 @@ public final class RoutedEmbeddings implements Embeddings {
                 request.dataClass(), model, null, null, null);
     }
 
-    private Metering.Use use(Request request, long inputTokens) {
+    private Metering.Use use(Request request, long inputTokens, boolean ingestion) {
         return new Metering.Use(RoutingGateway.requestId(), request.tenantId(), request.applicationId(), null, TASK, model, inputTokens, 0,
-                price.cost(inputTokens, 0, 0, 0), Metering.Payer.PLATFORM);
+                price.cost(inputTokens, 0, 0, 0), Metering.Payer.PLATFORM, ingestion);
     }
 }

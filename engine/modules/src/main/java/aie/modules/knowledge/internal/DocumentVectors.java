@@ -54,6 +54,11 @@ public final class DocumentVectors implements JobHandler {
             ON CONFLICT DO NOTHING
             """;
 
+    /** Most runs change nothing. */
+    private static final String SET_WAITS = """
+            UPDATE knowledge_vector_jobs SET waits_for_budget = ? WHERE tenant_id = ? AND job_id = ? AND waits_for_budget <> ?
+            """;
+
     private final DatabasePort database;
     private final Jobs jobs;
     private final Embeddings embeddings;
@@ -99,9 +104,11 @@ public final class DocumentVectors implements JobHandler {
         List<String> pieces = database.inTenantTx(tenantId, tx -> tx.query(PIECES, row -> row.string("content"), tenantId,
                 of.documentId(), of.number(), last, Embeddings.MOST_TEXTS));
         if (pieces.isEmpty()) {
+            waitsForBudget(tenantId, jobId, false); // The run before may have been killed in between.
             return Outcome.DONE;
         }
         if (version.dataClass().compareTo(embeddings.ceiling()) > 0) {
+            waitsForBudget(tenantId, jobId, false);
             LOG.info("Document {} waits for its vectors: the model takes nothing of the class {}", of.documentId(),
                     version.dataClass().wireName());
             return Outcome.LATER;
@@ -118,9 +125,11 @@ public final class DocumentVectors implements JobHandler {
                     }
                     throw e;
                 }
+                waitsForBudget(tenantId, jobId, false);
                 return pieces.size() < Embeddings.MOST_TEXTS ? Outcome.DONE : Outcome.MORE;
             }
             case Embeddings.NoVectors none -> {
+                waitsForBudget(tenantId, jobId, none.why() == Embeddings.Why.OVER_BUDGET);
                 if (none.why() == Embeddings.Why.REJECTED) {
                     // Pieces are never too long for it, so it is set up wrongly, and takes them once that is put right.
                     LOG.warn("The model does not take the pieces of {} from {} on", of.documentId(), last + 1);
@@ -128,6 +137,10 @@ public final class DocumentVectors implements JobHandler {
                 return Outcome.LATER;
             }
         }
+    }
+
+    private void waitsForBudget(String tenantId, String jobId, boolean waits) {
+        database.inTenantTx(tenantId, DatabasePort.UNDER_WAY, tx -> tx.update(SET_WAITS, waits, tenantId, jobId, waits));
     }
 
     private List<Version> read(String tenantId, String jobId) {

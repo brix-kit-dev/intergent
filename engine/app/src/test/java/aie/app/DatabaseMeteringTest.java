@@ -47,7 +47,7 @@ class DatabaseMeteringTest {
     /** Each use as one line, in the order it was recorded. */
     private static final String USES = """
             SELECT concat_ws(' ', tenant_id, coalesce(request_id, '-'), application_id, coalesce(message_id, '-'), task, model,
-                input_tokens, output_tokens, cost_usd, paid_by)
+                input_tokens, output_tokens, cost_usd, paid_by, CASE WHEN ingestion THEN 'ingestion' END)
             FROM engine.metering_usage ORDER BY created_at, use_id
             """;
     /** The calls whose end is not recorded, each as one line (point 120). */
@@ -115,14 +115,14 @@ class DatabaseMeteringTest {
         meter(metering, use("req_3", 0, 0, "0"));
         meter(metering, use("req_4", 9_000_000_000_000L, 8_000_000_000_000L, "147000000.000000", Metering.Payer.TENANT));
         meter(metering, new Metering.Use("job_1", TENANT, "app_a", null, "text_embedding", "fake/embedding", 5, 0,
-                BigDecimal.ZERO, Metering.Payer.PLATFORM));
+                BigDecimal.ZERO, Metering.Payer.PLATFORM, true));
 
         assertThat(TestDatabase.firstColumn(DATABASE, USES)).containsExactly(
                 "ten_a req_1 app_a msg_a customer_chat fake 1234 567 0.012207 platform",
                 "ten_a - app_a msg_a customer_chat fake 1 1 0.000000375 tenant",
                 "ten_a req_3 app_a msg_a customer_chat fake 0 0 0 platform",
                 "ten_a req_4 app_a msg_a customer_chat fake 9000000000000 8000000000000 147000000.000000 tenant",
-                "ten_a job_1 app_a - text_embedding fake/embedding 5 0 0 platform");
+                "ten_a job_1 app_a - text_embedding fake/embedding 5 0 0 platform ingestion");
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT sum(cost_usd) || ' ' || count(DISTINCT use_id) || ' '"
                 + " || bool_and(use_id ~ '^use_[0-9A-Z]{26}$') || ' ' || bool_and(created_at > now() - interval '1 minute')"
                 + " FROM engine.metering_usage")).containsExactly("147000000.012207375 5 true true");

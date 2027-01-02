@@ -20,6 +20,7 @@ import aie.core.trust.api.CheckMode;
 import aie.core.trust.api.Checks;
 import aie.core.trust.api.DataClass;
 import aie.ports.DatabaseBusyException;
+import aie.ports.DatabasePort;
 import aie.ports.EmbeddingPort;
 import aie.ports.ModelPort;
 import aie.ports.TelemetryPort;
@@ -130,6 +131,13 @@ class RoutedEmbeddingsTest {
         }
 
         @Override
+        public Standing ingestion(String tenantId, Duration trying) {
+            assertThat(trying).isEqualTo(DatabasePort.UNDER_WAY);
+            events.add("half of the budget of " + tenantId);
+            return standing;
+        }
+
+        @Override
         public void set(String tenantId, BigDecimal monthlyLimit) {
             throw new UnsupportedOperationException();
         }
@@ -188,7 +196,7 @@ class RoutedEmbeddingsTest {
             MDC.remove(LogContext.REQUEST_ID);
         }
 
-        assertThat(events).containsExactly("budget of ten_a", "mask", "mask", "audit model_called", "begin", "call", "end",
+        assertThat(events).containsExactly("half of the budget of ten_a", "mask", "mask", "audit model_called", "begin", "call", "end",
                 "audit completed");
         assertThat(calls).singleElement().satisfies(call -> {
             assertThat(call.texts()).containsExactly("Open from nine", "Call [phone]");
@@ -209,6 +217,7 @@ class RoutedEmbeddingsTest {
             assertThat(use.cost()).isEqualByComparingTo("0.26");
             assertThat(use.paidBy()).isEqualTo(Metering.Payer.PLATFORM);
         });
+        assertThat(begun.getFirst().ingestion() && metered.getFirst().ingestion()).as("counts toward the documents' half").isTrue();
         assertThat(telemetry.spans).singleElement().satisfies(span -> {
             assertThat(span.model).isEqualTo(MODEL);
             assertThat(span.ended).isTrue();
@@ -228,7 +237,7 @@ class RoutedEmbeddingsTest {
 
         assertThat(embeddings.embed(of("Open"))).isEqualTo(new NoVectors(Why.OVER_BUDGET));
 
-        assertThat(events).containsExactly("budget of ten_a");
+        assertThat(events).containsExactly("half of the budget of ten_a");
     }
 
     @Test
@@ -313,6 +322,7 @@ class RoutedEmbeddingsTest {
 
         assertThat(events).containsExactly("check", "budget of ten_a", "mask", "audit model_called", "begin", "call", "end",
                 "audit completed");
+        assertThat(begun.getFirst().ingestion() || metered.getFirst().ingestion()).as("is no document").isFalse();
         assertThat(calls).singleElement().satisfies(call -> {
             assertThat(call.texts()).containsExactly("Is [phone] yours?");
             assertThat(call.timeout()).isBetween(Duration.ofSeconds(1), Duration.ofSeconds(2));

@@ -17,15 +17,15 @@ public final class DatabaseMetering implements Metering {
 
     private static final String BEGIN = """
             INSERT INTO metering_open_calls (use_id, tenant_id, request_id, application_id, message_id, task, model, input_tokens,
-                output_tokens, cost_usd, paid_by)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                output_tokens, cost_usd, paid_by, ingestion)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
     /** Puts the use in the open call's place. Should somebody have deleted the open call, the use begins now. */
     private static final String END = """
             WITH begun AS (DELETE FROM metering_open_calls WHERE tenant_id = ? AND use_id = ? RETURNING opened_at)
             INSERT INTO metering_usage (use_id, tenant_id, request_id, application_id, message_id, task, model, input_tokens,
-                output_tokens, cost_usd, paid_by, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, coalesce((SELECT opened_at FROM begun), now()))
+                output_tokens, cost_usd, paid_by, ingestion, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, coalesce((SELECT opened_at FROM begun), now()))
             """;
 
     private final DatabasePort database;
@@ -45,6 +45,6 @@ public final class DatabaseMetering implements Metering {
 
     private static Stream<Object> columns(String useId, Use use) {
         return Stream.of(useId, use.tenantId(), use.requestId(), use.applicationId(), use.messageId(), use.task(), use.model(),
-                use.inputTokens(), use.outputTokens(), use.cost(), use.paidBy().wireName());
+                use.inputTokens(), use.outputTokens(), use.cost(), use.paidBy().wireName(), use.ingestion());
     }
 }

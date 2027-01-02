@@ -165,6 +165,16 @@ class KnowledgeControllerTest {
         assertThat(TestApi.DOCUMENTS.calls).containsExactly("push ten_test/app_test default faq:1", "find ten_test/app_test default faq:1");
     }
 
+    /** ADR-0007: a document says why a step that costs money waits, and nothing when none does. */
+    @Test
+    void aDocumentThatWaitsForTheBudgetSaysSo() throws Exception {
+        String body = "{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\"c\"}";
+        assertThat(send("PUT", FAQ, body).body()).doesNotContain("waiting_for");
+        TestApi.DOCUMENTS.waitsForBudget = true;
+
+        assertThat(send("PUT", FAQ, body).body()).contains("\"waiting_for\":\"budget\"");
+    }
+
     /** What a host may leave out. The application's default class is for the module to find. */
     @ParameterizedTest
     @ValueSource(strings = {"{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\"c\"}",

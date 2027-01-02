@@ -49,9 +49,11 @@ public interface Metering {
      * @param outputTokens the tokens it wrote
      * @param cost what that cost, in US dollars, by the registry's price
      * @param paidBy who pays the model's provider for the call
+     * @param ingestion whether it was to take documents in, which may take up a part of the tenant's budget alone ({@link
+     *     Budgets#ingestion})
      */
     record Use(String requestId, String tenantId, String applicationId, String messageId, String task, String model,
-            long inputTokens, long outputTokens, BigDecimal cost, Payer paidBy) {
+            long inputTokens, long outputTokens, BigDecimal cost, Payer paidBy, boolean ingestion) {
 
         /** @throws IllegalArgumentException for a field that is missing, a count below 0 or a cost below 0 */
         public Use {
@@ -62,6 +64,12 @@ public interface Metering {
                 throw new IllegalArgumentException("A use counts 0 tokens or more and costs 0 or more, not " + inputTokens
                         + " and " + outputTokens + " tokens for " + cost);
             }
+        }
+
+        /** A use that took no document in. */
+        public Use(String requestId, String tenantId, String applicationId, String messageId, String task, String model,
+                long inputTokens, long outputTokens, BigDecimal cost, Payer paidBy) {
+            this(requestId, tenantId, applicationId, messageId, task, model, inputTokens, outputTokens, cost, paidBy, false);
         }
     }
 

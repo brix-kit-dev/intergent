@@ -37,6 +37,18 @@ public interface Budgets {
     }
 
     /**
+     * Where the tenant stands with what it costs to take its documents in, which the platform pays for, and which may take up
+     * half of the tenant's limit at the most (ADR-0007), so that a pile of files leaves the money for answers: with that half
+     * and what was spent of it, or with the whole limit once that is spent. It waits for the database as {@link
+     * #standing(String, Duration)} does. A stand-in without a database may answer as that does.
+     *
+     * @throws IllegalArgumentException for a tenant that is missing
+     */
+    default Standing ingestion(String tenantId, Duration trying) {
+        return standing(tenantId, trying);
+    }
+
+    /**
      * Where the application stands this month with the calls that went with its own keys, in a short transaction of its
      * own, outside any other, as a question that comes asks it. An application that has no limit set, or that does not
      * exist, has the cell's default and spent nothing.
