@@ -26,6 +26,7 @@ info:
     A request body may be at most 1 MiB, or 64 KiB to create an anonymous session, or the
     request fails with `invalid_request` (413). A body must arrive within 10 seconds of when
     the engine starts to read it, without a pause of 5 seconds, or the request fails with 408.
+    A file is larger and has longer: createFile says how much.
     A request with a body can also fail with `rate_limited` (429) and `Retry-After` while the
     instance holds as many request bodies as it may, though small bodies seldom do.
 servers:
@@ -48,6 +49,8 @@ tags:
     description: Who answers an application's end users, such as one for its customers and one for its staff.
   - name: knowledge-bases
     description: What an application's documents are kept in, such as one for its customers and one for its staff.
+  - name: files
+    description: Files that become documents.
   - name: knowledge
     description: The documents that answers draw on.
   - name: jobs
@@ -1179,7 +1182,8 @@ paths:
         Send the whole document each time, as a push replaces all that was said of it: one without `data_class` is of the
         application's default again. The engine numbers its versions and takes each in with a job: until that has
         `succeeded`, searches find the version before, for those whom its own `acl` lets in and each that was sent since, and
-        by the `attributes` that it had. When `title` and `content` are the same as before, nothing is taken in again, unless
+        by the `attributes` that it had. When `title` and what the document says, as `content` or in the file, are the same as
+        before, nothing is taken in again, unless
         the last job did not succeed, and the rest takes effect at once; only `attributes`, `url` and `locale` wait for a
         version that is still to come. patchDocument sends the rest alone. When a newer version arrives before a job is done,
         that job ends as `canceled`. The push that reaches the engine last wins, so wait for the answer to one before you push
@@ -1189,6 +1193,12 @@ paths:
         that is there already is kept, and is in no answer from then on. A document that is too much for the application is
         `knowledge_limit_exceeded`, and nothing is kept: its documents may have 10,000 pieces of some 500 characters of
         Japanese or 1,500 of English. One that takes the place of another with as many always fits.
+
+        The text comes as `content`, or in a file of createFile's that `file_id` names. A file that is not there, or that another
+        document has taken, is `not_found`. What a file holds shows only once it is read, so its job ends as `failed`, with
+        `knowledge_limit_exceeded` when the document is too much, with `file_unreadable` when there is nothing to read in the file,
+        and with `file_too_large` when it is a page of more than 10 million characters, the pictures inside it not counted.
+        Searches go on finding the version before then.
       tags: [knowledge]
       x-callers: [server]
       requestBody:
@@ -1329,6 +1339,61 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /v1/files:
+    parameters:
+      - $ref: "#/components/parameters/EngineVersion"
+      - $ref: "#/components/parameters/Traceparent"
+      - $ref: "#/components/parameters/OnBehalfOf"
+    post:
+      operationId: createFile
+      summary: Upload a file, to push it as a document after.
+      description: |
+        The first of two steps: this one keeps the file, and putDocument with its `file_id` makes a document of it. Nobody finds
+        anything in a file before that. A file that no document has taken is removed after 24 hours. One that a document has
+        taken is that document's alone, and goes when the document is removed or a newer push has taken its place.
+
+        The engine goes by what the file holds and not by its name. It takes plain text, Markdown and HTML, in UTF-8. Anything
+        else, and a file without a byte, is `invalid_request`: 415 and 400.
+
+        A file may have 50 MiB, or it is `invalid_request` (413), and must arrive within 10 minutes, without a pause of 5
+        seconds. The application's files may have 10 GiB in all; one that would go over that is `knowledge_limit_exceeded`,
+        and is not kept.
+
+        An upload that broke off has kept nothing. Send it again, with the same `Idempotency-Key` if it had one: it is the
+        same request when the file holds the same and has the same name.
+      tags: [files]
+      x-callers: [server]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/CreateFileRequest"
+      responses:
+        "201":
+          description: The file is kept, until a document takes it or `expires_at` has come.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadedFile"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Unprocessable"
         "429":
           $ref: "#/components/responses/RateLimited"
 
@@ -1809,6 +1874,11 @@ components:
       type: string
       pattern: "^job_[0-9A-Za-z]+$"
       maxLength: 64
+    FileId:
+      type: string
+      description: A file of createFile's. Each is for one document alone.
+      pattern: "^file_[0-9A-Za-z]+$"
+      maxLength: 64
     ExternalAssistantId:
       type: string
       description: |
@@ -1888,6 +1958,8 @@ components:
         - model_failed
         - stream_interrupted
         - model_key_rejected
+        - file_unreadable
+        - file_too_large
 
     Problem:
       type: object
@@ -2612,9 +2684,38 @@ components:
           type: [string, "null"]
           description: Pass it as `cursor` for the next page. `null` on the last page.
 
+    CreateFileRequest:
+      type: object
+      required: [file]
+      properties:
+        file:
+          type: string
+          format: binary
+          description: The file, with its name, which people may recognise it by. The name has 255 characters at most.
+
+    UploadedFile:
+      type: object
+      required: [file_id, name, size, expires_at]
+      properties:
+        file_id:
+          $ref: "#/components/schemas/FileId"
+        name:
+          type: string
+          description: The file's name, without the folders it was in.
+        size:
+          type: integer
+          format: int64
+          description: How many bytes it has.
+          minimum: 1
+        expires_at:
+          type: string
+          format: date-time
+          description: When it is removed, unless a document has taken it.
+
     PutDocumentRequest:
       type: object
-      required: [title, content, acl]
+      description: Exactly one of `content` and `file_id`.
+      required: [title, acl]
       properties:
         title:
           type: string
@@ -2625,13 +2726,16 @@ components:
           type: string
           description: The whole document, not spaces alone, in the format that `format` names. The request may be at most 1 MiB.
           minLength: 1
+        file_id:
+          $ref: "#/components/schemas/FileId"
         format:
           type: string
           description: |
             What `content` is written in. `text` and `markdown` are kept as they are, comments included. Of `html`, a page or a part
             of one, the engine keeps what someone who opens it reads: of a page that marks its `<main>` part that alone, with its
             headings, lists and tables as text and the `alt` texts of its pictures, and never its scripts, styles, menus, buttons
-            and hidden parts. A page that says nothing until its scripts run is refused.
+            and hidden parts. A page that says nothing until its scripts run is refused. It goes with `content` alone: what a file
+            is written in the engine sees by itself.
           enum: [text, markdown, html]
           default: text
         url:
@@ -2818,7 +2922,8 @@ components:
           type: integer
           description: |
             How many pieces the text of `version` is cut into, which count toward the limit of the application. It is an
-            estimate until the job has succeeded.
+            estimate until the job has succeeded, and that of a file which is not read yet is as many as the document had before,
+            or 1.
           minimum: 1
         job_id:
           $ref: "#/components/schemas/JobId"
@@ -2844,7 +2949,7 @@ components:
 
     KnowledgeUsage:
       type: object
-      required: [pieces]
+      required: [pieces, files]
       properties:
         pieces:
           type: object
@@ -2860,6 +2965,19 @@ components:
               minimum: 0
             limit:
               type: integer
+              minimum: 1
+        files:
+          type: object
+          description: The bytes of the files that are kept, whether a document has taken them or not.
+          required: [used, limit]
+          properties:
+            used:
+              type: integer
+              format: int64
+              minimum: 0
+            limit:
+              type: integer
+              format: int64
               minimum: 1
 
     RetrieveRequest:

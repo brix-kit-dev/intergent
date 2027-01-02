@@ -79,7 +79,7 @@ class DocumentsTest {
     private final List<String[]> scheduled = Collections.synchronizedList(new ArrayList<>());
     private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead) -> scheduled.add(new String[] {tenantId, jobId}));
     private final Documents documents = new DatabaseDocuments(database, jobs, new DatabaseApplications(database), DataClass.INTERNAL);
-    private final DocumentIngestion ingestion = new DocumentIngestion(database, new PgSearch(database), String::length, Optional.empty());
+    private final DocumentIngestion ingestion = new DocumentIngestion(database, new PgSearch(database), String::length, Optional.empty(), StandInBlobs.NO_FILES);
     private final JobRunner runner = new JobRunner(database, List.of(ingestion));
 
     @BeforeAll
@@ -383,7 +383,7 @@ class DocumentsTest {
         DocumentIngestion slow = new DocumentIngestion(database, new PgSearch(database), text -> {
             documents.change(CALLER, DEFAULT, ID, new Change(null, null, DataClass.INTERNAL, List.of("user:jane"), null));
             return text.length();
-        }, Optional.empty());
+        }, Optional.empty(), StandInBlobs.NO_FILES);
 
         assertThat(slow.run("ten_a", pushed.jobId())).isEqualTo(JobHandler.Outcome.DONE);
 
@@ -579,7 +579,7 @@ class DocumentsTest {
         DocumentIngestion slow = new DocumentIngestion(database, new PgSearch(database), text -> {
             push(CALLER, ID, content("二"));
             return text.length();
-        }, Optional.empty());
+        }, Optional.empty(), StandInBlobs.NO_FILES);
 
         assertThat(slow.run("ten_a", first.jobId())).isEqualTo(JobHandler.Outcome.MISSING);
         assertThat(searchable()).isEmpty();
@@ -755,7 +755,7 @@ class DocumentsTest {
         JobRunner slow = new JobRunner(database, List.of(new DocumentIngestion(database, new PgSearch(database), text -> {
             documents.remove(CALLER, DEFAULT, ID);
             return text.length();
-        }, Optional.empty())));
+        }, Optional.empty(), StandInBlobs.NO_FILES)));
 
         slow.run("ten_a", pushed.jobId());
 
@@ -777,7 +777,7 @@ class DocumentsTest {
                 pushedAgain.add(push(CALLER, ID, content("new")));
             }
             return text.length();
-        }, Optional.empty())));
+        }, Optional.empty(), StandInBlobs.NO_FILES)));
 
         slow.run("ten_a", old.jobId());
 

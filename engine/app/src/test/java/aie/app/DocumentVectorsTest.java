@@ -99,7 +99,7 @@ class DocumentVectorsTest {
     private final DocumentVectors vectors = new DocumentVectors(database, jobs, embeddings, new PgVectors(database));
     /** Each sentence is a piece of its own, so that a test says how many there are. */
     private final JobRunner runner = new JobRunner(database, List.of(vectors,
-            new DocumentIngestion(database, new PgSearch(database), text -> text.chars().filter(c -> c == '.').count() * 300, Optional.of(vectors))));
+            new DocumentIngestion(database, new PgSearch(database), text -> text.chars().filter(c -> c == '.').count() * 300, Optional.of(vectors), StandInBlobs.NO_FILES)));
 
     @BeforeAll
     static void createRolesAndMigrate() throws IOException, InterruptedException {
@@ -360,7 +360,7 @@ class DocumentVectorsTest {
         push("Open from nine.", DataClass.PUBLIC);
         String[] ingestion = scheduled.removeFirst();
         new JobRunner(database, List.of(new DocumentIngestion(database, new PgSearch(database), text -> 300,
-                Optional.of(new DocumentVectors(database, overtaken, embeddings, new PgVectors(database)))))).run(ingestion[0], ingestion[1]);
+                Optional.of(new DocumentVectors(database, overtaken, embeddings, new PgVectors(database))), StandInBlobs.NO_FILES))).run(ingestion[0], ingestion[1]);
 
         assertThat(statuses()).contains("document_vectors canceled");
         assertThat(asked).isEmpty();

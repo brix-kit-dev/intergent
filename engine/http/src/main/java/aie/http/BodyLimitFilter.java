@@ -1,5 +1,6 @@
 package aie.http;
 
+import aie.modules.knowledge.api.UploadedFiles;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ReadListener;
 import jakarta.servlet.RequestDispatcher;
@@ -99,6 +100,8 @@ class BodyLimitFilter extends OncePerRequestFilter {
 
     private final BodyLimits limits;
     private final Room room;
+    /** On the disk, for files. */
+    private final Room disk;
 
     @Autowired
     BodyLimitFilter(ObjectProvider<BodyLimits> limits) {
@@ -108,6 +111,7 @@ class BodyLimitFilter extends OncePerRequestFilter {
     BodyLimitFilter(BodyLimits limits) {
         this.limits = limits;
         this.room = new Room(limits.room());
+        this.disk = new Room(limits.disk());
     }
 
     @Override
@@ -166,6 +170,9 @@ class BodyLimitFilter extends OncePerRequestFilter {
     }
 
     private static int maxBody(HttpServletRequest request) {
+        if (UploadFilter.handles(request)) {
+            return UploadFilter.MAX_BODY;
+        }
         return SiteKeyFilter.handles(request) ? ANONYMOUS_MAX_BODY : MAX_BODY;
     }
 
@@ -214,7 +221,8 @@ class BodyLimitFilter extends OncePerRequestFilter {
         private static final long serialVersionUID = 1L;
 
         TooLarge(int max) {
-            super("The body may be at most " + (max % MAX_BODY == 0 ? max / MAX_BODY + " MiB" : max / 1024 + " KiB"));
+            super(max == UploadFilter.MAX_BODY ? "A file may have at most " + UploadedFiles.MAX_SIZE / MAX_BODY + " MiB"
+                    : "The body may be at most " + (max % MAX_BODY == 0 ? max / MAX_BODY + " MiB" : max / 1024 + " KiB"));
         }
 
         @Override
@@ -248,13 +256,16 @@ class BodyLimitFilter extends OncePerRequestFilter {
 
         private static final long serialVersionUID = 1L;
 
-        TooSlow(Duration deadline) {
-            super("The body must arrive within " + words(deadline) + ", with no pause of " + words(deadline.dividedBy(2)));
+        TooSlow(Duration deadline, Duration pause) {
+            super("The body must arrive within " + words(deadline) + ", with no pause of " + words(pause));
         }
 
         private static String words(Duration time) {
             long millis = time.toMillis();
-            return millis % 1000 != 0 ? millis + " milliseconds" : millis == 1000 ? "1 second" : millis / 1000 + " seconds";
+            if (millis % 1000 != 0) {
+                return millis + " milliseconds";
+            }
+            return millis == 1000 ? "1 second" : millis % 60_000 == 0 && millis > 60_000 ? millis / 60_000 + " minutes" : millis / 1000 + " seconds";
         }
 
         @Override
@@ -325,6 +336,9 @@ class BodyLimitFilter extends OncePerRequestFilter {
         private final HttpServletRequest request;
         private final ServletInputStream in;
         private final int max;
+        private final Duration time;
+        /** Where the body goes as it comes. */
+        private final Room place;
         private boolean started;
         private long deadline;
         private long read;
@@ -338,6 +352,10 @@ class BodyLimitFilter extends OncePerRequestFilter {
             this.request = request;
             this.in = in;
             this.max = max;
+            boolean isFile = UploadFilter.handles(request);
+            this.time = isFile ? limits.fileDeadline() : limits.deadline();
+            this.place = isFile ? disk : room;
+            this.kept = isFile; // It stays on the disk until its request ends.
         }
 
         @Override
@@ -357,9 +375,9 @@ class BodyLimitFilter extends OncePerRequestFilter {
             }
             if (!started) {
                 started = true;
-                deadline = System.nanoTime() + limits.deadline().toNanos();
+                deadline = System.nanoTime() + time.toNanos();
             } else if (System.nanoTime() - deadline > 0) {
-                throw remember(new TooSlow(limits.deadline()));
+                throw remember(tooSlow());
             }
             int limit = request.getAttribute(ApiKeyFilter.CALLER) == null ? Math.min(max, ANONYMOUS_MAX_BODY) : max;
             int got;
@@ -370,7 +388,7 @@ class BodyLimitFilter extends OncePerRequestFilter {
                     throw e;
                 }
                 // Tomcat has answered 408 already, and its error page takes the failure it notes for why.
-                TooSlow slow = new TooSlow(limits.deadline());
+                TooSlow slow = tooSlow();
                 request.setAttribute(RequestDispatcher.ERROR_EXCEPTION, slow);
                 throw remember(slow);
             }
@@ -402,7 +420,7 @@ class BodyLimitFilter extends OncePerRequestFilter {
             if (held == 0) {
                 holder = Room.Holder.of(request);
             }
-            if (!room.take(holder, bytes)) {
+            if (!place.take(holder, bytes)) {
                 throw remember(new TooBusy());
             }
             held += bytes;
@@ -413,6 +431,11 @@ class BodyLimitFilter extends OncePerRequestFilter {
             refused = refusal;
             giveBack();
             return refusal;
+        }
+
+        /** {@link TomcatBodies} has Tomcat wait as long for the next bytes of any body. */
+        private TooSlow tooSlow() {
+            return new TooSlow(time, limits.deadline().dividedBy(2));
         }
 
         /** Keeps the room past the body's end, for a filter's copy of the body; what is returned gives it back. */
@@ -432,7 +455,7 @@ class BodyLimitFilter extends OncePerRequestFilter {
         }
 
         void giveBack() {
-            room.giveBack(holder, held);
+            place.giveBack(holder, held);
             held = 0;
         }
 

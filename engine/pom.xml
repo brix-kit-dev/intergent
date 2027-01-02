@@ -35,6 +35,8 @@
         <db-scheduler.version>17.3.0</db-scheduler.version>
         <lucene.version>10.6.1</lucene.version>
         <jsoup.version>1.24.1</jsoup.version>
+        <awssdk.version>2.61.4</awssdk.version>
+        <fileupload.version>2.0.0-M5</fileupload.version>
 
         <maven-clean-plugin.version>3.5.0</maven-clean-plugin.version>
         <maven-resources-plugin.version>3.5.0</maven-resources-plugin.version>
@@ -91,6 +93,21 @@
                 <groupId>org.apache.lucene</groupId>
                 <artifactId>lucene-analysis-common</artifactId>
                 <version>${lucene.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>software.amazon.awssdk</groupId>
+                <artifactId>s3</artifactId>
+                <version>${awssdk.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>software.amazon.awssdk</groupId>
+                <artifactId>url-connection-client</artifactId>
+                <version>${awssdk.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.commons</groupId>
+                <artifactId>commons-fileupload2-core</artifactId>
+                <version>${fileupload.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.jsoup</groupId>
@@ -155,6 +172,17 @@
             </dependency>
             <dependency>
                 <groupId>aie</groupId>
+                <artifactId>engine-adapter-blob-s3</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>aie</groupId>
+                <artifactId>engine-adapter-blob-s3</artifactId>
+                <version>${project.version}</version>
+                <type>test-jar</type>
+            </dependency>
+            <dependency>
+                <groupId>aie</groupId>
                 <artifactId>engine-adapter-moderation-rules</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -208,6 +236,8 @@
                         <environmentVariables>
                             <!-- The cleanup container is pulled by tag, which S-8 does not allow. -->
                             <TESTCONTAINERS_RYUK_DISABLED>true</TESTCONTAINERS_RYUK_DISABLED>
+                            <!-- Amazon's library signs with it, and the tests' storage of files takes any. -->
+                            <AWS_REGION>us-east-1</AWS_REGION>
                         </environmentVariables>
                     </configuration>
                 </plugin>

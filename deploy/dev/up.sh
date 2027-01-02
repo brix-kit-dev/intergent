@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts the development database. The first run writes random passwords and keys to deploy/dev/.env,
+# Starts the development database and its storage of files. The first run writes random passwords and keys to deploy/dev/.env,
 # which git ignores. To start over: docker compose -f deploy/dev/compose.yaml down -v
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -29,6 +29,11 @@ fi
 # is, because the applications' own model keys are sealed by it, and another one would open none of them.
 if ! grep -q '^ENGINE_MODEL_KEYS_MASTER_KEY=' .env; then
   echo "ENGINE_MODEL_KEYS_MASTER_KEY=$(openssl rand -base64 32)" >> .env
+fi
+
+# The key of the storage of files came with point 170, so an older .env gets one the same way.
+if ! grep -q '^ENGINE_FILES_SECRET_KEY=' .env; then
+  echo "ENGINE_FILES_SECRET_KEY=$(openssl rand -hex 24)" >> .env
 fi
 
 docker compose up -d --wait

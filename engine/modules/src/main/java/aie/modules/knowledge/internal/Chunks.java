@@ -2,6 +2,7 @@ package aie.modules.knowledge.internal;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.ToLongFunction;
 
 /**
@@ -37,9 +38,22 @@ public final class Chunks {
     private Chunks() {
     }
 
-    /** The pieces in their order, without the spaces around them. A text of nothing but spaces has none. */
+    /** As below, of any number. */
     public static List<String> of(String text, ToLongFunction<String> tokens) {
-        List<Part> parts = new Reader(text, tokens).parts();
+        return of(text, tokens, Integer.MAX_VALUE).orElseThrow();
+    }
+
+    /**
+     * The pieces in their order, without the spaces around them. A text of nothing but spaces has none.
+     *
+     * @return empty when the text has more tokens than so many pieces hold. It is read no further then, as it may be long
+     */
+    public static Optional<List<String>> of(String text, ToLongFunction<String> tokens, int most) {
+        Reader reader = new Reader(text, tokens, (long) most * TOKENS);
+        List<Part> parts = reader.parts();
+        if (reader.isFull()) {
+            return Optional.empty();
+        }
         List<String> chunks = new ArrayList<>();
         int first = 0;
         while (first < parts.size()) {
@@ -58,7 +72,7 @@ public final class Chunks {
             }
             first = start;
         }
-        return chunks;
+        return Optional.of(chunks);
     }
 
     /**
@@ -154,18 +168,25 @@ public final class Chunks {
         private final ToLongFunction<String> tokens;
         private final List<Part> parts = new ArrayList<>();
         private Above above;
+        /** How many tokens the parts may still have. */
+        private long left;
 
-        private Reader(String text, ToLongFunction<String> tokens) {
+        private Reader(String text, ToLongFunction<String> tokens, long most) {
             this.text = text;
             this.tokens = tokens;
+            this.left = most;
         }
 
-        /** The whole text as parts, one after the other, none of more than a piece may hold. */
+        private boolean isFull() {
+            return left < 0;
+        }
+
+        /** The whole text as parts, one after the other, none of more than a piece may hold, or its start when they get too many. */
         private List<Part> parts() {
             boolean listing = false;
             boolean table = false;
             int to;
-            for (int from = 0; from < text.length(); from = to) {
+            for (int from = 0; from < text.length() && !isFull(); from = to) {
                 to = endOfLine(from);
                 String line = text.substring(from, to);
                 if (line.isBlank()) {
@@ -183,7 +204,7 @@ public final class Chunks {
                     table = false;
                 }
                 if (level > 0 && counted <= REPEATED) {
-                    parts.add(new Part(from, to, counted, true, above));
+                    put(new Part(from, to, counted, true, above));
                     above = new Above(level, line.strip(), counted, above);
                 } else if (!listing && !table && line.indexOf('|') >= 0 && isRule(to, endOfLine(to))) {
                     to = endOfLine(to);
@@ -226,6 +247,11 @@ public final class Chunks {
             }
         }
 
+        private void put(Part part) {
+            parts.add(part);
+            left -= part.tokens();
+        }
+
         private void header(int from, int to, String line) {
             String both = text.substring(from, to);
             long counted = both.length() > COUNTED ? Long.MAX_VALUE : tokens.applyAsLong(both);
@@ -233,7 +259,7 @@ public final class Chunks {
                 add(from, to);
                 return;
             }
-            parts.add(new Part(from, to, counted, true, above));
+            put(new Part(from, to, counted, true, above));
             above = new Above(TABLE, both.strip(), counted, above);
         }
 
@@ -285,7 +311,7 @@ public final class Chunks {
 
         private void sentences(int from, int to) {
             int start = from;
-            for (int at = from; at < to; at++) {
+            for (int at = from; at < to && !isFull(); at++) {
                 if (at == to - 1 || endsSentence(at)) {
                     add(start, at + 1);
                     start = at + 1;
@@ -302,7 +328,7 @@ public final class Chunks {
         private void add(int from, int to) {
             long counted = to - from > COUNTED ? Long.MAX_VALUE : tokens.applyAsLong(text.substring(from, to));
             if (counted <= TOKENS || to - from <= 2) {
-                parts.add(new Part(from, to, counted, false, above));
+                put(new Part(from, to, counted, false, above));
                 return;
             }
             int middle = from + (to - from) / 2;
@@ -310,7 +336,9 @@ public final class Chunks {
                 middle++;
             }
             add(from, middle);
-            add(middle, to);
+            if (!isFull()) {
+                add(middle, to);
+            }
         }
     }
 }

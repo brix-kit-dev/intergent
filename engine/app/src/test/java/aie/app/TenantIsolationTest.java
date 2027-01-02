@@ -128,6 +128,10 @@ class TenantIsolationTest {
                     VALUES ('{tenant}', 'app_{tenant}', 'doc_{tenant}', 1, 'job_{tenant}', 'FAQ', 'public', '{public}', 'Open',
                         repeat('a', 64))
                     """),
+            new Sample("knowledge_files", """
+                    INSERT INTO knowledge_files (file_id, tenant_id, application_id, name, format, size, content_hash, expires_at)
+                    VALUES ('file_{tenant}', '{tenant}', 'app_{tenant}', 'faq.txt', 'text', 4, repeat('a', 64), now() + interval '1 day')
+                    """),
             new Sample("knowledge_chunks", """
                     INSERT INTO knowledge_chunks (tenant_id, document_id, version, position, content)
                     VALUES ('{tenant}', 'doc_{tenant}', 1, 1, 'Open')

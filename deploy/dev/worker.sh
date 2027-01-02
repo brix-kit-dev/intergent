@@ -11,5 +11,13 @@ export ENGINE_APP_PASSWORD
 # spends nothing.
 export DEPLOY_REGION=dev
 export ENGINE_DEFAULT_MONTHLY_BUDGET_USD="${ENGINE_DEFAULT_MONTHLY_BUDGET_USD:-100}"
+# Where the files are that hosts upload (point 170). The engine takes every secret in Base64, and the storage takes its key as it is.
+# Amazon's library signs with the name of a region, which only its own storage looks at.
+export AWS_REGION=us-east-1
+export ENGINE_FILES_ENDPOINT=http://127.0.0.1:18333
+export ENGINE_FILES_BUCKET=engine-files
+export ENGINE_FILES_ACCESS_KEY=engine
+ENGINE_FILES_SECRET_KEY=$(sed -n 's/^ENGINE_FILES_SECRET_KEY=//p' .env | tr -d '\n' | base64 -w0)
+export ENGINE_FILES_SECRET_KEY
 
 exec java -jar ../../engine/app/target/engine.jar --role=worker "$@"

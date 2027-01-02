@@ -105,7 +105,7 @@ class RetrievalTest {
     private final PgSearch index = new PgSearch(database);
     private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead) -> { });
     private final Documents documents = new DatabaseDocuments(database, jobs, new DatabaseApplications(database), DataClass.SENSITIVE);
-    private final DocumentIngestion ingestion = new DocumentIngestion(database, index, TokenCount::of, Optional.empty());
+    private final DocumentIngestion ingestion = new DocumentIngestion(database, index, TokenCount::of, Optional.empty(), StandInBlobs.NO_FILES);
     private final Applications applications = new DatabaseApplications(database);
     private final EndUsers endUsers = new DatabaseEndUsers(database);
     /** By words alone, as where the region offers no vectors. */
@@ -211,7 +211,7 @@ class RetrievalTest {
         Jobs following = new DatabaseJobs(database, (tenantId, jobId, ahead) -> next.add(jobId));
         DocumentVectors job = new DocumentVectors(database, following, model, vectors);
         Document pushed = push(caller, base, id, content);
-        assertThat(new DocumentIngestion(database, index, TokenCount::of, Optional.of(job)).run(caller.tenantId(), pushed.jobId()))
+        assertThat(new DocumentIngestion(database, index, TokenCount::of, Optional.of(job), StandInBlobs.NO_FILES).run(caller.tenantId(), pushed.jobId()))
                 .isEqualTo(JobHandler.Outcome.DONE);
         assertThat(job.run(caller.tenantId(), next.getFirst())).isEqualTo(JobHandler.Outcome.DONE);
         return pushed;
@@ -722,7 +722,7 @@ class RetrievalTest {
 
         List<String> between = new ArrayList<>();
         new DocumentIngestion(database, new Between(index, () -> { }, () ->
-                find(retrieval, CALLER, "returns within days", 1).forEach(passage -> between.add(passage.text()))), TokenCount::of, Optional.empty())
+                find(retrieval, CALLER, "returns within days", 1).forEach(passage -> between.add(passage.text()))), TokenCount::of, Optional.empty(), StandInBlobs.NO_FILES)
                 .run("ten_a", second.jobId());
 
         assertThat(between).as("the best are in the index, and not published").containsExactly("old: returns within 7 days");
@@ -748,7 +748,7 @@ class RetrievalTest {
     void aDocumentRemovedWhileItIsCutLeavesNothingInTheIndex() throws SQLException {
         Document pushed = push(CALLER, ID, content("Returns", "returns", DataClass.PUBLIC));
         DocumentIngestion slow = new DocumentIngestion(database, new Between(index, () -> documents.remove(CALLER, DEFAULT, ID), () -> { }),
-                TokenCount::of, Optional.empty());
+                TokenCount::of, Optional.empty(), StandInBlobs.NO_FILES);
 
         assertThat(slow.run("ten_a", pushed.jobId())).isEqualTo(JobHandler.Outcome.MISSING);
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT count(*) FROM engine.knowledge_search_terms")).containsExactly("0");

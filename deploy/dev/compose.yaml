@@ -1,5 +1,5 @@
-# The engine's development database. Name, port and volume stay apart from Brix (blueprint 12.6).
-# Start it with deploy/dev/up.sh, which creates the passwords. Tests use this same image.
+# The engine's development database and its storage of files. Names, ports and volumes stay apart from Brix (blueprint 12.6).
+# Start them with deploy/dev/up.sh, which creates the passwords. Tests use these same images.
 name: aie-dev
 
 services:
@@ -23,5 +23,24 @@ services:
       timeout: 3s
       retries: 30
 
+  # Any storage that speaks S3 will do (blueprint 14). This one keeps everything in one process, for development alone.
+  files:
+    image: chrislusf/seaweedfs:4.58@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168 # released 2026-12-15
+    container_name: aie-files
+    command: [mini, -bucket=engine-files, -webdav=false, -admin.ui=false, -mq.broker=false]
+    environment:
+      AWS_ACCESS_KEY_ID: engine
+      AWS_SECRET_ACCESS_KEY: ${ENGINE_FILES_SECRET_KEY:?run deploy/dev/up.sh}
+    ports:
+      - "127.0.0.1:18333:8333"
+    volumes:
+      - aie-files-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8333/healthz"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
 volumes:
   aie-postgres-data:
+  aie-files-data:

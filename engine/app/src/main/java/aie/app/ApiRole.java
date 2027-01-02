@@ -1,5 +1,6 @@
 package aie.app;
 
+import aie.adapters.blobs3.S3Blobs;
 import aie.adapters.pagetext.PageText;
 import aie.adapters.secretsenv.EnvironmentSecrets;
 import aie.adapters.storepg.PgJobs;
@@ -62,7 +63,9 @@ import aie.modules.knowledge.api.Documents;
 import aie.modules.knowledge.api.KnowledgeBases;
 import aie.modules.knowledge.api.PageReader;
 import aie.modules.knowledge.api.Retrieval;
+import aie.modules.knowledge.api.UploadedFiles;
 import aie.modules.knowledge.internal.DatabaseDocuments;
+import aie.modules.knowledge.internal.DatabaseFiles;
 import aie.modules.knowledge.internal.DatabaseKnowledgeBases;
 import aie.modules.knowledge.internal.IndexRetrieval;
 import aie.ports.DatabaseException;
@@ -160,6 +163,7 @@ class ApiRole {
         BigDecimal defaultBudget = MonthlyBudgets.defaultLimit(settings);
         StreamLimit streamLimit = streamLimit(settings);
         int tenantCalls = tenantCalls(settings);
+        S3Blobs.Settings storage = FileStorage.settings(settings, secrets);
         RegionPack pack = routes.apply(RegionPacks.read(settings.required(RegionPacks.SETTING)));
         OtelTelemetry telemetry = telemetry(settings);
         Models.Adapters adapters;
@@ -231,6 +235,9 @@ class ApiRole {
                 context.registerBean(Assistants.class, () -> assistants);
                 context.registerBean(Documents.class, () -> new DatabaseDocuments(database, jobs, applications, ceiling));
                 context.registerBean(PageReader.class, () -> PageText::of);
+                S3Blobs blobs = new S3Blobs(storage, database::insideTx);
+                context.registerBean(S3Blobs.class, () -> blobs);
+                context.registerBean(UploadedFiles.class, () -> new DatabaseFiles(database, blobs));
                 Retrieval retrieval = new IndexRetrieval(database, applications, endUsers, new PgSearch(database),
                         new PgVectors(database), embeddings, ceiling);
                 context.registerBean(Retrieval.class, () -> retrieval);

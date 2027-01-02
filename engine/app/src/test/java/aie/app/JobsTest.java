@@ -216,6 +216,20 @@ class JobsTest {
         assertThat(TestDatabase.firstColumn(DATABASE, "SELECT status || ' ' || failures FROM engine.jobs_jobs")).containsExactly("queued 0");
     }
 
+    /** One that waits for its turn looks soon, however old it is, as a turn is short. */
+    @Test
+    void aJobThatWaitsForItsTurnLooksSoon() throws SQLException {
+        String jobId = jobs.start(CALLER, "test");
+        work = () -> JobHandler.Outcome.BUSY;
+        for (int look = 0; look < 8; look++) {
+            assertThat(runner.run("ten_a", jobId)).contains(Duration.ofSeconds(10));
+        }
+        change("created_at = now() - interval '20 days'");
+        assertThat(runner.run("ten_a", jobId)).contains(Duration.ofMinutes(1));
+
+        assertThat(TestDatabase.firstColumn(DATABASE, "SELECT status || ' ' || failures FROM engine.jobs_jobs")).containsExactly("queued 0");
+    }
+
     /**
      * A worker of the version before does not know a new type, while both run or once the new one was taken back. The job
      * waits for one that does, however often this one looks.

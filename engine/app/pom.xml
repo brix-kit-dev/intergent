@@ -56,6 +56,10 @@
         </dependency>
         <dependency>
             <groupId>aie</groupId>
+            <artifactId>engine-adapter-blob-s3</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>aie</groupId>
             <artifactId>engine-adapter-moderation-rules</artifactId>
         </dependency>
         <dependency>
@@ -92,6 +96,12 @@
         <dependency>
             <groupId>aie</groupId>
             <artifactId>engine-adapter-store-postgres</artifactId>
+            <type>test-jar</type>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>aie</groupId>
+            <artifactId>engine-adapter-blob-s3</artifactId>
             <type>test-jar</type>
             <scope>test</scope>
         </dependency>

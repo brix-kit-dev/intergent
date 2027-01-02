@@ -1,6 +1,9 @@
 package aie.modules.knowledge.internal;
 
 import aie.core.jobs.api.JobHandler;
+import aie.modules.knowledge.api.Documents;
+import aie.modules.knowledge.api.FileFormat;
+import aie.ports.BlobException;
 import aie.ports.DatabaseException;
 import aie.ports.DatabasePort;
 import aie.ports.Row;
@@ -10,7 +13,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.Semaphore;
 import java.util.function.ToLongFunction;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Takes a pushed version of a document in (blueprint 11.1): cuts it into pieces, puts them into the search index, and then
@@ -22,8 +28,9 @@ public final class DocumentIngestion implements JobHandler {
     public static final String TYPE = "document_ingestion";
 
     private static final String READ = """
-            SELECT v.document_id, v.version, v.title, v.content, d.application_id
+            SELECT v.document_id, v.version, v.title, v.content, v.file_id, f.format, coalesce(f.size, 0) AS size, d.application_id
             FROM knowledge_document_versions v
+            LEFT JOIN knowledge_files f ON f.tenant_id = v.tenant_id AND f.file_id = v.file_id
             JOIN knowledge_documents d ON d.tenant_id = v.tenant_id AND d.document_id = v.document_id
             JOIN knowledge_bases b
                 ON b.tenant_id = d.tenant_id AND b.application_id = d.application_id AND b.knowledge_base_id = d.knowledge_base_id
@@ -40,6 +47,20 @@ public final class DocumentIngestion implements JobHandler {
             """;
     /** How many pieces one statement adds: the largest document has thousands, and a transaction ends within seconds. */
     private static final int AT_ONCE = 200;
+    /**
+     * How many pieces the application's other documents have, and how many this one has that searches find, in whose place
+     * the version comes.
+     */
+    private static final String PIECES = """
+            SELECT coalesce(sum(d.pieces) FILTER (WHERE d.document_id <> ?), 0)::bigint AS others,
+                (SELECT count(*) FROM knowledge_chunks c JOIN knowledge_documents own
+                    ON own.tenant_id = c.tenant_id AND own.document_id = c.document_id AND own.searchable_version = c.version
+                    WHERE own.tenant_id = ? AND own.document_id = ?) AS before
+            FROM knowledge_documents d
+            JOIN knowledge_bases b
+                ON b.tenant_id = d.tenant_id AND b.application_id = d.application_id AND b.knowledge_base_id = d.knowledge_base_id
+            WHERE d.tenant_id = ? AND d.application_id = ? AND b.removed_at IS NULL
+            """;
     private static final String MAKE_SEARCHABLE = """
             UPDATE knowledge_documents SET searchable_version = ?, pieces = ? WHERE tenant_id = ? AND document_id = ?
             """;
@@ -48,21 +69,30 @@ public final class DocumentIngestion implements JobHandler {
             DELETE FROM knowledge_document_versions WHERE tenant_id = ? AND document_id = ? AND version < ?
             """;
 
+    private static final String TOO_MANY = "knowledge_limit_exceeded";
+
+    private static final Logger LOG = LoggerFactory.getLogger(DocumentIngestion.class);
+
     private final DatabasePort database;
     private final SearchPort index;
     private final ToLongFunction<String> tokens;
     private final Optional<DocumentVectors> vectors;
+    private final FileTexts files;
+    /** One large file at a time, as the worker holds its text in memory several times over while it cuts it. */
+    private final Semaphore large = new Semaphore(1);
 
     /**
      * @param tokens counts the tokens of a text
      * @param vectors makes the vectors of what is published, or empty where the region offers none
+     * @param files reads the documents that come as files
      */
     public DocumentIngestion(DatabasePort database, SearchPort index, ToLongFunction<String> tokens,
-            Optional<DocumentVectors> vectors) {
+            Optional<DocumentVectors> vectors, FileTexts files) {
         this.database = database;
         this.index = index;
         this.tokens = tokens;
         this.vectors = vectors;
+        this.files = files;
     }
 
     @Override
@@ -77,7 +107,27 @@ public final class DocumentIngestion implements JobHandler {
             return Outcome.MISSING;
         }
         Version version = pushed.getFirst();
-        List<String> chunks = Chunks.of(version.text(), tokens);
+        if (!FileFormat.isLarge(version.size())) {
+            return takeIn(tenantId, jobId, version);
+        }
+        if (!large.tryAcquire()) {
+            return Outcome.BUSY;
+        }
+        try {
+            return takeIn(tenantId, jobId, version);
+        } finally {
+            large.release();
+        }
+    }
+
+    private Outcome takeIn(String tenantId, String jobId, Version version) {
+        List<String> chunks;
+        try {
+            chunks = version.fileId() == null ? Chunks.of(version.text(), tokens) : ofFile(tenantId, version);
+        } catch (BlobException e) {
+            LOG.warn("The document {} of {} waits for its file", version.documentId(), tenantId, e);
+            return Outcome.LATER;
+        }
         try {
             index.add(tenantId, version.source(), chunks);
         } catch (DatabaseException e) {
@@ -92,6 +142,22 @@ public final class DocumentIngestion implements JobHandler {
             vectors.ifPresent(made -> made.startFor(tenantId, version.source().applicationId(), version.documentId(), version.number()));
         }
         return published;
+    }
+
+    /**
+     * The push looked already whether a text that came with it is too much, by about how many pieces that has. What a file holds
+     * shows only now, and may be fifty times as much, so here they are counted.
+     */
+    private List<String> ofFile(String tenantId, Version version) {
+        List<String> chunks = Chunks.of(files.read(tenantId, version.fileId(), version.format()), tokens, Documents.MAX_PIECES)
+                .orElseThrow(() -> new Failed(TOO_MANY));
+        boolean fits = database.inTenantTx(tenantId, tx -> tx.query(PIECES,
+                row -> chunks.size() + row.number("others") <= Documents.MAX_PIECES || chunks.size() <= row.number("before"),
+                version.documentId(), tenantId, version.documentId(), tenantId, version.source().applicationId())).getFirst();
+        if (!fits) {
+            throw new Failed(TOO_MANY);
+        }
+        return chunks;
     }
 
     private List<Version> read(String tenantId, String jobId) {
@@ -124,12 +190,17 @@ public final class DocumentIngestion implements JobHandler {
         tx.update(ADD_CHUNKS + String.join(", ", Collections.nCopies(chunks.size(), "(?, ?, ?, ?, ?)")), values.toArray());
     }
 
-    /** @param source what the index is told of it */
-    private record Version(SearchPort.Version source, String text) {
+    /**
+     * @param source what the index is told of it
+     * @param text or null, when it is in the file
+     * @param size of the file, or 0
+     */
+    private record Version(SearchPort.Version source, String text, String fileId, FileFormat format, long size) {
 
         static Version of(Row row) {
             return new Version(new SearchPort.Version(row.string("application_id"), row.string("document_id"), row.number("version"),
-                    row.string("title")), row.string("content"));
+                    row.string("title")), row.string("content"), row.string("file_id"),
+                    row.string("format") == null ? null : FileFormat.fromWireName(row.string("format")), row.number("size"));
         }
 
         String documentId() {

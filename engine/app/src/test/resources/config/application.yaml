@@ -1,0 +1,8 @@
+# What every role needs to know of the storage of files (point 170), for the tests that start one and keep no file. Nothing
+# listens there. A test that keeps files says where with settings of its own, which count before these.
+engine:
+  files:
+    endpoint: http://127.0.0.1:9
+    bucket: engine-files
+    access.key: engine
+    secret.key: bm8ta2V5

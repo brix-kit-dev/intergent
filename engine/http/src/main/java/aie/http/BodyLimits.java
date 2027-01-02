@@ -13,8 +13,12 @@ import java.time.Duration;
  * body whose part past its first 8 KiB is more than its share never finds room, and is refused with 429 rather than
  * 413: one of 1 MiB from a visitor, with less room than 16 MiB less 128 KiB; from a server, with less than a quarter of
  * that; one of 64 KiB read before any credential, with less than 896 KiB.
+ *
+ * <p>An uploaded file goes to the disk as it comes (point 170, {@link UploadFilter}). So it takes {@link #disk()} instead,
+ * which is shared out the same way, until its request ends, and has {@link #fileDeadline()} to come, with no longer pauses than
+ * any body.
  */
-public record BodyLimits(long room, Duration deadline) {
+public record BodyLimits(long room, Duration deadline, long disk, Duration fileDeadline) {
 
     private static final long MIB = 1024 * 1024;
 
@@ -28,13 +32,18 @@ public record BodyLimits(long room, Duration deadline) {
      */
     public static final BodyLimits DEFAULT = new BodyLimits(32 * MIB, Duration.ofSeconds(10));
 
+    /** With the files' part as it always is: 2 GiB, of which servers have half and one tenant's half of that, 10 of the largest. */
+    public BodyLimits(long room, Duration deadline) {
+        this(room, deadline, 2048 * MIB, Duration.ofMinutes(10));
+    }
+
     public BodyLimits {
         // The smallest part of it that Room tells apart is a 256th.
-        if (room < 256) {
-            throw new IllegalArgumentException("Bodies must have room, not " + room + " bytes");
+        if (room < 256 || disk < 256) {
+            throw new IllegalArgumentException("Bodies must have room, not " + Math.min(room, disk) + " bytes");
         }
-        if (deadline == null || deadline.toMillis() < 2) {
-            throw new IllegalArgumentException("A body needs some time to come, not " + deadline);
+        if (deadline == null || deadline.toMillis() < 2 || fileDeadline == null || fileDeadline.toMillis() < 2) {
+            throw new IllegalArgumentException("A body needs some time to come, not " + deadline + " or " + fileDeadline);
         }
     }
 }

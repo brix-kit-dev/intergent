@@ -10,6 +10,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.ToLongFunction;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -172,6 +174,24 @@ class ChunksTest {
             int really = Chunks.of(text, TokenCount::of).size();
             assertThat(Chunks.about(text)).as(language).isBetween(really * 3 / 4, really * 5 / 4);
         }
+    }
+
+    /** Of a file of 50 MiB, all that is far more than an application may have would fill the memory for nothing. */
+    @Test
+    void aTextOfTooManyPiecesIsNotReadToItsEnd() {
+        for (String line : List.of("a\n", "a. ", "# a\n", "a | b\n--- | ---\n")) {
+            AtomicLong counted = new AtomicLong();
+            ToLongFunction<String> tokens = text -> {
+                counted.addAndGet(text.length());
+                return text.length();
+            };
+
+            assertThat(Chunks.of(line.repeat(1_000_000), tokens, 10)).as(line).isEmpty();
+            assertThat(counted).as(line).hasValueLessThan(20_000);
+        }
+        String fits = "Open from ten. ".repeat(30);
+        assertThat(Chunks.of(fits, String::length, 1)).contains(List.of(fits.strip()));
+        assertThat(Chunks.of(fits.repeat(2), String::length, 1)).isEmpty();
     }
 
     /** The largest documents there can be, 1 MiB of them, of the kinds that take the longest to count. */

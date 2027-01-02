@@ -73,7 +73,7 @@ class KnowledgeBasesTest {
     private final KnowledgeBases bases = new DatabaseKnowledgeBases(database);
     private final Jobs jobs = new DatabaseJobs(database, (tenantId, jobId, ahead) -> { });
     private final Documents documents = new DatabaseDocuments(database, jobs, new DatabaseApplications(database), DataClass.INTERNAL);
-    private final DocumentIngestion ingestion = new DocumentIngestion(database, new PgSearch(database), String::length, Optional.empty());
+    private final DocumentIngestion ingestion = new DocumentIngestion(database, new PgSearch(database), String::length, Optional.empty(), StandInBlobs.NO_FILES);
     private final RemovedKnowledgeBases removed = new RemovedKnowledgeBases(database);
 
     @BeforeAll

@@ -4,6 +4,7 @@ import aie.core.Ids;
 import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.IdempotencyKeys.Claim;
 import aie.core.tenancy.api.IdempotencyKeys.Key;
+import aie.http.UploadFilter.Received;
 import aie.core.tenancy.api.IdempotencyKeys;
 import aie.core.tenancy.api.SessionTokens;
 import jakarta.servlet.FilterChain;
@@ -65,7 +66,7 @@ import tools.jackson.databind.node.ObjectNode;
  * than the same one asking for JSON (M2-10-2), so the same key on both is refused.
  */
 @Component
-@Order(Ordered.HIGHEST_PRECEDENCE + 6)
+@Order(Ordered.HIGHEST_PRECEDENCE + 7)
 class IdempotencyFilter extends OncePerRequestFilter {
 
     static final String HEADER = "Idempotency-Key";
@@ -131,10 +132,13 @@ class IdempotencyFilter extends OncePerRequestFilter {
         }
         // The fingerprint covers the whole body, so the body is read into memory: no more than any body may be (point 85).
         // The request reads it from there, and the copy goes once it has (point 92).
-        CachedBodyRequest body = BodyLimitFilter.cached(request);
+        // A file has gone to the disk by now, and what it holds stands for it.
+        Received file = UploadFilter.received(request);
+        CachedBodyRequest cached = file == null ? BodyLimitFilter.cached(request) : null;
+        HttpServletRequest body = cached == null ? request : cached;
         Owner caller = Objects.requireNonNull((Owner) request.getAttribute(ApiKeyFilter.CALLER), "No caller on a /v1 request");
         Key key = new Key(caller.tenantId(), caller.applicationId(), values.getFirst());
-        String fingerprint = fingerprint(request, body.body(), StreamedRequests.wanted(request), endUser(request));
+        String fingerprint = fingerprint(request, cached == null ? file.identity() : cached.body(), StreamedRequests.wanted(request), endUser(request));
         String answerId = ASKS.matcher(request.getServletPath()).matches() ? Ids.next("msg") : null;
         switch (answerId == null ? keys.claim(key, fingerprint) : keys.claim(key, fingerprint, answerId)) {
             case Claim.Acquired acquired -> run(body, response, chain, key, answerId);

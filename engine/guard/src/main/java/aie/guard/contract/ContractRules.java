@@ -26,7 +26,7 @@ public final class ContractRules {
             "knowledge_base_in_use", "stream_expired", "idempotency_key_reused", "input_blocked", "no_eligible_model",
             "action_schema_invalid", "knowledge_limit_exceeded",
             "rate_limited", "model_unavailable", "internal_error", "output_blocked", "model_failed", "stream_interrupted",
-            "model_key_rejected");
+            "model_key_rejected", "file_unreadable", "file_too_large");
     /** Blueprint 6.4. */
     static final Set<String> STREAM_EVENTS = Set.of(
             "message.started", "message.delta", "message.citation", "tool.started", "tool.finished",

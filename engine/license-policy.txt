@@ -11,6 +11,8 @@ allow EPL 2.0
 allow EPL-2.0
 allow MIT
 allow MIT License
+# MIT without its one condition, to keep the notice: reactive-streams, which Amazon's library brings (point 170).
+allow MIT-0
 allow The Apache License, Version 2.0
 allow The Apache Software License, Version 2.0
 allow The MIT License

@@ -43,7 +43,7 @@ engine/verify.sh
 deploy/dev/up.sh
 ```
 
-这条命令启动引擎自己的 PostgreSQL，端口是 `127.0.0.1:15432`，容器名 `aie-postgres`，都和 Brix 分开。第一次运行会生成随机密码、会话签名密钥、审计主密钥（M3-5-3）和模型密钥的主密钥（第 53-2-1 点），写在 `deploy/dev/.env`，这个文件不进仓库。以前生成的 `.env` 里缺哪把密钥，再运行一次就会补上；已经有的密钥不会被换掉：换了签名密钥，已经发出去的令牌会全部失效；换了审计主密钥，已经有的租户审计密钥一把也打不开；换了模型密钥的主密钥，应用放的模型密钥也一把都打不开。
+这条命令启动引擎自己的 PostgreSQL，端口是 `127.0.0.1:15432`，容器名 `aie-postgres`；还有放上传文件的存储 SeaweedFS（第 170 点），端口是 `127.0.0.1:18333`，容器名 `aie-files`。都和 Brix 分开。第一次运行会生成随机密码、会话签名密钥、审计主密钥（M3-5-3）、模型密钥的主密钥（第 53-2-1 点）和文件存储的密钥，写在 `deploy/dev/.env`，这个文件不进仓库。以前生成的 `.env` 里缺哪把密钥，再运行一次就会补上；已经有的密钥不会被换掉：换了签名密钥，已经发出去的令牌会全部失效；换了审计主密钥，已经有的租户审计密钥一把也打不开；换了模型密钥的主密钥，应用放的模型密钥也一把都打不开。
 
 角色和 schema 来自 [create-roles.sql](deploy/db/create-roles.sql)，按蓝图 7.6 建 `engine_owner`、`engine_app`、`engine_system`，再把 pgvector 装进单独的 schema `extensions`（第 148 点）。真实单元也用这个脚本，要用超级用户跑，因为只有它能装 pgvector。
 
@@ -199,7 +199,7 @@ curl http://127.0.0.1:18080/healthz
 真实单元这样运行：
 
 ```bash
-ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD=... ENGINE_SESSION_KEY=... ENGINE_AUDIT_MASTER_KEY=... ENGINE_MODEL_KEYS_MASTER_KEY=... ENGINE_DEFAULT_MONTHLY_BUDGET_USD=100 DEPLOY_REGION=jp ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_KEY=... ENGINE_MODEL_ANTHROPIC_BASE_URL=https://api.anthropic.com ENGINE_MODEL_ANTHROPIC_API_KEY=... java -jar engine.jar --role=api
+ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD=... ENGINE_SESSION_KEY=... ENGINE_AUDIT_MASTER_KEY=... ENGINE_MODEL_KEYS_MASTER_KEY=... ENGINE_DEFAULT_MONTHLY_BUDGET_USD=100 DEPLOY_REGION=jp ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_KEY=... ENGINE_MODEL_ANTHROPIC_BASE_URL=https://api.anthropic.com ENGINE_MODEL_ANTHROPIC_API_KEY=... ENGINE_FILES_ENDPOINT=https://文件存储地址 ENGINE_FILES_BUCKET=... ENGINE_FILES_ACCESS_KEY=... ENGINE_FILES_SECRET_KEY=... AWS_REGION=... java -jar engine.jar --role=api
 ```
 
 **区域包：** `DEPLOY_REGION` 是必填项，选这个单元用哪个区域包，见[网关](#网关)里的“区域包”。它没有默认值：漏写的部署直接停下，而不是把数据送到别的区域的模型那里。开发环境里 `api.sh` 填 `dev`：这个区域包和 jp 一样，只是路由都到模拟模型（M3-11-2）。`api` 在连数据库之前就读区域包并检查，没写、写的不是区域名、没有这个区域包、区域包没通过检查，都拒绝启动，退出码 1，并写明原因。
@@ -306,6 +306,15 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 - **`admin` 也要：** `admin budget` 和 `admin set-budget` 读它和 `DEPLOY_REGION`，算出和 `api` 一样的月份和上限，见[开通租户](#开通租户)。两边要给同样的值。
 - **开发环境：** `api.sh` 和 `admin.sh` 都填 `100`，可以用同名的环境变量改。dev 区域包的路由只到模拟模型，价格是 0，所以开发环境不会花到上限。
 
+**文件存储（第 170 点）：** 宿主上传的文件放在 S3 兼容的存储里。测试和开发用的是 SeaweedFS，换别家的先跑一遍 `S3BlobsTest`。`api` 和 `worker` 都要下面五个，填一样的：
+
+- **`ENGINE_FILES_ENDPOINT`：** 存储的地址，http 或 https，里面不能带密码。
+- **`ENGINE_FILES_BUCKET`：** 桶名。桶要先建好，引擎不建。
+- **`ENGINE_FILES_ACCESS_KEY` 和 `ENGINE_FILES_SECRET_KEY`：** 存储的密钥。后一个和别的密钥一样写成 base64：`printf %s '密钥' | base64 -w0`。这把密钥只要能在这个桶里读、写、删。亚马逊的还要加上 `s3:ListBucket`：没有它，文件丢了和存储暂时用不了，亚马逊回的都是 403，入库的作业就会一直等，不会算失败。
+- **`AWS_REGION`：** 签名时要写的区域名，亚马逊的库自己读。用别家的存储填 `us-east-1` 就行。
+
+前四个没给或者写法不对，在连数据库之前就拒绝启动，退出码 1，报错里写明变量名。漏了 `AWS_REGION` 也一样，只是要等十来秒。启动时不去连存储：存储停了，只有上传和文件入库受影响，问答照常。正式环境的桶要设成不公开、加密、开版本控制（蓝图 8 和 9 章），这些在存储那边设。
+
 **事件流的名额（第 40、86 点）：** 每个 `api` 有 256 个名额，给续传和流式重试的流用，用 `ENGINE_STREAMS_MAX` 可以改，必须是 24 到 1000 的整数：再少，一个访客的 5 条流就能占满一个租户的份额；再多，光是空转的流每秒就要读几千次库，而连接池只有 10 条连接。这个值也在连数据库之前检查，不合格就拒绝启动，退出码 1，报错里写明变量名和规则。名额给谁用、每个访客最多几条流，见“会话”一节的事件流。
 
 **每个租户同时的模型调用（M3-6-3）：** 在每个 `api` 上，一个租户最多同时有 16 个模型调用（第 131 点），用 `ENGINE_TENANT_CALLS_MAX` 可以改，必须是 1 到 64 的整数：一个实例最多同时生成 64 个回答，再大也没有意义；其中一个租户最多用到一半（第 119 点）。这个值也在连数据库之前检查，不合格就拒绝启动，退出码 1，报错里写明变量名和规则。上限怎么算见“网关”。
@@ -378,10 +387,10 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 
 ## 后台进程
 
-`worker` 做没有请求在等的事：按时清理（第 20 点），和接口收下的作业（第 144 点）。它不开端口。除了数据库，它还要能调算向量的模型（第 148 点），所以区域包、默认预算和算向量的模型的地址、密钥都和 `api` 填一样的。审计主密钥不用给它：它的调用不碰 `sensitive` 的内容：
+`worker` 做没有请求在等的事：按时清理（第 20 点），和接口收下的作业（第 144 点）。它不开端口。除了数据库，它还要能调算向量的模型（第 148 点），所以区域包、默认预算和算向量的模型的地址、密钥都和 `api` 填一样的。它还要读上传的文件（第 170 点），所以文件存储的五个设置也一样。审计主密钥不用给它：它的调用不碰 `sensitive` 的内容：
 
 ```bash
-ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD=... ENGINE_DEFAULT_MONTHLY_BUDGET_USD=... DEPLOY_REGION=jp ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_KEY=... java -jar engine.jar --role=worker
+ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD=... ENGINE_DEFAULT_MONTHLY_BUDGET_USD=... DEPLOY_REGION=jp ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_KEY=... ENGINE_FILES_ENDPOINT=https://文件存储地址 ENGINE_FILES_BUCKET=... ENGINE_FILES_ACCESS_KEY=... ENGINE_FILES_SECRET_KEY=... AWS_REGION=... java -jar engine.jar --role=worker
 ```
 
 开发环境用 `deploy/dev/worker.sh`。
@@ -395,6 +404,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 | `remove-groups-of-ended-sessions` | 1 小时 | 删掉令牌已经过期的会话所带的组（第 160 点），一个租户一个租户地做，每个事务最多 1,000 个 |
 | `remove-old-conversations` | 1 小时 | 删掉过了保留期的会话（第 156 点），见“会话”里的保留期 |
 | `delete-removed-knowledge-bases` | 1 分钟 | 把已经删掉的库和里面的文档真的删干净（第 158 点），一个租户一个租户地做，每个事务最多 10 份文档 |
+| `remove-unused-files` | 1 分钟 | 删掉没有文档要的文件（第 170 点），先删存储里的，再删数据库里的那一行。一个租户一次最多 500 个，见“上传文件” |
 | `count-words` | 1 分钟 | 数每个词出现在一个应用的几段里，给检索打分用（第 186 点），见“检索”里的“越少见的词分越高”。一个应用一个事务，有一个数不成，别的照数 |
 
 - **调度：** 用 [db-scheduler](https://github.com/kagkarlsson/db-scheduler)（Apache-2.0），每个任务下次什么时候做，记在系统表 `jobs_scheduled_tasks` 里。第一次启动马上做一遍。
@@ -600,7 +610,7 @@ ENGINE_DATABASE_URL=jdbc:postgresql://数据库地址/engine ENGINE_APP_PASSWORD
 - **OpenAI 兼容（M3-11）：** 用官方的 `openai-java`。Spring AI 在取消上不过：回答卡在半路时，停的调用自己卡住，连接也不断。
   - 模型还在思考时，两种库原样都断不了请求，OpenAI 照样想完、照样计费。
   - 所以适配器在 SDK 外面加一层能随时断开的 HTTP 客户端。
-- **Anthropic（M3-9）：** 用官方的 `anthropic-java`。Spring AI 的 Anthropic 模块按 S-9 不过：它带进的 ANTLR、StringTemplate（BSD 系）和 reactive-streams（MIT-0）不在许可证白名单上。
+- **Anthropic（M3-9）：** 用官方的 `anthropic-java`。Spring AI 的 Anthropic 模块按 S-9 不过：它带进的 ANTLR、StringTemplate（BSD 系）和 reactive-streams（MIT-0）不在许可证白名单上。第 170 点把 MIT-0 加了进去，它比 MIT 还少一个条件；另两个仍不在。
   - 官方的库和 `openai-java` 一样，回答还没开始时停不下请求，所以适配器也要加那层能随时断开的 HTTP 客户端。
   - 不管怎么建客户端，它都看环境变量 `ANTHROPIC_LOG`：设成 `debug` 时，把请求头和回答的全文打到标准错误。所以适配器要把它的日志关掉。
   - 它默认跟着 307、308 转向，把整段对话发到转向的地址（密钥不带过去），所以适配器要关掉转向。
@@ -1602,7 +1612,7 @@ ENGINE_MODEL_OPENAI_BASE_URL=https://api.openai.com/v1 ENGINE_MODEL_OPENAI_API_K
 - **换匿名令牌：** 来源只要是站点键可能列出的那种，就回 204，并带上 `Access-Control-Allow-Origin`（原样返回请求的来源）、`Access-Control-Allow-Methods: POST`、`Access-Control-Allow-Headers: Content-Type, Idempotency-Key, Engine-Version, traceparent`，缓存 600 秒。预检请求没有正文，看不到站点键，所以这一步对哪个网站都放行；真正的 POST 只对它那把站点键列出的来源放行，见下面的“换匿名令牌”。
 - **浏览器接口：** 来源格式正确就放行（M2 总切分第 8 项：https；本机开发允许 http 的 localhost 和 127.0.0.1），问的方法要是这个路径的接口收的。回 204，带上原样返回的来源、这个路径的方法（比如会话的消息路径是 `GET, POST`）、`Access-Control-Allow-Headers: Authorization, Content-Type, Idempotency-Key, Engine-Version, traceparent, Last-Event-ID`，缓存 600 秒。问 `HEAD` 当作问 `GET`。这些接口靠请求头里的令牌认证，按来源名单放行保护不了令牌，反而会挡住宿主的新网站，所以不设名单。
 - **拒绝：** 来源不合格（比如 `null`、http 的正式域名、带路径），或者问的方法这个路径不收（比如换匿名令牌问的不是 POST），回 403 `forbidden`，不带跨域头。
-- **顺序：** 预检排在认证前面，因为预检请求不带凭证。过滤器的顺序是：`Request-Id`、`traceparent`、预检、认证、版本、幂等。
+- **顺序：** 预检排在认证前面，因为预检请求不带凭证。过滤器的顺序是：`Request-Id`、`traceparent`、预检、认证、版本、收上传的文件（第 170 点）、幂等。
 
 **网页读得到的回答（M2-12-4）：** 浏览器接口上，来源格式正确的请求，回答带 `Access-Control-Allow-Origin`（原样返回来源）、`Vary: Origin` 和 `Access-Control-Expose-Headers: Request-Id, Retry-After`，网页才读得到回答，以及这两个响应头。
 
@@ -1811,7 +1821,7 @@ curl -s -X PUT http://127.0.0.1:18080/v1/knowledge-bases/default/documents/faq:o
   - **去掉的：** 脚本、样式、菜单（`nav`）、按钮、藏起来的部分、汉字上的注音。网页标了 `<main>` 就只取这一部分，所以页头页脚不会混进每份文档。
   - **没有字的网页：** 要靠脚本才显示内容的页面，推来的是空壳，回 400。推渲染以后的 HTML，或者直接推文字。
   - **网页里每次都变的东西不算改动：** 比的是转出来的文字，脚本里的随机数变了不会重新入库。
-  - **不收的：** PDF、Word 这些文件。解析用 [jsoup](https://jsoup.org/)（MIT）。一个实例同时最多转 2 份，因为写得很怪的 1 MiB 网页要占 100 MB 内存、转几秒；平常的网页不到 0.1 秒。
+  - **不收的：** PDF、Word 这些文件，第 171 点起再收。解析用 [jsoup](https://jsoup.org/)（MIT）。一个实例同时最多转 2 份，因为写得很怪的 1 MiB 网页要占 100 MB 内存、转几秒；平常的网页不到 0.1 秒。
 - **数据等级：** 不写 `data_class` 就用应用的默认等级。只有 `public` 的文档，里面的电话和邮箱才会说给访客，别的会遮住（第 134 点）；应用建好时的默认等级是 `internal`，所以“联系我们”这样的页面推的时候要写 `public`。新文档的等级高过回答问题的模型能收的，回 422 `no_eligible_model`，什么都不存。已经有的文档可以改得这么高：从那一刻起，新的回答都不会用它，改回来又能用；已经开始写的那个回答不会停。
 - **回答：** 202 表示收下了，`job_id` 是入库作业，用 `GET /v1/jobs/{job_id}` 查。`version` 是引擎编的版本号，`searchable_version` 是现在查得到的版本，还没有就是 `null`。`GET` 同一个地址读到的也是这些，不含正文。
 - **再推一次：** 每次都给整份。新版本入库完成之前，查到的还是旧版本；一完成就整份换掉，不会一半新一半旧。
@@ -1827,6 +1837,7 @@ curl -s -X PUT http://127.0.0.1:18080/v1/knowledge-bases/default/documents/faq:o
   - **短的节不单独成段：** 试过每节另起一段，练习题里有的考卷反而少找到，所以只补标题。
   - **效果：** 正确的段排得更靠前，自编的三套正式题，排第 1 的从 59 题升到 68 题，前 10 段里有答案的从 116 题升到 117 题（[成绩单](docs/verification/knowledge-exam.md)）。
   - **以前推的文档：** 还是照旧的切法，正文改了再推才会重切。整批重做是第 177 点。
+- **正文在文件里的（第 170 点）：** 写 `file_id`，不写 `content` 和 `format`，别的都一样，见下面的“上传文件”。
 - **入库做什么：** 按句子和行切成最多 512 个词元的片段，相邻两段最多重叠 128 个词元，存进 `knowledge_chunks`。1 MiB 的文档几秒以内切完。原文放在 `knowledge_document_versions`，一份文档最多留两个版本：查得到的那个，和刚推来的那个。
 - **先有作业，再存文档：** 两个模块各用各的事务。中间断了，只会多一个找不到文档的作业，10 分钟后自己变成 `canceled`；不会有存下了却没人入库的文档。作业比文档先被看到时，1 秒后再看，不算失败。
 - **入库时算向量（第 148 点）：** 文档先按关键词查得到，入库作业就算成功；接着引擎自己开一个 `document_vectors` 作业给每一段算向量，存进 `knowledge_vectors`。宿主拿不到这个作业的号，也不用管它。
@@ -1840,7 +1851,32 @@ curl -s -X PUT http://127.0.0.1:18080/v1/knowledge-bases/default/documents/faq:o
   - **花多少钱：** 一份 2,000 字的日语文档约 0.03 美分。
 - **关键词和向量的表分成 32 份（第 158 点）：** `knowledge_search_terms` 和 `knowledge_vectors` 按应用分，一个应用的都在同一份里，检索和入库只读写那一份。分几份、为什么，见 [V-8](docs/verification/V-8.md)。
 - **最多 1 万段（第 147 点）：** 一个应用的文档，所有的库合起来最多 1 万段，大约 2,700 份 2,000 字的日语文档；再多，检索就慢了。满了回 422 `knowledge_limit_exceeded`，什么都不存。推的时候先按字数估，入库切完改成准数，所以可能差一点。换掉已有的一份，只要段数不比它多，满了也收。
-- **列出来，看用了多少（第 163 点）：** `GET /v1/knowledge-bases/{库号}/documents` 按文档号排序，一页一页列出一个库里的全部文档，不管 `acl` 写给谁；不带正文，要看哪份还没入库，看 `searchable_version`。每份的 `pieces` 是它占多少段。`GET /v1/knowledge-usage` 是整个应用的：`{"pieces":{"limit":10000,"used":812}}`，两个数相减就是还剩多少。
+- **列出来，看用了多少（第 163 点）：** `GET /v1/knowledge-bases/{库号}/documents` 按文档号排序，一页一页列出一个库里的全部文档，不管 `acl` 写给谁；不带正文，要看哪份还没入库，看 `searchable_version`。每份的 `pieces` 是它占多少段。`GET /v1/knowledge-usage` 是整个应用的：`{"pieces":{"limit":10000,"used":812},"files":{"limit":10737418240,"used":52800}}`，`files` 是上传的文件占多少字节，两个数相减就是还剩多少。
+
+**上传文件（第 170 点，[ADR-0007](docs/adr/0007-general-knowledge-base.md) 第 8 条）：** 推文档的请求最多 1 MiB，再大的正文先上传成文件，再用文件号推。现在收文字、Markdown 和网页，每份最多 50 MiB。
+
+```bash
+curl -s -X POST http://127.0.0.1:18080/v1/files -H "Authorization: Bearer $API_KEY" -F 'file=@手册.md'
+# 回 201：{"file_id":"file_...","name":"手册.md","size":52800,"expires_at":"..."}，再用这个号推：
+curl -s -X PUT http://127.0.0.1:18080/v1/knowledge-bases/default/documents/manual -H "Authorization: Bearer $API_KEY" \
+  -H 'Content-Type: application/json' -d '{"title":"手册","file_id":"file_...","acl":["public"]}'
+```
+
+- **看内容，不看文件名：** 是网页还是文字，由引擎看文件开头来定。不是 UTF-8 的文字（比如 Shift_JIS、ISO-2022-JP）、PDF、Word、图片，都回 415，什么都不存。名字只留最后一段，最多 255 个字符，给人认的。
+- **一个文件只给一份文档：** 给了一份，别的文档再写这个号就是 404；同一份文档可以再用，比如只改标题。没给文档用的，24 小时后删。
+- **一份文档最多两个文件：** 查得到的那个，和最后推来的那个。新版本入库完成，旧的就删；删文档、删库，文件跟着删。还有哪个版本在用的，数据库不让删。从存储里真正删掉由 `worker` 做，平常一两分钟以内。
+- **内容没变就不重做：** 比的是文件的内容和标题。同样的文件换个号再推，不重新入库，文档改用新的号，旧的删掉。所以每晚重传再推，或者一直推同一个号，都行。
+- **传到一半断了：** 什么都没留下，再传一次就行。带 `Idempotency-Key` 的，文件内容和名字都一样就算同一个请求，还回原来那个文件号；有一样不同就回 422。
+- **读文件是入库作业做的，** 读不成就是作业失败，原来查得到的内容照用。现在由 `worker` 自己读，第 171 点起搬进隔离的解析环境。`GET /v1/jobs/{job_id}` 里的 `error_code` 写原因：
+  - `file_unreadable`：一个字都读不出来，比如要靠脚本才显示内容的网页。
+  - `file_too_large`：网页去掉里面的图片以后，还超过 1,000 万个字符。
+  - `knowledge_limit_exceeded`：切出来的段放不下。推的时候还不知道有几段，所以没有当场拒绝。一份文件最多 1 万段，英文大约 15 MB，日语大约 18 MB。
+- **占多少内存：** 超过 1 MiB 的文件，`worker` 一次只读一份，别的每 10 秒到 1 分钟看一次轮到没有。实测最坏的一份要 500 MB 左右，更小的最多 100 MB；`worker` 同时做 6 件事，所以堆给 1.5 GB，最坏也够。时间跟大小走，故意写坏的 10 MB 网页最慢 20 秒左右，所以不另设时限。
+- **上限：** 一个应用的文件一共 10 GiB，满了回 422 `knowledge_limit_exceeded`。同一时刻传两个，可能超一点。一份要在 10 分钟内传完，中间停 5 秒就断开。
+- **占多少磁盘：** 传的时候先写到 `api` 的临时目录，请求结束就删，不进内存。每个实例最多同时写 1 GiB，其中一个租户最多 512 MiB，满了回 429，过一会儿再传。实例被强行杀掉，写了一半的会留在临时目录里，所以这个目录要放在容器自己的磁盘上，重启就清空。
+- **存储停了：** 上传回 503，带 `Retry-After`；入库的作业等着，不管停多久都不算失败，恢复以后最晚一小时接着做。文件丢了的不一样：试 5 次，作业失败，写 `internal_error`，要重新上传。
+- **怎么存：** 存储里的名字是 `租户号/文件号`，数据库的表 `knowledge_files` 记名字、大小和内容的 SHA-256，文档的每个版本写明用的是哪个文件。先写数据库、再写存储，删的时候反过来，所以中途断在哪一步，都不会有谁也不知道的文件。
+- **升级时：** 先升级全部 `worker`，再升级 `api`。旧的 `worker` 读不了文件，碰到就失败一次，5 次（约 20 分钟）以后作业算失败，要重新推。
 
 **助手（第 164 点，[ADR-0007](docs/adr/0007-general-knowledge-base.md)）：** 一个应用可以有几个助手，比如给顾客用的一个、给员工用的一个，各照各的库回答。每个应用生来有一个 `default`，谁都能用，照 `default` 库回答；只用它的话什么都不用设。
 
@@ -1997,7 +2033,7 @@ const answer = await fetch("https://引擎地址/v1/anonymous-sessions", {
 | 引擎内部出错 | 500 | `internal_error` |
 | 数据库忙，等了 2 秒还轮不到（第 82 点） | 503 | `internal_error`，带 `Retry-After`。什么都没做，可以原样再发 |
 
-**请求体的上限（第 85 点）：** 每个请求的请求体最多 1 MiB，不管用什么凭证，没带凭证也一样，超过就回 413 `invalid_request`。这一步在 CORS 预检和核对凭证之前（`aie.http.BodyLimitFilter`）：写明的长度超过上限，引擎不读请求体就回答；没写长度的，边读边数，超过上限就停。回答以后，Tomcat 把没读的部分读掉扔掉，最多 2 MiB，好让客户端读到回答再断开。带 `Expect: 100-continue` 的请求，引擎开始读请求体时才回 100，所以被拒的请求不用发请求体（`aie.http.TomcatBodies`）。浏览器的路径上，用会话令牌的页面读得到这个回答。Tomcat 自己读的两种请求体也守这个上限：表单最多读 1 MiB 左右，multipart 根本不读；没有接口收这两种请求体（`application.yaml`）。
+**请求体的上限（第 85 点）：** 除了上传文件（第 170 点，每份 50 MiB，见“上传文件”），每个请求的请求体最多 1 MiB，不管用什么凭证，没带凭证也一样，超过就回 413 `invalid_request`。这一步在 CORS 预检和核对凭证之前（`aie.http.BodyLimitFilter`）：写明的长度超过上限，引擎不读请求体就回答；没写长度的，边读边数，超过上限就停。回答以后，Tomcat 把没读的部分读掉扔掉，最多 2 MiB，好让客户端读到回答再断开。带 `Expect: 100-continue` 的请求，引擎开始读请求体时才回 100，所以被拒的请求不用发请求体（`aie.http.TomcatBodies`）。浏览器的路径上，用会话令牌的页面读得到这个回答。Tomcat 自己读的两种请求体也守这个上限：表单最多读 1 MiB 左右，multipart 根本不读；没有接口收这两种请求体（`application.yaml`）。
 
 **请求体的总量和时限（第 92 点）：** 每个请求体的前 8 KiB 不占额度：Tomcat 只用 HTTP/1.1，一条连接同时只读一个请求体，所以这部分的总数受连接数限制（最多 8192 个，堆小的时候更少，见下面的第 101 点），正常的换令牌请求和大多数消息都在这以内。超出 8 KiB 的部分，一个实例同时占着的一共最多 32 MiB。一半给服务端（用服务端密钥发的），代下级租户发的（`On-Behalf-Of`）也算密钥所属的租户；另一半给访客（用浏览器令牌发的），一个租户的访客最多占 2 MiB。一个租户在每一半里占的，不能超过占完以后还空着的，所以它的服务端最多占其中一半；128 KiB 以内的，有空就给（第 119 点）。请求体边到边占，读完就放开，所以请求后面做多久（比如推流几分钟）都不占着。过滤器要先看一遍的请求体（幂等键、站点密钥，或者两个都看），等请求读完最后一份副本才放开，副本也随之丢掉。读的时候没有空余，马上回 429 `rate_limited`，带 `Retry-After`，不排队。还没验身份就读的请求体，不管哪条路径，每个最多 64 KiB（换令牌的请求体按契约最长约 52 KB，每个字都写成转义时），超出 8 KiB 的部分像一个租户的访客那样另占一份 2 MiB。实际只有拿站点密钥换令牌这一种；Spring 的表单过滤器关了，它会在验身份之前读 PUT 之类请求的表单（`application.yaml`）；Tomcat 自己解析表单不受 64 KiB 的限制（最多 1 MiB），现在没有东西让它解析。站点密钥是公开的，谁都能拿去换令牌：一把密钥只能占满它那个租户访客的份额；七个租户的密钥（或者六个，加上没验身份的那份）占满以后，访客那一半还空着 2 MiB，下一个租户的访客最多用其中一半；12 个租户的才占得满，这时访客超过 8 KiB 的请求体都回 429，服务端的请求体和 8 KiB 以内的请求体照常（要挡住它，见下一段的代理）。请求体要在引擎开始读以后 10 秒内发完，中间停顿不能到 5 秒，否则回 408。超时以后的下一次读就拒绝；停顿的那种由 Tomcat 自己回答，说明一样，所以最晚 15 秒（`aie.http.TomcatBodies`）。写在 `aie.http.BodyLimitFilter` 和 `aie.http.Room`，数字在 `aie.http.BodyLimits`。
 

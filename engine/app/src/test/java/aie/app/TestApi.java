@@ -12,20 +12,20 @@ import aie.core.metering.internal.DatabaseBudgets;
 import aie.core.telemetry.api.Tracing;
 import aie.core.telemetry.internal.PortTracing;
 import aie.core.tenancy.api.Acl;
-import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.ApiKeyLookup;
-import aie.core.tenancy.api.ApiKeyManagement.CreatedKey;
+import aie.core.tenancy.api.ApiKeyLookup.Owner;
 import aie.core.tenancy.api.ApiKeyManagement;
+import aie.core.tenancy.api.ApiKeyManagement.CreatedKey;
 import aie.core.tenancy.api.Applications;
 import aie.core.tenancy.api.EndUsers;
 import aie.core.tenancy.api.IdempotencyKeys;
-import aie.core.tenancy.api.LowerTenants.Acting;
 import aie.core.tenancy.api.LowerTenants;
+import aie.core.tenancy.api.LowerTenants.Acting;
 import aie.core.tenancy.api.ModelChoices;
 import aie.core.tenancy.api.ModelKey;
 import aie.core.tenancy.api.ModelKeyProviders;
-import aie.core.tenancy.api.ModelKeys.PlacedKey;
 import aie.core.tenancy.api.ModelKeys;
+import aie.core.tenancy.api.ModelKeys.PlacedKey;
 import aie.core.tenancy.api.ModelOffers;
 import aie.core.tenancy.api.SessionGroups;
 import aie.core.tenancy.api.SessionTokens;
@@ -46,6 +46,7 @@ import aie.modules.knowledge.api.Filter;
 import aie.modules.knowledge.api.KnowledgeBases;
 import aie.modules.knowledge.api.PageReader;
 import aie.modules.knowledge.api.Retrieval;
+import aie.modules.knowledge.api.UploadedFiles;
 import aie.ports.DatabaseBusyException;
 import aie.ports.DatabasePort;
 import aie.ports.SecretPort;
@@ -55,8 +56,11 @@ import io.opentelemetry.sdk.metrics.data.MetricData;
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.data.SpanData;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.ref.Reference;
 import java.math.BigDecimal;
+import java.nio.file.Files;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -429,6 +433,8 @@ final class TestApi {
     /** The documents and jobs of the web layer without a database (point 144). */
     static final StandInKnowledgeBases KNOWLEDGE_BASES = new StandInKnowledgeBases();
     static final StandInDocuments DOCUMENTS = new StandInDocuments();
+    /** The uploaded files of the web layer without a database (point 170). */
+    static final StandInFiles FILES = new StandInFiles();
     static final StandInJobs JOBS = new StandInJobs();
     static final StandInRetrieval RETRIEVAL = new StandInRetrieval();
     /** Of an application that has pushed no documents. */
@@ -553,9 +559,12 @@ final class TestApi {
             if (knowledgeBase.startsWith("no")) {
                 return new Pushed.NoKnowledgeBase();
             }
+            if (content.fileId() != null && !FILES.kept.containsKey(content.fileId())) {
+                return new Pushed.NoFile();
+            }
             pushed = content;
             CountDownLatch database = wait;
-            if (database != null && content.text().length() > 100_000) {
+            if (database != null && content.text() != null && content.text().length() > 100_000) {
                 try {
                     database.await(30, TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
@@ -628,6 +637,54 @@ final class TestApi {
             ceiling = DataClass.SENSITIVE;
             wait = null;
             full = false;
+        }
+    }
+
+    /** Keeps what was uploaded in memory, whoever asks, and remembers every call. */
+    static final class StandInFiles implements UploadedFiles {
+
+        static final Instant EXPIRES_AT = Instant.parse("2027-01-03T00:00:00Z");
+
+        final List<String> calls = new CopyOnWriteArrayList<>();
+        /** What each file holds, by its ID. */
+        final Map<String, byte[]> kept = new ConcurrentHashMap<>();
+        /** What came last, as it came. */
+        volatile Upload came;
+        /** Whether the application's files have no room for one more. */
+        volatile boolean full;
+        /** Whether the storage of files does not answer. */
+        volatile boolean down;
+
+        @Override
+        public Kept keep(Owner caller, Upload upload) {
+            calls.add("keep " + caller.tenantId() + "/" + caller.applicationId() + " " + upload.name());
+            came = upload;
+            if (down) {
+                return new Kept.NoStorage();
+            }
+            if (full) {
+                return new Kept.OverLimit(MAX_IN_ALL + 1);
+            }
+            String id = "file_" + calls.size();
+            try {
+                kept.put(id, Files.readAllBytes(upload.content()));
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            return new Kept.Done(new UploadedFile(id, upload.name(), upload.size(), EXPIRES_AT));
+        }
+
+        @Override
+        public long size(Owner caller) {
+            return kept.values().stream().mapToLong(file -> file.length).sum();
+        }
+
+        void reset() {
+            calls.clear();
+            kept.clear();
+            came = null;
+            full = false;
+            down = false;
         }
     }
 
@@ -923,6 +980,7 @@ final class TestApi {
             context.registerBean(ModelOffers.class, () -> MODEL_OFFERS);
             context.registerBean(KnowledgeBases.class, () -> KNOWLEDGE_BASES);
             context.registerBean(Documents.class, () -> DOCUMENTS);
+            context.registerBean(UploadedFiles.class, () -> FILES);
             context.registerBean(PageReader.class, () -> PageText::of);
             context.registerBean(Jobs.class, () -> JOBS);
             context.registerBean(Retrieval.class, () -> RETRIEVAL);

@@ -76,7 +76,7 @@ final class ExamRoom {
         PgVectors meanings = new PgVectors(database);
         Documents documents = new DatabaseDocuments(database, jobs, applications, DataClass.SENSITIVE);
         DocumentVectors making = new DocumentVectors(database, jobs, embeddings, meanings);
-        DocumentIngestion ingestion = new DocumentIngestion(database, words, TokenCount::of, Optional.of(making));
+        DocumentIngestion ingestion = new DocumentIngestion(database, words, TokenCount::of, Optional.of(making), StandInBlobs.NO_FILES);
         for (Exam.Document document : exam.documents()) {
             Documents.Pushed pushed = documents.push(caller, DEFAULT, document.id().replace('/', ':'), new Documents.Content(
                     document.title(), document.text(), null, null, DataClass.PUBLIC, document.acl(), Map.of()));

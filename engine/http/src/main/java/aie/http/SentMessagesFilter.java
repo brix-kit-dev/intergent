@@ -41,7 +41,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * on a stream.
  */
 @Component
-@Order(Ordered.HIGHEST_PRECEDENCE + 7)
+@Order(Ordered.HIGHEST_PRECEDENCE + 8)
 class SentMessagesFilter extends OncePerRequestFilter {
 
     /**

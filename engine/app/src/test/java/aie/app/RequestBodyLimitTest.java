@@ -181,7 +181,7 @@ class RequestBodyLimitTest {
         }
     }
 
-    /** No operation takes a multipart body, so Spring has no reader for one: Tomcat would read it past the filters. */
+    /** Tomcat would read a multipart body past the filters, so Spring has no reader for one. UploadFilter reads that of a file. */
     @Test
     void noMultipartBodyIsRead() {
         assertThat(context.getBeanProvider(MultipartResolver.class).getIfAvailable()).isNull();

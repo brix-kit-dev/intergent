@@ -1,6 +1,8 @@
 package aie.app;
 
+import aie.adapters.blobs3.S3Blobs;
 import aie.adapters.modeltokens.TokenCount;
+import aie.adapters.pagetext.PageText;
 import aie.adapters.secretsenv.EnvironmentSecrets;
 import aie.adapters.storepg.PgJobs;
 import aie.adapters.storepg.PgPool;
@@ -24,8 +26,10 @@ import aie.core.tenancy.internal.DatabaseSessionGroups;
 import aie.core.trust.internal.DatabaseAudit;
 import aie.modules.conversation.internal.ConversationRetention;
 import aie.modules.conversation.internal.DatabaseMessages;
+import aie.modules.knowledge.internal.DatabaseFiles;
 import aie.modules.knowledge.internal.DocumentIngestion;
 import aie.modules.knowledge.internal.DocumentVectors;
+import aie.modules.knowledge.internal.FileTexts;
 import aie.modules.knowledge.internal.RemovedKnowledgeBases;
 import aie.ports.DatabaseException;
 import aie.ports.EmbeddingPort;
@@ -70,6 +74,8 @@ class WorkerRole {
     private static final Duration CONVERSATIONS_EVERY = Duration.ofHours(1);
     /** What a removed one held must be gone soon, and until it is, searches go through it for nothing. */
     private static final Duration KNOWLEDGE_BASES_EVERY = Duration.ofMinutes(1);
+    /** What a removed document was made of must be gone soon. */
+    private static final Duration FILES_EVERY = Duration.ofMinutes(1);
     /** Until the words of new documents are counted, searches find them, in an order that is not as good. */
     private static final Duration WORDS_EVERY = Duration.ofMinutes(1);
     /** Whoever reads an answer ends it as soon as its writer has gone, so this is for the others alone. */
@@ -96,6 +102,7 @@ class WorkerRole {
         String password = settings.required(RoleSettings.APP_PASSWORD);
         SecretPort secrets = new EnvironmentSecrets(settings::optional);
         BigDecimal defaultBudget = MonthlyBudgets.defaultLimit(settings);
+        S3Blobs.Settings storage = FileStorage.settings(settings, secrets);
         RegionPack pack = RegionPacks.read(settings.required(RegionPacks.SETTING));
         Deque<AutoCloseable> opened = new ArrayDeque<>();
         try {
@@ -107,6 +114,8 @@ class WorkerRole {
             }
             PgPool database = PgRuntime.pool(address, password, AT_ONCE);
             opened.push(database);
+            S3Blobs blobs = new S3Blobs(storage, database::insideTx);
+            opened.push(blobs);
             Optional<Embeddings> embeddings = model.map(adapter -> Models.embeddings(pack, adapter,
                     new DatabaseAudit(database), new DatabaseMetering(database),
                     new DatabaseBudgets(database, pack.policy().timeZone(), defaultBudget, Clock.systemUTC()), telemetry,
@@ -118,6 +127,7 @@ class WorkerRole {
             DatabaseSessionGroups sessionGroups = new DatabaseSessionGroups(database);
             ConversationRetention retention = new ConversationRetention(database, keys);
             RemovedKnowledgeBases removedBases = new RemovedKnowledgeBases(database);
+            DatabaseFiles files = new DatabaseFiles(database, blobs);
             SearchPort index = new PgSearch(database);
             PgScheduler scheduler = PgScheduler.of(address, password, List.of(
                     new Recurring("remove-expired-idempotency-keys", KEYS_EVERY, () -> removed(keys.removeExpired())),
@@ -133,8 +143,10 @@ class WorkerRole {
                             () -> conversationsRemoved(tenants.sum("old conversations", retention::removeOld))),
                     new Recurring("delete-removed-knowledge-bases", KNOWLEDGE_BASES_EVERY,
                             () -> documentsDeleted(tenants.sum("removed knowledge bases", removedBases::delete))),
+                    new Recurring("remove-unused-files", FILES_EVERY,
+                            () -> filesRemoved(tenants.sum("unused files", files::removeUnused))),
                     new Recurring("count-words", WORDS_EVERY, () -> wordsCounted(tenants.sum("words to count", index::count)))),
-                    AT_ONCE, new JobRunner(database, handlers(database, index, embeddings)));
+                    AT_ONCE, new JobRunner(database, handlers(database, index, embeddings, new FileTexts(blobs, PageText::of))));
             opened.push(scheduler);
             ConfigurableApplicationContext worker = new SpringApplicationBuilder(WorkerRole.class)
                     .web(WebApplicationType.NONE)
@@ -144,6 +156,7 @@ class WorkerRole {
                         beans.registerBean(OtelTelemetry.class, () -> telemetry);
                         model.ifPresent(adapter -> beans.registerBean(EmbeddingPort.class, () -> adapter));
                         beans.registerBean(PgPool.class, () -> database);
+                        beans.registerBean(S3Blobs.class, () -> blobs);
                         beans.registerBean(PgScheduler.class, () -> scheduler);
                     })
                     .run(args);
@@ -157,11 +170,11 @@ class WorkerRole {
     }
 
     /** What does each type of job. Without vectors in the region, documents are found by their words alone. */
-    private static List<JobHandler> handlers(PgPool database, SearchPort index, Optional<Embeddings> embeddings) {
+    private static List<JobHandler> handlers(PgPool database, SearchPort index, Optional<Embeddings> embeddings, FileTexts files) {
         Optional<DocumentVectors> vectors = embeddings.map(made -> new DocumentVectors(database,
                 new DatabaseJobs(database, new PgJobs(database)), made, new PgVectors(database)));
         List<JobHandler> handlers = new ArrayList<>(List.of(
-                new DocumentIngestion(database, index, TokenCount::of, vectors)));
+                new DocumentIngestion(database, index, TokenCount::of, vectors, files)));
         vectors.ifPresent(handlers::add);
         return handlers;
     }
@@ -208,6 +221,12 @@ class WorkerRole {
     private static void documentsDeleted(int documents) {
         if (documents > 0) {
             LOG.info("Deleted {} documents of removed knowledge bases", documents);
+        }
+    }
+
+    private static void filesRemoved(int files) {
+        if (files > 0) {
+            LOG.info("Removed {} files that no document has", files);
         }
     }
 

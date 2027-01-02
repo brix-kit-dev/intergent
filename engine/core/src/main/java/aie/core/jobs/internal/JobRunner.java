@@ -19,7 +19,8 @@ import org.slf4j.MDC;
 
 /**
  * Runs the jobs handed to a worker, and keeps how each stands. A job that fails is tried again after a longer and longer
- * wait, and at last ends as failed. Of two runs at once, after a worker went silent, only the later one says how it ended.
+ * wait, and at last ends as failed, or at once when it says that it cannot be done. Of two runs at once, after a worker went
+ * silent, only the later one says how it ended.
  */
 public final class JobRunner implements JobPort.Runner {
 
@@ -37,6 +38,9 @@ public final class JobRunner implements JobPort.Runner {
     /** A job that can do nothing now runs again after as long as it has been there, within these. */
     private static final Duration LATER_SOONEST = Duration.ofMinutes(1);
     private static final Duration LATER_LATEST = Duration.ofHours(1);
+    /** One that waits for its turn does so too, but never long, or its turn would pass while nothing is under way. */
+    private static final Duration TURN_SOONEST = Duration.ofSeconds(10);
+    private static final Duration TURN_LATEST = Duration.ofMinutes(1);
     /** When to look at a job again that this run may not end, as another run has begun it or has ended it. */
     private static final Duration AFTER_ANOTHER = Duration.ofMinutes(1);
     private static final String INTERNAL_ERROR = "internal_error";
@@ -89,7 +93,7 @@ public final class JobRunner implements JobPort.Runner {
         if (failures > WAITS.size() + 1) {
             // Its last run never came to an end, as when it brought its worker down.
             LOG.error("Job {} of {} ends as failed: its run {} never ended", jobId, tenantId, attempt - 1);
-            return end(tenantId, jobId, attempt, Status.FAILED);
+            return end(tenantId, jobId, attempt, Status.FAILED, INTERNAL_ERROR);
         }
         Outcome outcome;
         try {
@@ -99,16 +103,20 @@ public final class JobRunner implements JobPort.Runner {
                 LOG.warn("Job {} of {} waits: nothing here does jobs of the type {}", jobId, tenantId, begun.get().type());
             }
             outcome = handler == null ? Outcome.LATER : handler.run(tenantId, jobId);
+        } catch (JobHandler.Failed e) {
+            LOG.info("Job {} of {} ends as failed: {}", jobId, tenantId, e.code());
+            return end(tenantId, jobId, attempt, Status.FAILED, e.code());
         } catch (RuntimeException e) {
             return failed(tenantId, jobId, attempt, failures, e);
         }
         Duration age = begun.get().age();
         return switch (outcome) {
-            case DONE -> end(tenantId, jobId, attempt, Status.SUCCEEDED);
+            case DONE -> end(tenantId, jobId, attempt, Status.SUCCEEDED, null);
             case MORE -> again(LOOK, tenantId, jobId, attempt, Duration.ZERO);
             case LATER -> again(LOOK, tenantId, jobId, attempt, within(LATER_SOONEST, age, LATER_LATEST));
+            case BUSY -> again(LOOK, tenantId, jobId, attempt, within(TURN_SOONEST, age, TURN_LATEST));
             case MISSING -> age.compareTo(MISSING_FOR) >= 0
-                    ? end(tenantId, jobId, attempt, Status.CANCELED)
+                    ? end(tenantId, jobId, attempt, Status.CANCELED, null)
                     : again(LOOK, tenantId, jobId, attempt, within(LOOK_SOONEST, age, LOOK_LATEST));
         };
     }
@@ -120,7 +128,7 @@ public final class JobRunner implements JobPort.Runner {
     private Optional<Duration> failed(String tenantId, String jobId, long attempt, int failures, RuntimeException e) {
         if (failures > WAITS.size()) {
             LOG.error("Job {} of {} ends as failed: {} runs failed", jobId, tenantId, failures, e);
-            return end(tenantId, jobId, attempt, Status.FAILED);
+            return end(tenantId, jobId, attempt, Status.FAILED, INTERNAL_ERROR);
         }
         Duration wait = WAITS.get(failures - 1);
         LOG.warn("Job {} of {} failed in run {}, and runs again in {} s", jobId, tenantId, attempt, wait.toSeconds(), e);
@@ -132,10 +140,14 @@ public final class JobRunner implements JobPort.Runner {
         return Optional.of(wait);
     }
 
-    /** A run that is not the latest leaves the end to that one, and the job stays, in case that one never says. */
-    private Optional<Duration> end(String tenantId, String jobId, long attempt, Status status) {
+    /**
+     * A run that is not the latest leaves the end to that one, and the job stays, in case that one never says.
+     *
+     * @param errorCode why it failed, or null when it did not
+     */
+    private Optional<Duration> end(String tenantId, String jobId, long attempt, Status status, String errorCode) {
         boolean ended = database.inTenantTx(tenantId, tx -> tx.update(END, status.name().toLowerCase(Locale.ROOT),
-                status == Status.FAILED ? INTERNAL_ERROR : null, jobId, attempt)) == 1;
+                errorCode, jobId, attempt)) == 1;
         return ended ? Optional.empty() : Optional.of(AFTER_ANOTHER);
     }
 

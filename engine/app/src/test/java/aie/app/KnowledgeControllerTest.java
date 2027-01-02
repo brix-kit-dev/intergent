@@ -228,7 +228,7 @@ class KnowledgeControllerTest {
         refused("{\"content\":\"c\"}", TITLE_RULE);
         refused("{\"title\":\" \",\"content\":\"c\"}", TITLE_RULE);
         refused("{\"title\":\"" + "😀".repeat(301) + "\",\"content\":\"c\"}", TITLE_RULE);
-        refused("{\"title\":\"t\"}", CONTENT_RULE);
+        refused("{\"title\":\"t\"}", "the body must have exactly one of content and file_id");
         refused("{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\" \\n\\u3000\"}", CONTENT_RULE);
         refused("{\"title\":\"t\\u0000\",\"content\":\"c\"}", "title cannot hold a NUL character");
         refused("{\"title\":\"t\",\"acl\":[\"public\"],\"content\":\"c\\u0000\"}", "content cannot hold a NUL character");
@@ -698,9 +698,9 @@ class KnowledgeControllerTest {
     /** Point 163. */
     @Test
     void theRoomForDocumentsIsShown() throws Exception {
-        assertThat(send("GET", "/v1/knowledge-usage", null).body()).isEqualTo("{\"pieces\":{\"limit\":10000,\"used\":0}}");
+        assertThat(send("GET", "/v1/knowledge-usage", null).body()).isEqualTo("{\"files\":{\"limit\":10737418240,\"used\":0},\"pieces\":{\"limit\":10000,\"used\":0}}");
         send("PUT", FAQ, "{\"title\":\"t\",\"content\":\"c\",\"acl\":[\"public\"]}");
-        assertThat(send("GET", "/v1/knowledge-usage", null).body()).isEqualTo("{\"pieces\":{\"limit\":10000,\"used\":3}}");
+        assertThat(send("GET", "/v1/knowledge-usage", null).body()).isEqualTo("{\"files\":{\"limit\":10737418240,\"used\":0},\"pieces\":{\"limit\":10000,\"used\":3}}");
         assertThat(TestApi.DOCUMENTS.calls).contains("pieces ten_test/app_test");
     }
 

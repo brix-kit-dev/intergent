@@ -31,8 +31,8 @@ spring:
         enabled: false
   servlet:
     multipart:
-      # No operation takes a multipart body, and Tomcat would read one past the engine's filters, so none is read
-      # (point 85).
+      # Tomcat would read a multipart body past the engine's filters, so it reads none (point 85). That of a file to upload
+      # goes through them, to UploadFilter (point 170).
       enabled: false
   threads:
     virtual:

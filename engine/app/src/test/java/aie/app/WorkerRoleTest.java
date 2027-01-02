@@ -192,7 +192,7 @@ class WorkerRoleTest {
                     """)).containsExactly("count-words 1 min", "delete-removed-knowledge-bases 1 min",
                     "end-unattended-answers 1 min", "remove-anonymous-end-users 60 min",
                     "remove-expired-idempotency-keys 60 min", "remove-groups-of-ended-sessions 60 min", "remove-old-conversations 60 min",
-                    "remove-old-events 60 min"));
+                    "remove-old-events 60 min", "remove-unused-files 1 min"));
         }
     }
 

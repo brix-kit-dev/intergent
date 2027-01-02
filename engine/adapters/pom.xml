@@ -14,6 +14,7 @@
     <packaging>pom</packaging>
 
     <modules>
+        <module>blob-s3</module>
         <module>store-postgres</module>
         <module>model-anthropic</module>
         <module>model-fake</module>

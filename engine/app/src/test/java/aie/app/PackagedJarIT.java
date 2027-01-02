@@ -155,6 +155,17 @@ class PackagedJarIT {
         assertThat(failed.started().err()).as(failed::describe).content(StandardCharsets.UTF_8).doesNotContain("sakura", "horse");
     }
 
+    /** Point 170: whoever sets the engine up reads which variable of Amazon's library is missing, and no stack of its classes. */
+    @Test
+    void theJarRefusesToStartWithoutWhatItsStorageOfFilesNeeds() throws IOException, InterruptedException {
+        Ran refused = run(Map.of("ENGINE_APP_PASSWORD", TestDatabase.APP_PASSWORD, "DEPLOY_REGION", "dev",
+                "ENGINE_DEFAULT_MONTHLY_BUDGET_USD", "100", "AWS_REGION", ""), "--role=worker");
+
+        assertThat(refused.exitCode()).as(refused::describe).isEqualTo(EngineApplication.EXIT_FAILED);
+        assertThat(refused.started().err()).as(refused::describe).content(StandardCharsets.UTF_8)
+                .contains("Startup refused: the storage of files cannot be used: ", "AWS_REGION").doesNotContain("\tat ");
+    }
+
     /**
      * The api role passes its self-check, answers on its port, refuses a call without a key, and stops on SIGTERM. It runs
      * the jp pack, so the jar makes the adapters of OpenAI's models and of Claude, each with its library and what that
@@ -341,6 +352,10 @@ class PackagedJarIT {
         return new Ran(started.process().exitValue(), Files.readString(started.out()), started);
     }
 
+    /** Where the api and the worker find the storage of files (point 170). These runs keep none, so nothing listens there. */
+    private static final Map<String, String> FILES = Map.of("ENGINE_FILES_ENDPOINT", "http://127.0.0.1:9", "ENGINE_FILES_BUCKET", "engine-files",
+            "ENGINE_FILES_ACCESS_KEY", "engine", "ENGINE_FILES_SECRET_KEY", "bm8ta2V5", "AWS_REGION", "us-east-1");
+
     /**
      * Starts the jar with the database's address and these settings, and nothing else of the engine's from this
      * machine's environment. Its output goes to files, so nothing it prints reaches the CI log unless a test fails.
@@ -354,7 +369,9 @@ class PackagedJarIT {
         ProcessBuilder builder = new ProcessBuilder(command).redirectOutput(out.toFile()).redirectError(err.toFile());
         builder.environment().keySet().removeIf(name -> name.startsWith("ENGINE_") || name.equals("SERVER_PORT"));
         builder.environment().put("ENGINE_DATABASE_URL", DATABASE.getJdbcUrl());
+        builder.environment().putAll(FILES);
         builder.environment().putAll(settings);
+        builder.environment().values().removeIf(String::isEmpty); // A test leaves one of them out this way.
         return new Started(builder.start(), String.join(" ", args), out, err);
     }
 

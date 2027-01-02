@@ -1967,7 +1967,8 @@ class ApiRoleTest {
                 .doesNotContain("\"external_id\":\"c\"");
         assertThat(modelKeys("GET", list + "?limit=2&cursor=b", key, null).body()).contains("\"external_id\":\"c\"", "\"next_cursor\":null")
                 .doesNotContain("\"external_id\":\"b\"");
-        assertThat(modelKeys("GET", "/v1/knowledge-usage", key, null).body()).isEqualTo("{\"pieces\":{\"limit\":10000,\"used\":3}}");
+        assertThat(modelKeys("GET", "/v1/knowledge-usage", key, null).body()).isEqualTo("{\"files\":{\"limit\":10737418240,\"used\":0},"
+                + "\"pieces\":{\"limit\":10000,\"used\":3}}");
     }
 
     private static String shownToTheModel(String credential, String conversation) throws Exception {

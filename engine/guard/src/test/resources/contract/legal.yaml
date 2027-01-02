@@ -199,6 +199,8 @@ components:
         - model_failed
         - stream_interrupted
         - model_key_rejected
+        - file_unreadable
+        - file_too_large
     Problem:
       type: object
       required: [type, title, status, code]

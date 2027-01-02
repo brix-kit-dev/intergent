@@ -74,8 +74,10 @@ public interface Documents {
     boolean remove(Owner caller, String knowledgeBase, String externalId);
 
     /**
-     * What a host pushes.
+     * What a host pushes: a text, or an uploaded file that holds it ({@link UploadedFiles}).
      *
+     * @param text the document's text, or null when it is in a file
+     * @param fileId the file, or null when the text is here
      * @param url where people read it, or null
      * @param locale its language as a tag in standard form, or null
      * @param dataClass which models may read it (blueprint 7.3), or null for the application's default
@@ -84,12 +86,21 @@ public interface Documents {
      * @param attributes what the host says of it in its own terms, by which a {@link Filter} finds it: at most
      *     {@link #MAX_ATTRIBUTES}, each a String, a BigDecimal or a Boolean
      */
-    record Content(String title, String text, String url, String locale, DataClass dataClass, List<String> acl,
+    record Content(String title, String text, String fileId, String url, String locale, DataClass dataClass, List<String> acl,
             Map<String, Object> attributes) {
 
         public Content {
+            if ((text == null) == (fileId == null)) {
+                throw new IllegalArgumentException("A document has its text or the file that holds it");
+            }
             acl = inOneOrder(acl);
             attributes = inOneForm(attributes);
+        }
+
+        /** With its text. */
+        public Content(String title, String text, String url, String locale, DataClass dataClass, List<String> acl,
+                Map<String, Object> attributes) {
+            this(title, text, null, url, locale, dataClass, acl, attributes);
         }
     }
 
@@ -132,6 +143,10 @@ public interface Documents {
         record NoKnowledgeBase() implements Pushed {
         }
 
+        /** The application has no such file, or another document has taken it, so nothing was kept. */
+        record NoFile() implements Pushed {
+        }
+
         /** No model that answers takes a class this high, so nothing was kept. Only a document that is new is refused for it. */
         record AboveCeiling(DataClass dataClass, DataClass ceiling) implements Pushed {
         }
@@ -151,7 +166,8 @@ public interface Documents {
      * @param knowledgeBase the host's ID of the one it is in
      * @param version counts what was pushed under this ID, from 1, and from 1 again once the document was removed
      * @param searchableVersion the version that searches find, or null before the first was taken in
-     * @param pieces how many pieces the latest version has, about, until it was taken in
+     * @param pieces how many pieces the latest version has, about, until it was taken in. Of a file nobody has read yet it is as
+     *     many as the version before had, or 1
      * @param jobId the job that takes the latest version in
      * @param updatedAt when the latest version was pushed, or what the host says of it was changed after that
      */

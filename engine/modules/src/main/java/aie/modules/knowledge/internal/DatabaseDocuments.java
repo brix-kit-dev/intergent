@@ -17,7 +17,9 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Function;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -34,7 +36,7 @@ public final class DatabaseDocuments implements Documents {
     private static final String COLUMNS = """
             SELECT d.document_id, d.external_id, d.version, d.searchable_version, d.searchable_version IS NOT NULL AS ever_searchable,
                 d.pieces, d.created_at, d.updated_at,
-                v.job_id, v.title, v.url, v.locale, v.data_class, v.acl, v.content_hash,
+                v.job_id, v.title, v.url, v.locale, v.data_class, v.acl, v.content_hash, v.file_id,
                 %s
             """.formatted(Attributes.COLUMNS);
     private static final String FIND = COLUMNS + """
@@ -86,8 +88,28 @@ public final class DatabaseDocuments implements Documents {
             WHERE tenant_id = ? AND application_id = ? AND knowledge_base_id = ? AND external_id = ? FOR UPDATE
             """;
     private static final String NEXT_VERSION = """
-            UPDATE knowledge_documents SET version = version + 1, pieces = ?, updated_at = now()
+            UPDATE knowledge_documents SET version = version + 1, pieces = coalesce(?::integer, pieces), updated_at = now()
             WHERE document_id = ? RETURNING version
+            """;
+    /** The file that a document is made of: one of the application's that is whole, and that no other document has. */
+    private static final String FILE = """
+            SELECT f.content_hash FROM knowledge_files f
+            WHERE f.tenant_id = ? AND f.application_id = ? AND f.file_id = ? AND f.stored_at IS NOT NULL
+                AND ((f.taken_at IS NULL AND f.expires_at > now()) OR EXISTS (
+                    SELECT FROM knowledge_document_versions v
+                    JOIN knowledge_documents d ON d.tenant_id = v.tenant_id AND d.document_id = v.document_id
+                    WHERE v.tenant_id = f.tenant_id AND v.file_id = f.file_id AND d.knowledge_base_id = ? AND d.external_id = ?))
+            """;
+    /** Gives the document the file, which it may have already. Of two that want one at once, the later waits here, and has it not. */
+    private static final String TAKE_FILE = """
+            UPDATE knowledge_files f SET taken_at = coalesce(f.taken_at, now())
+            WHERE f.tenant_id = ? AND f.application_id = ? AND f.file_id = ? AND f.stored_at IS NOT NULL
+                AND ((f.taken_at IS NULL AND f.expires_at > now()) OR EXISTS (
+                    SELECT FROM knowledge_document_versions v
+                    WHERE v.tenant_id = f.tenant_id AND v.file_id = f.file_id AND v.document_id = ?))
+            """;
+    private static final String CHANGE_FILE = """
+            UPDATE knowledge_document_versions SET file_id = ? WHERE tenant_id = ? AND document_id = ? AND version = ?
             """;
     /** Takes away the version pushed before this one, unless it is the one that searches find. */
     private static final String REMOVE_OVERTAKEN = """
@@ -101,9 +123,9 @@ public final class DatabaseDocuments implements Documents {
             """;
     private static final String ADD_VERSION = """
             INSERT INTO knowledge_document_versions
-                (tenant_id, application_id, document_id, version, job_id, title, url, locale, data_class, acl, content, content_hash,
-                    attributes)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, %s)
+                (tenant_id, application_id, document_id, version, job_id, title, url, locale, data_class, acl, content, file_id,
+                    content_hash, attributes)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, %s)
             """.formatted(Attributes.OBJECT);
     private static final String CHANGE = """
             UPDATE knowledge_document_versions SET url = ?, locale = ?, data_class = ?, acl = ?, attributes = %s
@@ -145,12 +167,25 @@ public final class DatabaseDocuments implements Documents {
         Said said = new Said(content.url(), content.locale(),
                 content.dataClass() == null ? applications.defaultDataClass(caller) : content.dataClass(), content.acl(),
                 content.attributes());
-        String hash = hash(content);
         Optional<Place> there = database.inTenantTx(caller.tenantId(), tx -> place(tx, caller, knowledgeBase, externalId));
         if (there.isEmpty()) {
             return new Pushed.NoKnowledgeBase();
         }
         Place place = there.get();
+        Optional<String> hash = hash(place, content);
+        if (hash.isEmpty()) {
+            return new Pushed.NoFile();
+        }
+        try {
+            return push(place, content, said, hash.get());
+        } catch (NoFile taken) {
+            return new Pushed.NoFile();
+        }
+    }
+
+    /** @throws NoFile when another document has taken its file meanwhile. Then nothing of the push stays */
+    private Pushed push(Place place, Content content, Said said, String hash) {
+        Owner caller = place.caller();
         Optional<Found> before = database.inTenantTx(caller.tenantId(), tx -> find(tx, place));
         // A new one that no model may read could never be used. One that is there may be raised so high, and is used no more.
         boolean aboveCeiling = said.dataClass().compareTo(ceiling) > 0;
@@ -159,60 +194,30 @@ public final class DatabaseDocuments implements Documents {
         }
         if (before.isPresent() && before.get().hash().equals(hash) && isTakenIn(caller, before.get().document())) {
             Document last = before.get().document();
-            Optional<Changed> same = said.equals(Said.of(last)) ? Optional.of(new Changed(last, last))
+            boolean nothingNew = said.equals(Said.of(last)) && Objects.equals(content.fileId(), before.get().fileId());
+            Optional<Changed> same = nothingNew ? Optional.of(new Changed(last, last))
                     : database.inTenantTx(caller.tenantId(), tx -> held(tx, place).filter(now -> now.isVersionOf(before.get()))
-                            .map(now -> say(tx, place, now, said)));
+                            .map(now -> sayOf(tx, place, now, content, said)));
             if (same.isPresent()) {
                 return new Pushed.Taken(logged(caller, same.get()));
             }
             // Another push or a removal came in between, and so before this one.
         }
-        int pieces = Chunks.about(content.text());
-        Optional<Pushed> over = overLimit(place, pieces);
+        // How many a file has shows when its job has read it.
+        Integer pieces = content.text() == null ? null : Integer.valueOf(Chunks.about(content.text()));
+        Optional<Pushed> over = pieces == null ? Optional.empty() : overLimit(place, pieces);
         if (over.isPresent()) {
             return over.get();
         }
         int seen = before.map(found -> found.document().version()).orElse(0);
         String jobId = jobs.start(caller, DocumentIngestion.TYPE);
-        Written done = database.inTenantTx(caller.tenantId(), tx -> {
-            if (!place(tx, caller, knowledgeBase, externalId).equals(there)) {
-                return new Written(new Pushed.NoKnowledgeBase(), null, jobId); // The knowledge base was removed in between.
-            }
-            String documentId = Ids.next("doc");
-            long version = 1;
-            Document overtaken = null;
-            while (aboveCeiling || tx.update(ADD_DOCUMENT, documentId, caller.tenantId(), caller.applicationId(), place.baseId(),
-                    externalId, pieces) == 0) {
-                Optional<Found> now = held(tx, place);
-                if (now.isEmpty()) {
-                    // It was removed in between, so there is one to add after all.
-                    if (aboveCeiling) {
-                        return new Written(new Pushed.AboveCeiling(said.dataClass(), ceiling), null, jobId);
-                    }
-                    continue;
-                }
-                overtaken = now.get().document();
-                if (overtaken.version() > seen && now.get().hash().equals(hash)) {
-                    // The same text came twice at once, and the other was first.
-                    Changed changed = say(tx, place, now.get(), said);
-                    return new Written(new Pushed.Taken(changed.now()), changed, jobId);
-                }
-                documentId = now.get().id();
-                version = tx.query(NEXT_VERSION, row -> row.number("version"), pieces, documentId).getFirst();
-                break;
-            }
-            tx.update(REMOVE_OVERTAKEN, documentId);
-            Attributes.Columns attributes = Attributes.columns(said.attributes());
-            tx.update(ADD_VERSION, caller.tenantId(), caller.applicationId(), documentId, version, jobId, content.title(), said.url(),
-                    said.locale(), said.dataClass().wireName(), said.acl(), content.text(), hash, attributes.names(),
-                    attributes.types(), attributes.values());
-            if (overtaken != null && overtaken.searchableVersion() != null) {
-                Readers.narrow(tx, caller.tenantId(), documentId, overtaken.searchableVersion(), said.dataClass(), said.acl());
-            }
-            Document now = find(tx, place).orElseThrow().document();
-            return new Written(new Pushed.Taken(now), overtaken == null ? null : new Changed(overtaken, now),
-                    overtaken == null || overtaken.isSearchable() ? null : overtaken.jobId());
-        });
+        Written done;
+        try {
+            done = database.inTenantTx(caller.tenantId(), tx -> write(tx, place, content, said, hash, pieces, jobId, seen));
+        } catch (NoFile taken) {
+            cancel(caller, jobId);
+            throw taken;
+        }
         if (done.needless() != null) {
             cancel(caller, done.needless());
         }
@@ -220,6 +225,74 @@ public final class DatabaseDocuments implements Documents {
             logged(caller, done.changed());
         }
         return done.pushed();
+    }
+
+    /**
+     * Writes the next version of the document, or the first.
+     *
+     * @param seen the version that was there when the push came, or 0
+     * @throws NoFile as above
+     */
+    private Written write(Tx tx, Place place, Content content, Said said, String hash, Integer pieces, String jobId, int seen) {
+        Owner caller = place.caller();
+        boolean aboveCeiling = said.dataClass().compareTo(ceiling) > 0;
+        if (!place(tx, caller, place.knowledgeBase(), place.externalId()).equals(Optional.of(place))) {
+            return new Written(new Pushed.NoKnowledgeBase(), null, jobId); // The knowledge base was removed in between.
+        }
+        String documentId = Ids.next("doc");
+        long version = 1;
+        Document overtaken = null;
+        while (aboveCeiling || tx.update(ADD_DOCUMENT, documentId, caller.tenantId(), caller.applicationId(), place.baseId(),
+                place.externalId(), pieces == null ? 1 : pieces) == 0) {
+            Optional<Found> now = held(tx, place);
+            if (now.isEmpty()) {
+                // It was removed in between, so there is one to add after all.
+                if (aboveCeiling) {
+                    return new Written(new Pushed.AboveCeiling(said.dataClass(), ceiling), null, jobId);
+                }
+                continue;
+            }
+            overtaken = now.get().document();
+            if (overtaken.version() > seen && now.get().hash().equals(hash)) {
+                // The same text came twice at once, and the other was first.
+                Changed changed = sayOf(tx, place, now.get(), content, said);
+                return new Written(new Pushed.Taken(changed.now()), changed, jobId);
+            }
+            documentId = now.get().id();
+            version = tx.query(NEXT_VERSION, row -> row.number("version"), pieces, documentId).getFirst();
+            break;
+        }
+        // Before the version that it overtakes goes, with which the document may have the file.
+        takeFile(tx, caller, documentId, content.fileId());
+        tx.update(REMOVE_OVERTAKEN, documentId);
+        Attributes.Columns attributes = Attributes.columns(said.attributes());
+        tx.update(ADD_VERSION, caller.tenantId(), caller.applicationId(), documentId, version, jobId, content.title(), said.url(),
+                said.locale(), said.dataClass().wireName(), said.acl(), content.text(), content.fileId(), hash, attributes.names(),
+                attributes.types(), attributes.values());
+        if (overtaken != null && overtaken.searchableVersion() != null) {
+            Readers.narrow(tx, caller.tenantId(), documentId, overtaken.searchableVersion(), said.dataClass(), said.acl());
+        }
+        Document now = find(tx, place).orElseThrow().document();
+        return new Written(new Pushed.Taken(now), overtaken == null ? null : new Changed(overtaken, now),
+                overtaken == null || overtaken.isSearchable() ? null : overtaken.jobId());
+    }
+
+    private static void takeFile(Tx tx, Owner caller, String documentId, String fileId) {
+        if (fileId != null && tx.update(TAKE_FILE, caller.tenantId(), caller.applicationId(), fileId, documentId) == 0) {
+            throw new NoFile();
+        }
+    }
+
+    /**
+     * {@link #say}, of a push that says the same as the one before. It may have come in another file, which takes the place of
+     * the one before, as the host may send that one from now on.
+     */
+    private static Changed sayOf(Tx tx, Place place, Found now, Content content, Said said) {
+        if (!Objects.equals(content.fileId(), now.fileId())) {
+            takeFile(tx, place.caller(), now.id(), content.fileId());
+            tx.update(CHANGE_FILE, content.fileId(), place.caller().tenantId(), now.id(), now.document().version());
+        }
+        return say(tx, place, now, said);
     }
 
     private static void requireAcl(List<String> acl) {
@@ -296,10 +369,17 @@ public final class DatabaseDocuments implements Documents {
             if (all <= MAX_PIECES) {
                 return Optional.empty();
             }
-            List<String> before = tx.query(TEXT, row -> row.string("content"), place.names());
-            boolean more = before.isEmpty() || pieces > Chunks.about(before.getFirst());
-            return more ? Optional.of(new Pushed.OverLimit(all)) : Optional.empty();
+            return pieces > before(tx, place) ? Optional.of(new Pushed.OverLimit(all)) : Optional.empty();
         });
+    }
+
+    /** About how many pieces the document has by what was pushed last, or 0 when there is none. */
+    private static long before(Tx tx, Place place) {
+        Optional<Document> document = find(tx, place).map(Found::document);
+        Optional<String> text = tx.query(TEXT, row -> Optional.ofNullable(row.string("content")), place.names()).stream().findFirst()
+                .flatMap(Function.identity());
+        // By the same count as the newer text. What a file says is not at hand, so there it is what its job found.
+        return text.map(said -> (long) Chunks.about(said)).orElseGet(() -> document.map(there -> (long) there.pieces()).orElse(0L));
     }
 
     /** What was asked is done by now, so it fails no more: a job that is not canceled here ends by itself. */
@@ -365,14 +445,25 @@ public final class DatabaseDocuments implements Documents {
         return tx.query(FIND, row -> Found.of(place.knowledgeBase(), row), place.names()).stream().findFirst();
     }
 
+    /** The hash of what the document says, or empty when it is in a file that is not there for it. */
+    private Optional<String> hash(Place place, Content content) {
+        if (content.fileId() == null) {
+            return Optional.of(hash(content.title(), content.text()));
+        }
+        Owner caller = place.caller();
+        return database.inTenantTx(caller.tenantId(), tx -> tx.query(FILE, row -> row.string("content_hash"), caller.tenantId(),
+                caller.applicationId(), content.fileId(), place.baseId(), place.externalId()))
+                .stream().findFirst().map(file -> hash(content.title(), "file", file));
+    }
+
     /**
-     * One hash of all that a job takes in: the title, which goes into the index with every piece, and the text. Each comes with
-     * its length, so that no two pushes run together to the same.
+     * One hash of all that a job takes in: the title, which goes into the index with every piece, and the text or the file's own
+     * hash. Each comes with its length, so that no two pushes run together to the same.
      */
-    private static String hash(Content content) {
+    private static String hash(String... parts) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            for (String part : List.of(content.title(), content.text())) {
+            for (String part : parts) {
                 byte[] bytes = part.getBytes(StandardCharsets.UTF_8);
                 digest.update((bytes.length + ":").getBytes(StandardCharsets.UTF_8));
                 digest.update(bytes);
@@ -405,6 +496,16 @@ public final class DatabaseDocuments implements Documents {
     private record Written(Pushed pushed, Changed changed, String needless) {
     }
 
+    /** Rolls back what was written of a push whose file is not there for it. It carries no stack. */
+    private static final class NoFile extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+
+        NoFile() {
+            super("The file is not there for this document", null, false, false);
+        }
+    }
+
     /** A document as it was, read while nobody else could change it, and as it is now. */
     private record Changed(Document before, Document now) {
     }
@@ -428,8 +529,11 @@ public final class DatabaseDocuments implements Documents {
         }
     }
 
-    /** @param id the engine's own ID of it */
-    private record Found(String id, Document document, String hash) {
+    /**
+     * @param id the engine's own ID of it
+     * @param fileId the file that holds what it says, or null
+     */
+    private record Found(String id, Document document, String hash, String fileId) {
 
         /** Whether it is the same push still, whatever has been said of it since. */
         boolean isVersionOf(Found before) {
@@ -441,7 +545,7 @@ public final class DatabaseDocuments implements Documents {
                     row.string("locale"), DataClass.fromWireName(row.string("data_class")).orElseThrow(),
                     row.strings("acl"), Attributes.of(row), Math.toIntExact(row.number("version")), searchable(row),
                     Math.toIntExact(row.number("pieces")), row.string("job_id"), row.time("created_at"), row.time("updated_at")),
-                    row.string("content_hash"));
+                    row.string("content_hash"), row.string("file_id"));
         }
 
         private static Integer searchable(Row row) {

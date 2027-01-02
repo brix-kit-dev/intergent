@@ -5,6 +5,7 @@ import aie.core.trust.api.DataClass;
 import aie.http.api.KnowledgeApi;
 import aie.http.api.model.DocumentList;
 import aie.http.api.model.KnowledgeUsage;
+import aie.http.api.model.KnowledgeUsageFiles;
 import aie.http.api.model.KnowledgeUsagePieces;
 import aie.http.api.model.PatchDocumentRequest;
 import aie.http.api.model.PutDocumentRequest;
@@ -19,6 +20,7 @@ import aie.modules.knowledge.api.Filter;
 import aie.modules.knowledge.api.KnowledgeBases;
 import aie.modules.knowledge.api.PageReader;
 import aie.modules.knowledge.api.Retrieval;
+import aie.modules.knowledge.api.UploadedFiles;
 import aie.modules.knowledge.api.Retrieval.Passage;
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.URI;
@@ -57,15 +59,17 @@ class KnowledgeController implements KnowledgeApi {
     private final Documents documents;
     private final Retrieval retrieval;
     private final PageReader pages;
+    private final UploadedFiles files;
     private final SentMessagesFilter sent;
     private final HttpServletRequest request;
 
-    KnowledgeController(KnowledgeBases bases, Documents documents, Retrieval retrieval, PageReader pages, SentMessagesFilter sent,
-            HttpServletRequest request) {
+    KnowledgeController(KnowledgeBases bases, Documents documents, Retrieval retrieval, PageReader pages, UploadedFiles files,
+            SentMessagesFilter sent, HttpServletRequest request) {
         this.bases = bases;
         this.documents = documents;
         this.retrieval = retrieval;
         this.pages = pages;
+        this.files = files;
         this.sent = sent;
         this.request = request;
     }
@@ -76,15 +80,24 @@ class KnowledgeController implements KnowledgeApi {
             @Nullable String engineVersion, @Nullable String traceparent, @Nullable String onBehalfOf) {
         String base = knowledgeBase(knowledgeBase);
         String id = externalId(externalId);
-        Content content = new Content(title(body.getTitle()), text(body.getContent(), body.getFormat()), url(body.getUrl()),
+        if ((body.getContent() == null) == (body.getFileId() == null)) {
+            throw refused("the body must have exactly one of content and file_id");
+        }
+        if (body.getFileId() != null && body.getFormat() != PutDocumentRequest.FormatEnum.TEXT) {
+            throw refused("format goes with content alone: what a file is written in the engine sees by itself");
+        }
+        Content content = new Content(title(body.getTitle()),
+                body.getFileId() == null ? text(body.getContent(), body.getFormat()) : null, fileId(body.getFileId()), url(body.getUrl()),
                 SessionRequests.locale(body.getLocale()), dataClass(body.getDataClass()), AclRequests.acl(body.getAcl(), "who may see the document"),
                 AttributeRequests.attributes(body.getAttributes()));
-        sent.hold(request, content.text(), texts(content.acl(), content.attributes()));
+        sent.hold(request, content.text() == null ? "" : content.text(), texts(content.acl(), content.attributes()));
         return switch (documents.push(caller(), base, id, content)) {
             case Pushed.Taken taken -> ResponseEntity.status(taken.document().isSearchable() ? HttpStatus.OK : HttpStatus.ACCEPTED)
                     .body(shown(taken.document()));
             case Pushed.NoKnowledgeBase none -> throw new ResponseStatusException(HttpStatus.NOT_FOUND, HostIds.noKnowledgeBase(base)
                     + ". Make it first");
+            case Pushed.NoFile none -> throw new ResponseStatusException(HttpStatus.NOT_FOUND, "There is no such file for this document:"
+                    + " none was uploaded under this file_id, its 24 hours are over, or another document has taken it");
             case Pushed.AboveCeiling refused -> throw new NotTaken("no_eligible_model", "The document is "
                     + refused.dataClass().wireName() + ", but the models that answer take data up to "
                     + refused.ceiling().wireName() + ", so nothing was kept");
@@ -136,7 +149,7 @@ class KnowledgeController implements KnowledgeApi {
     public ResponseEntity<KnowledgeUsage> getKnowledgeUsage(@Nullable String engineVersion, @Nullable String traceparent,
             @Nullable String onBehalfOf) {
         return ResponseEntity.ok(new KnowledgeUsage(new KnowledgeUsagePieces(Math.toIntExact(documents.pieces(caller())),
-                Documents.MAX_PIECES)));
+                Documents.MAX_PIECES), new KnowledgeUsageFiles(files.size(caller()), UploadedFiles.MAX_IN_ALL)));
     }
 
     @Override
@@ -232,6 +245,14 @@ class KnowledgeController implements KnowledgeApi {
 
     private String externalId(String id) {
         return HostIds.inPath(request, 5, "external_id", id);
+    }
+
+    /** Any other ID that is none of ours finds no file. */
+    private static @Nullable String fileId(@Nullable String id) {
+        if (id != null && id.indexOf('\0') >= 0) {
+            throw refused("file_id cannot hold a NUL character");
+        }
+        return id;
     }
 
     private static String title(@Nullable String title) {

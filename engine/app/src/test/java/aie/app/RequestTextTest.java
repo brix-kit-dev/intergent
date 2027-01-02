@@ -92,6 +92,7 @@ class RequestTextTest {
     /** More bodies of an operation, for the values that do not go together with others in one. */
     private static final Map<String, List<String>> OTHER_BODIES = Map.of(
             "putAssistant", filtered("{\"knowledge_bases\":[\"default\"],\"acl\":[\"public\"],\"filter\":%s}"),
+            "putDocument", List.of("{\"title\":\"FAQ\",\"file_id\":\"file_1\",\"acl\":[\"public\"]}"),
             "retrieve", filtered("{\"query\":\"When?\",\"filter\":%s}"));
     /** The strings that are credentials, as operation and path. Wrong in any way, a credential reads as unknown. */
     private static final Set<String> CREDENTIALS = Set.of("createAnonymousSession: site_key");
@@ -212,6 +213,7 @@ class RequestTextTest {
     @AfterAll
     static void stop() {
         context.close();
+        TestApi.FILES.reset();
     }
 
     /** Each test sees only the calls it made itself, whatever ran before it. */
@@ -226,6 +228,8 @@ class RequestTextTest {
         TestApi.ASSISTANTS.reset();
         TestApi.KNOWLEDGE_BASES.reset();
         TestApi.DOCUMENTS.reset();
+        TestApi.FILES.reset();
+        TestApi.FILES.kept.put("file_1", new byte[1]);
         ANSWERS.outcome = TestApi.StandInAnswers.Outcome.COMPLETED;
     }
 
