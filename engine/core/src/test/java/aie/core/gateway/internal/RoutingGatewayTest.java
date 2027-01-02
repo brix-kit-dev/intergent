@@ -2031,8 +2031,8 @@ class RoutingGatewayTest {
         assertThat(answer(gateway, ask(gateway, "chat", "Hello"))).isEqualTo(new Completed(new Usage(5, 2)));
 
         assertThat(errorLines(log)).containsExactly("Metering could not record Use[requestId=null, tenantId=ten_a, applicationId=app_a,"
-                + " messageId=msg_a, task=chat, model=m, inputTokens=5, outputTokens=2, cost=0.000045, paidBy=PLATFORM], so this line"
-                + " keeps it, and the call counts with its estimate");
+                + " messageId=msg_a, task=chat, model=m, inputTokens=5, outputTokens=2, cost=0.000045, paidBy=PLATFORM, ingestion=false], so"
+                + " this line keeps it, and the call counts with its estimate");
         assertThat(audited).extracting(Audit.Entry::event).containsExactly(Audit.Event.MODEL_CALLED, Audit.Event.COMPLETED);
     }
 
